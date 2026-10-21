@@ -1,36 +1,53 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Ordo Mini App
 
-## Getting Started
+The Telegram Mini App for **Ordo** — a ChatGPT-style chat interface that runs
+inside Telegram's webview and talks to the Ordo HTTP API. It is a second window
+into the same product as the Telegram bot: same users, same conversations, same
+wallet, same subscription gate.
 
-First, run the development server:
+- **Stack:** Next.js (App Router) + TypeScript, Tailwind CSS v4, shadcn/ui,
+  Inter (`next/font`), Vitest + Testing Library (jsdom).
+- **Design:** always dark — near-black background, white text, blue accent.
+- The browser never calls Ordo directly; Next.js route handlers call Ordo
+  server-to-server with the service key.
+
+## Local development
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+cp .env.example .env    # then fill in the values
+npm run dev             # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Checks (all three must pass before a task is considered done):
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+npm run lint && npm run typecheck && npm run test
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Other scripts: `npm run build`, `npm run start`.
 
-## Learn More
+## Environment variables
 
-To learn more about Next.js, take a look at the following resources:
+| Variable | Exposed to browser | Purpose |
+| --- | --- | --- |
+| `ORDO_API_URL` | No | Ordo API base URL (called server-side only) |
+| `ORDO_API_KEY` | No | Ordo service key, sent as `X-Api-Key` server-side |
+| `NEXT_PUBLIC_BOT_URL` | Yes | Bot deep link (e.g. `https://t.me/YourBot`) for the balance wall |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Only `NEXT_PUBLIC_BOT_URL` may carry the `NEXT_PUBLIC_` prefix. Never commit a
+real `.env`.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Documentation
 
-## Deploy on Vercel
+- [`docs/miniapp-api.md`](docs/miniapp-api.md) — the Ordo HTTP API contract
+  (error codes, SSE event shapes). **Build against this, never against Ordo's
+  source.**
+- [`docs/miniapp-dev-guide.md`](docs/miniapp-dev-guide.md) — running Ordo and
+  developing against its API locally.
+- [`AGENTS.md`](AGENTS.md) — commands, conventions and rules for agents working
+  in this repo.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+> `docs/*.md` are **copies** from the Ordo repository, which is the single
+> source of truth for them. Do not edit them here; regenerate from Ordo when the
+> contract changes.

@@ -1,3 +1,48 @@
+# AGENTS.md — Ordo Mini App
+
+## Commands (run all three before you call any task done)
+
+```bash
+npm run lint && npm run typecheck && npm run test
+```
+
+- `npm run lint` — ESLint (`eslint`), Next.js core-web-vitals + TypeScript rules.
+- `npm run typecheck` — `tsc --noEmit`.
+- `npm run test` — `vitest run` (single pass, jsdom; tests live next to the code
+  as `*.test.ts(x)`, e.g. `components/__tests__/`).
+
+Also available: `npm run dev` (dev server, Turbopack), `npm run build`
+(production build), `npm run start` (serve a built app).
+
+Never inflate timeouts to hide a hang — investigate the cause instead.
+
+## The API contract is the boundary
+
+- Build **against `docs/miniapp-api.md`** (and `docs/miniapp-dev-guide.md`).
+  Those two files are the complete contract for the Ordo HTTP API, including
+  exact error codes and SSE event shapes.
+- **Never read Ordo's source code** (the Python repo at `../ordo`). The Mini App
+  and Ordo are separate repositories; this repo must be buildable and testable
+  from the contract alone. If the contract is missing something, it is a bug in
+  the contract — fix it in Ordo and re-copy `docs/`.
+- `docs/miniapp-api.md` and `docs/miniapp-dev-guide.md` are **copies**; the Ordo
+  repo is the source of truth. Do not edit them here — regenerate from Ordo.
+
+## Security rules
+
+- Server-only env vars (`ORDO_API_URL`, `ORDO_API_KEY`) must **never** be
+  prefixed `NEXT_PUBLIC_`. Only `NEXT_PUBLIC_BOT_URL` may reach the browser.
+- The browser never calls Ordo directly. Every call goes browser → Next.js
+  route handler → Ordo, with `X-Api-Key` + the session bearer added server-side.
+- Never commit a real `.env`. Use `.env.example` as the template; `.env*` is
+  gitignored.
+
+## Git
+
+- **Never run `git add -A`** (or `git add .`). Stage explicit pathspecs so
+  unrelated work and untracked junk can never be swept into a commit.
+- Never commit `node_modules` or build output.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know
