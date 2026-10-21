@@ -1,0 +1,140 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { POST } from "@/app/api/session/route";
+import { SESSION_COOKIE } from "@/lib/session";
+
+// The route is exercised directly by importing the exported `POST` and calling
+// it with a `NextRequest` — no dev server. `global.fetch` is stubbed so the
+// Ordo side is fully controlled and no network is touched. Every test also
+// pins what the route must *not* leak: the session token never appears in the
+// JSON body, and an unexpected failure never carries Ordo's payload.
+
+const ORDO_URL = "https://ordo.example.test";
+const API_KEY = "test-service-key";
+
+const USER = { id: 1001, first_name: "Test", username: "tester", language: "en" };
+
+let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+/** A session-exchange request with the given JSON body (already serialized). */
+function sessionRequest(body: string): NextRequest {
+  return new NextRequest("http://localhost/api/session", {
+    method: "POST",
+    body,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function successRequest(initData = "raw-init-data"): NextRequest {
+  return sessionRequest(JSON.stringify({ initData }));
+}
+
+beforeEach(() => {
+  vi.stubEnv("ORDO_API_URL", ORDO_URL);
+  vi.stubEnv("ORDO_API_KEY", API_KEY);
+  fetchMock = vi.fn<typeof fetch>();
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+describe("POST /api/session", () => {
+  it("sets an httpOnly cookie and returns only the user", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ token: "payload.signature", user: USER }));
+
+    const res = await POST(successRequest());
+
+    expect(res.status).toBe(200);
+    // The token is minted into the cookie and nowhere else.
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=lax");
+    expect(setCookie).toContain("Path=/");
+    expect(setCookie).toContain(`${SESSION_COOKIE}=payload.signature`);
+
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toEqual({ user: USER });
+    expect(body).not.toHaveProperty("token");
+    expect(JSON.stringify(body)).not.toContain("payload.signature");
+  });
+
+  it("forwards initData to Ordo with the service key and no bearer", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ token: "t", user: USER }));
+
+    await POST(successRequest("signed-init-data"));
+
+    const [url, init] = fetchMock.mock.calls.at(-1) ?? [];
+    expect(String(url)).toBe(`${ORDO_URL}/api/session`);
+    expect(init?.method).toBe("POST");
+    const headers = new Headers(init?.headers);
+    expect(headers.get("x-api-key")).toBe(API_KEY);
+    expect(headers.get("authorization")).toBeNull();
+    expect(init?.body).toBe(JSON.stringify({ initData: "signed-init-data" }));
+  });
+
+  it("propagates bad_initdata with its status", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ code: "bad_initdata" }, 401));
+
+    const res = await POST(successRequest());
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ code: "bad_initdata" });
+  });
+
+  it("clears the cookie when Ordo rejects the session", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ code: "banned" }, 403));
+
+    const res = await POST(successRequest());
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ code: "banned" });
+    expect(res.cookies.get(SESSION_COOKIE)?.value).toBe("");
+    expect(res.headers.get("set-cookie")).toContain(`${SESSION_COOKIE}=`);
+  });
+
+  it("rejects a malformed body with 400 bad_request and never calls Ordo", async () => {
+    for (const body of ["{}", JSON.stringify({ initData: 123 }), JSON.stringify({ initData: "" }), "not json"]) {
+      const res = await POST(sessionRequest(body));
+      expect(res.status, `body: ${body}`).toBe(400);
+      expect(await res.json()).toEqual({ code: "bad_request" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("maps a network failure to 502 error without leaking internals", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("connect ECONNREFUSED 127.0.0.1:8080"));
+
+    const res = await POST(successRequest());
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ code: "error" });
+  });
+
+  it("maps an unexpected Ordo failure to 502 error without its payload", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ code: "error", detail: "traceback ..." }, 500));
+
+    const res = await POST(successRequest());
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ code: "error" });
+  });
+
+  it("maps a misconfigured service key to 502 error", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ code: "bad_api_key" }, 401));
+
+    const res = await POST(successRequest());
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ code: "error" });
+  });
+});
