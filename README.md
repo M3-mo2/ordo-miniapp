@@ -25,7 +25,17 @@ Checks (all three must pass before a task is considered done):
 npm run lint && npm run typecheck && npm run test
 ```
 
+`npm run typecheck` runs `next typegen` before `tsc --noEmit` — the generated
+route types (e.g. `LayoutProps<"/">`) live in gitignored `.next/`, so the
+generation step is required for a fresh clone to typecheck.
+
 Other scripts: `npm run build`, `npm run start`.
+
+## CI
+
+GitHub Actions runs on every push and pull request: `npm ci && npm run lint &&
+npm run typecheck && npm run test` (see
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml)). It is green on `main`.
 
 ## Environment variables
 

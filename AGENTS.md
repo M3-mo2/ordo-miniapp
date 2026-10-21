@@ -7,7 +7,11 @@ npm run lint && npm run typecheck && npm run test
 ```
 
 - `npm run lint` — ESLint (`eslint`), Next.js core-web-vitals + TypeScript rules.
-- `npm run typecheck` — `tsc --noEmit`.
+- `npm run typecheck` — runs `next typegen && tsc --noEmit`. The `next typegen`
+  step first emits the generated route types (e.g. `LayoutProps<"/">` into
+  `.next/types`); those live in gitignored `.next/`, so without it a fresh clone
+  fails with `TS2304: Cannot find name 'LayoutProps'`. Keep the generation in the
+  script so a clean checkout is reproducible.
 - `npm run test` — `vitest run` (single pass, jsdom; tests live next to the code
   as `*.test.ts(x)`, e.g. `components/__tests__/`).
 
@@ -15,6 +19,14 @@ Also available: `npm run dev` (dev server, Turbopack), `npm run build`
 (production build), `npm run start` (serve a built app).
 
 Never inflate timeouts to hide a hang — investigate the cause instead.
+
+### Do not bump `@vitejs/plugin-react` past 5.x
+
+`@vitejs/plugin-react` is pinned to `5.x` deliberately. `shadcn` (a devDependency,
+pulled in for the `shadcn/tailwind.css` build-time CSS source) depends on
+`@babel/core@7`, while `@vitejs/plugin-react@6` requires `@babel/core@^8`; npm
+ERESOLVE refuses the combination. Do not bump it casually — it will break
+`npm install` / `npm ci` until the shadcn Babel dependency is resolved.
 
 ## The API contract is the boundary
 
