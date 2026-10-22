@@ -202,6 +202,45 @@ describe("useChatStream", () => {
     expect(result.current.streaming).toBe(false);
   });
 
+  it("renders a tool round: status then a ## Tool: delta, finalized in done", async () => {
+    // docs/miniapp-api.md §5 "Tool rounds": after `status`, Ordo emits one delta
+    // per tool result whose `t` is the tool result on its own line, terminated
+    // by `<!-- /tool -->`, folded into `done.reply`. The hook appends deltas
+    // verbatim, so `chat-thread`'s `parseToolCalls` can render the card live.
+    const toolSection =
+      '\n\n## Tool: create_file\n\nCreated \'config.py\'.\n<!-- /tool -->\n\n';
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        return sseResponse([
+          'event: delta\ndata: {"t":"Let me check. "}\n\n',
+          'event: status\ndata: {"phase":"tools","tools":["create_file"]}\n\n',
+          `event: delta\ndata: ${JSON.stringify({ t: toolSection })}\n\n`,
+          'event: delta\ndata: {"t":"Done."}\n\n',
+          `event: done\ndata: ${JSON.stringify({
+            reply: `Let me check. ${toolSection}Done.`,
+          })}\n\n`,
+        ]);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("make a file");
+    });
+
+    expect(result.current.messages).toEqual([
+      { role: "user", content: "make a file" },
+      {
+        role: "assistant",
+        content: `Let me check. ${toolSection}Done.`,
+      },
+    ]);
+    expect(result.current.error).toBeUndefined();
+    expect(result.current.streaming).toBe(false);
+  });
+
   it("does not open a second stream while busy", async () => {
     const hanging = hangingSseResponse();
     const fetchMock = setFetch((url) => {

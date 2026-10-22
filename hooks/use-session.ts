@@ -81,7 +81,11 @@ const INIT_DATA_POLL_MS = 100;
 async function fetchJson<T>(url: string): Promise<FetchResult<T>> {
   let res: Response;
   try {
-    res = await fetch(url);
+    // `credentials: "include"` sends the session cookie. It is required in the
+    // Telegram cross-site iframe (and forwards any future cross-origin call);
+    // these are same-origin /api/* URL paths, so the default would also work,
+    // but the explicit flag documents the intent.
+    res = await fetch(url, { credentials: "include" });
   } catch {
     return { ok: false, code: GENERIC_ERROR };
   }
@@ -118,6 +122,7 @@ async function exchangeSession(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ initData }),
+      credentials: "include",
     });
   } catch {
     return { ok: false, code: GENERIC_ERROR };

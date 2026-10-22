@@ -46,7 +46,7 @@ async function requestJson<T>(
 ): Promise<FetchResult<T>> {
   let res: Response;
   try {
-    res = await fetch(url, init);
+    res = await fetch(url, { credentials: "include", ...init });
   } catch {
     return { ok: false, code: GENERIC_ERROR };
   }

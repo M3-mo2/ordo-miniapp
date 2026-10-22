@@ -79,6 +79,7 @@ export async function uploadDocument(
     res = await fetch(`/api/conversations/${cid}/uploads`, {
       method: "POST",
       body: form,
+      credentials: "include",
     });
   } catch {
     // A network failure has no envelope; the composer still needs a code.

@@ -184,6 +184,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
           signal: controller.signal,
+          credentials: "include",
         });
       } catch {
         // A fetch abort (cancel/stop) rejects too; the stale guard drops it so
@@ -305,7 +306,10 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     const myGen = generationRef.current;
 
     try {
-      await fetch(`/api/conversations/${cid}/stop`, { method: "POST" });
+      await fetch(`/api/conversations/${cid}/stop`, {
+        method: "POST",
+        credentials: "include",
+      });
     } catch {
       // A failed stop request still ends the turn locally; the user asked to
       // stop and the server stop signal is best-effort.
