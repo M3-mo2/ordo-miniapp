@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { TOOL_SECTION_END, parseToolCalls } from "@/lib/tool-calls";
+import {
+  TOOL_SECTION_END,
+  groupReadCalls,
+  parseToolCalls,
+  readFileName,
+} from "@/lib/tool-calls";
 
 // lib/tool-calls.ts — the pure splitter for tool sections embedded in an
 // assistant reply. These tests pin the contract: verbatim Markdown when there
@@ -180,6 +185,78 @@ describe("parseToolCalls", () => {
     const content = "## Tool: run\n\nexit code 0\n\nTrailing text.";
     expect(parseToolCalls(content)).toEqual([
       { type: "tool", name: "run", body: "exit code 0\n\nTrailing text." },
+    ]);
+  });
+});
+
+describe("readFileName", () => {
+  it("reads the filename from a contents header", () => {
+    expect(readFileName("Contents of 'config.py' (12 lines)\n\n1: x")).toBe(
+      "config.py",
+    );
+  });
+
+  it("reads the filename from an empty-file result", () => {
+    expect(readFileName("'notes.txt' is empty.")).toBe("notes.txt");
+  });
+
+  it("keeps an apostrophe inside the filename", () => {
+    expect(readFileName("Contents of 'it's.txt' (3 lines)")).toBe("it's.txt");
+  });
+
+  it("returns null for an unrecognized body", () => {
+    expect(readFileName("Error: 'x' does not exist.")).toBeNull();
+  });
+});
+
+describe("groupReadCalls", () => {
+  const read = (name: string, body: string) =>
+    ({ type: "tool", name, body }) as const;
+
+  it("merges consecutive read_file sections into one read block", () => {
+    const segments = [
+      { type: "markdown", text: "Let me look." } as const,
+      read("read_file", "Contents of 'a.py' (2 lines)\n\n1: x\n2: y"),
+      read("read_file", "Contents of 'b.py' (1 lines)\n\n1: z"),
+    ];
+
+    expect(groupReadCalls(segments)).toEqual([
+      { type: "markdown", text: "Let me look." },
+      {
+        type: "read",
+        files: [
+          { fileName: "a.py", content: "1: x\n2: y" },
+          { fileName: "b.py", content: "1: z" },
+        ],
+      },
+    ]);
+  });
+
+  it("starts a new read group after an intervening tool", () => {
+    const segments = [
+      read("read_file", "Contents of 'a.py' (1 lines)\n\n1: x"),
+      read("web_search", "Found 3 results."),
+      read("read_file", "Contents of 'b.py' (1 lines)\n\n1: z"),
+    ];
+
+    expect(groupReadCalls(segments)).toEqual([
+      { type: "read", files: [{ fileName: "a.py", content: "1: x" }] },
+      { type: "tool", name: "web_search", body: "Found 3 results." },
+      { type: "read", files: [{ fileName: "b.py", content: "1: z" }] },
+    ]);
+  });
+
+  it("keeps an unrecognized read body verbatim with a null filename", () => {
+    const segments = [read("read_file", "some opaque result")];
+    expect(groupReadCalls(segments)).toEqual([
+      { type: "read", files: [{ fileName: null, content: "some opaque result" }] },
+    ]);
+  });
+
+  it("leaves non-read tool runs untouched", () => {
+    const segments = [read("create_file", "Created 'x'.")];
+    expect(groupReadCalls(segments)).toEqual([
+      { type: "tool", name: "create_file", body: "Created 'x'." },
     ]);
   });
 });

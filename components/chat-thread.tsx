@@ -25,9 +25,9 @@ import {
 } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { MessageActions } from "@/components/message-actions";
-import { ToolCall } from "@/components/tool-call";
+import { ReadCallGroup, ToolCall } from "@/components/tool-call";
 import { TypingIndicator } from "@/components/typing-indicator";
-import { parseToolCalls } from "@/lib/tool-calls";
+import { groupReadCalls, parseToolCalls } from "@/lib/tool-calls";
 import type { ChatMessage } from "@/lib/types";
 import { detectTextDirection } from "@/lib/utils";
 
@@ -87,23 +87,28 @@ function UserMessage({ content }: { content: string }) {
 }
 
 /**
- * Renders one assistant turn. The reply is split into Markdown and tool
- * segments; Markdown goes through `MessageResponse` (keeping `dir="auto"` so
- * the mixed Arabic/English bidi fix applies) and each tool section becomes a
- * `ToolCall` card. The wrapper stacks any number of segments with a small gap.
+ * Renders one assistant turn. The reply is split into Markdown, tool, and
+ * grouped read segments; Markdown goes through `MessageResponse` (keeping
+ * `dir="auto"` so the mixed Arabic/English bidi fix applies), each tool section
+ * becomes a `ToolCall` card, and consecutive `read_file` results collapse into a
+ * single `ReadCallGroup`. The wrapper stacks the segments with a small gap.
  */
 function AssistantReply({ content }: { content: string }) {
   return (
     <div className="flex flex-col gap-3">
-      {parseToolCalls(content).map((segment, index) =>
-        segment.type === "tool" ? (
-          <ToolCall key={index} name={segment.name} body={segment.body} />
-        ) : (
+      {groupReadCalls(parseToolCalls(content)).map((segment, index) => {
+        if (segment.type === "read") {
+          return <ReadCallGroup key={index} files={segment.files} />;
+        }
+        if (segment.type === "tool") {
+          return <ToolCall key={index} name={segment.name} body={segment.body} />;
+        }
+        return (
           <MessageResponse key={index} dir="auto">
             {segment.text}
           </MessageResponse>
-        ),
-      )}
+        );
+      })}
     </div>
   );
 }

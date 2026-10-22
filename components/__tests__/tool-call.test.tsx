@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ToolCall } from "@/components/tool-call";
+import { ReadCallGroup, ToolCall } from "@/components/tool-call";
 
 // components/tool-call.tsx — the presentational card that renders one tool
 // section of an assistant reply. It shows the tool name, starts collapsed with
@@ -60,5 +60,48 @@ describe("ToolCall", () => {
     expect(
       screen.getByRole("button", { name: /web_search/ }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("ReadCallGroup", () => {
+  const files = [
+    { fileName: "a.py", content: "1: x\n2: y" },
+    { fileName: "b.py", content: "1: z" },
+  ];
+
+  it("shows one chip per read file with no expanded panel", () => {
+    render(<ReadCallGroup files={files} />);
+
+    expect(screen.getByText("a.py")).toBeInTheDocument();
+    expect(screen.getByText("b.py")).toBeInTheDocument();
+    expect(screen.queryByText(/1: x/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "a.py" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("reveals a file's content when its chip is selected", async () => {
+    const user = userEvent.setup();
+    render(<ReadCallGroup files={files} />);
+
+    await user.click(screen.getByRole("button", { name: "a.py" }));
+
+    expect(screen.getByText(/1: x/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "a.py" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
+  it("auto-expands a single read", () => {
+    render(<ReadCallGroup files={[{ fileName: "only.py", content: "1: hi" }]} />);
+
+    expect(screen.getByText(/1: hi/)).toBeInTheDocument();
+  });
+
+  it("labels a filename-less entry generically", () => {
+    render(<ReadCallGroup files={[{ fileName: null, content: "raw" }]} />);
+    expect(screen.getByRole("button", { name: "file" })).toBeInTheDocument();
   });
 });

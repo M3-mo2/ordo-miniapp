@@ -18,6 +18,7 @@
 
 import {
   ChevronDown,
+  Eye,
   FilePen,
   FilePlus2,
   FileText,
@@ -27,12 +28,14 @@ import {
   Wrench,
 } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
+import { useState } from "react"
 import { cn } from "cn"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import type { ReadFileEntry } from "@/lib/tool-calls"
 
 /** Presentation metadata for a known tool name (icon + short status label). */
 type ToolMeta = { icon: LucideIcon; status: string }
@@ -131,6 +134,75 @@ export function ToolCall({ name, body, className }: ToolCallProps) {
           </CollapsibleContent>
         ) : null}
       </Collapsible>
+    </div>
+  )
+}
+
+export type ReadCallGroupProps = {
+  files: ReadFileEntry[]
+  className?: string
+}
+
+/**
+ * A run of consecutive `read_file` results, collapsed into one row of file
+ * chips under a single eye glyph. Each chip names a file; selecting one reveals
+ * that file's contents in place, so several reads stay scannable instead of
+ * stacking as separate cards. Presentational only.
+ */
+export function ReadCallGroup({ files, className }: ReadCallGroupProps) {
+  const [active, setActive] = useState<number | null>(
+    files.length === 1 ? 0 : null,
+  )
+  const selected = active === null ? null : files[active]
+
+  return (
+    <div
+      data-slot="read-call"
+      className={cn(
+        "min-w-0 max-w-full overflow-hidden rounded-xl border border-border/60 bg-card/60 shadow-sm transition-colors",
+        "hover:border-amber-500/25",
+        className,
+      )}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-2.5 py-2">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-amber-500/12 text-amber-400 ring-1 ring-inset ring-amber-500/20">
+          <Eye className="size-3.5" aria-hidden="true" />
+        </span>
+
+        {files.map((file, index) => {
+          const isActive = index === active
+          const label = file.fileName ?? "file"
+          return (
+            <button
+              key={index}
+              type="button"
+              aria-expanded={isActive}
+              onClick={() => setActive(isActive ? null : index)}
+              className={cn(
+                "inline-flex max-w-[14rem] cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[11px] outline-none transition-colors",
+                "focus-visible:ring-2 focus-visible:ring-amber-500/40",
+                isActive
+                  ? "border-amber-500/40 bg-amber-500/12 text-amber-200"
+                  : "border-border/70 bg-black/30 text-muted-foreground hover:border-amber-500/30 hover:text-foreground",
+              )}
+            >
+              {file.fileName ? (
+                <FileText
+                  className="size-3 shrink-0 text-amber-400/70"
+                  aria-hidden="true"
+                />
+              ) : null}
+              <span className="truncate">{label}</span>
+            </button>
+          )
+        })}
+      </div>
+
+      {selected ? (
+        <div className="min-w-0 border-t border-border/50 bg-black/40 px-3 py-2.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
+          {selected.content || <span className="italic opacity-60">Empty file</span>}
+        </div>
+      ) : null}
     </div>
   )
 }
