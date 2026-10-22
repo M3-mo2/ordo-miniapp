@@ -123,9 +123,10 @@ import the app, Next.js, or TypeScript, and can be run from outside this repo.
 node scripts/rotate-domain.mjs <new-railway-host>
 ```
 
-It uses the Cloudflare API v4 (`/zones/{zone}/dns_records`) with
-`Authorization: Bearer $CF_API_TOKEN`: it finds the CNAME named
-`$CF_RECORD_NAME`, then PUTs its `content` to the new host with `proxied: true`,
+It uses the Cloudflare API v4 (`/zones/{zone}/dns_records?type=CNAME`) with
+`Authorization: Bearer $CF_API_TOKEN`: it fetches the zone's CNAMEs and matches
+`$CF_RECORD_NAME` client-side (so a short label works even though Cloudflare
+returns FQDNs), then PUTs its `content` to the new host with `proxied: true`,
 printing before/after. It exits non-zero with an actionable message when the
 host argument is missing (usage), a required env var is missing, or the record
 does not exist.
@@ -134,7 +135,7 @@ does not exist.
 | --- | --- |
 | `CF_API_TOKEN` | Scoped Cloudflare token (DNS edit, single zone) |
 | `CF_ZONE_ID` | Cloudflare zone id |
-| `CF_RECORD_NAME` | Record name to update, e.g. `chat` |
+| `CF_RECORD_NAME` | Record name to update — the short label (`chat`) or the FQDN (`chat.example.com`); both work |
 
 Example:
 

@@ -63,7 +63,7 @@ export function buildRecordUpdate(current, target) {
  * @returns {{CF_API_TOKEN: string, CF_ZONE_ID: string, CF_RECORD_NAME: string}}
  */
 export function requireEnv(env) {
-  const missing = REQUIRED_ENV.filter((key) => !env[key]);
+  const missing = REQUIRED_ENV.filter((key) => !env[key] || !env[key].trim());
   if (missing.length > 0) {
     throw new Error(
       `Missing required env var(s): ${missing.join(", ")}. ` +
@@ -78,13 +78,35 @@ export function requireEnv(env) {
 }
 
 /**
- * Find the record named `name` in a DNS-records list.
- * @param {Array<{name: string}>} records
+ * Does `recordName` refer to `name`, allowing either form?
+ * Cloudflare's API returns a record's `name` as an FQDN (e.g.
+ * `chat.example.com`) while operators usually think in short labels
+ * (`chat`), so accept both: an exact FQDN match, or a label match against
+ * the FQDN's first component(s).
+ * @param {string} recordName
+ * @param {string} name
+ * @returns {boolean}
+ */
+function namesMatch(recordName, name) {
+  return (
+    recordName === name ||
+    recordName.startsWith(`${name}.`) ||
+    name.startsWith(`${recordName}.`)
+  );
+}
+
+/**
+ * Find the CNAME record named `name` (short label or FQDN) in a DNS-records
+ * list. Non-CNAME records (e.g. a `TXT` verification record on the same name)
+ * are ignored.
+ * @param {Array<{name: string, type: string}>} records
  * @param {string} name
  * @returns {object|undefined}
  */
 export function findRecord(records, name) {
-  return records.find((record) => record.name === name);
+  return records.find(
+    (record) => record.type === "CNAME" && namesMatch(record.name, name),
+  );
 }
 
 // --- network path (thin) ---------------------------------------------------
@@ -125,9 +147,13 @@ async function main() {
   }
 
   const { CF_API_TOKEN, CF_ZONE_ID, CF_RECORD_NAME } = config;
-  const records = await cfFetch(`/zones/${CF_ZONE_ID}/dns_records?name=${CF_RECORD_NAME}`, {
-    token: CF_API_TOKEN,
-  });
+  // Fetch the zone's CNAMEs and match client-side. The server `?name=` filter
+  // is exact-FQDN, so a short label (`chat`) would match nothing; matching
+  // here lets both `chat` and `chat.example.com` work.
+  const records = await cfFetch(
+    `/zones/${CF_ZONE_ID}/dns_records?type=CNAME`,
+    { token: CF_API_TOKEN },
+  );
 
   const current = findRecord(records, CF_RECORD_NAME);
   if (!current) {

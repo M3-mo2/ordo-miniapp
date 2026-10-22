@@ -57,6 +57,16 @@ describe("requireEnv", () => {
     expect(() => requireEnv({ CF_API_TOKEN: "token" })).toThrow(/CF_RECORD_NAME/);
   });
 
+  it("treats a whitespace-only value as missing", () => {
+    const env = {
+      CF_API_TOKEN: "   ",
+      CF_ZONE_ID: "zone",
+      CF_RECORD_NAME: "chat",
+    };
+
+    expect(() => requireEnv(env)).toThrow(/CF_API_TOKEN/);
+  });
+
   it("returns the config when every required env var is present", () => {
     const env = {
       CF_API_TOKEN: "token",
@@ -85,5 +95,40 @@ describe("findRecord", () => {
     ];
 
     expect(findRecord(records, "chat")?.id).toBe("b");
+  });
+
+  it("matches a short label against an FQDN record name", () => {
+    const records = [
+      { id: "a", name: "www.example.com", type: "CNAME", content: "x.up.railway.app" },
+      { id: "b", name: "chat.example.com", type: "CNAME", content: "y.up.railway.app" },
+    ];
+
+    expect(findRecord(records, "chat")?.id).toBe("b");
+  });
+
+  it("matches an FQDN input directly", () => {
+    const records = [
+      { id: "a", name: "www.example.com", type: "CNAME", content: "x.up.railway.app" },
+      { id: "b", name: "chat.example.com", type: "CNAME", content: "y.up.railway.app" },
+    ];
+
+    expect(findRecord(records, "chat.example.com")?.id).toBe("b");
+  });
+
+  it("ignores a same-name record of a different type", () => {
+    const records = [
+      { id: "a", name: "chat.example.com", type: "TXT", content: "verify=abc" },
+      { id: "b", name: "chat.example.com", type: "CNAME", content: "y.up.railway.app" },
+    ];
+
+    expect(findRecord(records, "chat")?.id).toBe("b");
+  });
+
+  it("does not select a same-name record when only a non-CNAME exists", () => {
+    const records = [
+      { id: "a", name: "chat.example.com", type: "TXT", content: "verify=abc" },
+    ];
+
+    expect(findRecord(records, "chat")).toBeUndefined();
   });
 });
