@@ -11,8 +11,8 @@
 // Markdown — headings, lists, fenced code, tables — streams in cleanly and
 // incomplete fenced code stays readable mid-stream. Ordo also echoes tool
 // results inside the assistant Markdown as `## Tool: <name>` sections; those
-// are split out by `parseToolCalls` and rendered as `ToolCall` cards instead
-// of raw headings. User turns stay plain text so their input is never
+// are folded into one collapsed `SessionTimeline` above the answer instead of
+// raw headings. User turns stay plain text so their input is never
 // reinterpreted as Markdown.
 
 import { Sparkles } from "lucide-react";
@@ -25,9 +25,9 @@ import {
 } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { MessageActions } from "@/components/message-actions";
-import { ReadCallGroup, ToolCall } from "@/components/tool-call";
+import { SessionTimeline } from "@/components/session-timeline";
 import { TypingIndicator } from "@/components/typing-indicator";
-import { groupReadCalls, parseToolCalls } from "@/lib/tool-calls";
+import { proseFromContent } from "@/lib/tool-timeline";
 import type { ChatMessage } from "@/lib/types";
 import { detectTextDirection } from "@/lib/utils";
 
@@ -87,28 +87,26 @@ function UserMessage({ content }: { content: string }) {
 }
 
 /**
- * Renders one assistant turn. The reply is split into Markdown, tool, and
- * grouped read segments; Markdown goes through `MessageResponse` (keeping
- * `dir="auto"` so the mixed Arabic/English bidi fix applies), each tool section
- * becomes a `ToolCall` card, and consecutive `read_file` results collapse into a
- * single `ReadCallGroup`. The wrapper stacks the segments with a small gap.
+ * Renders one assistant turn. The tool sections are folded into a single
+ * collapsed `SessionTimeline` (pinned LTR so its technical content never
+ * mirrors) and the remaining prose goes through `MessageResponse` with
+ * `dir="auto"` so the mixed Arabic/English bidi fix applies. The wrapper stacks
+ * the two with a small gap.
  */
-function AssistantReply({ content }: { content: string }) {
+function AssistantReply({
+  content,
+  streaming,
+}: {
+  content: string;
+  streaming: boolean;
+}) {
+  const prose = proseFromContent(content);
   return (
     <div className="flex flex-col gap-3">
-      {groupReadCalls(parseToolCalls(content)).map((segment, index) => {
-        if (segment.type === "read") {
-          return <ReadCallGroup key={index} files={segment.files} />;
-        }
-        if (segment.type === "tool") {
-          return <ToolCall key={index} name={segment.name} body={segment.body} />;
-        }
-        return (
-          <MessageResponse key={index} dir="auto">
-            {segment.text}
-          </MessageResponse>
-        );
-      })}
+      <SessionTimeline content={content} streaming={streaming} />
+      {prose !== "" ? (
+        <MessageResponse dir="auto">{prose}</MessageResponse>
+      ) : null}
     </div>
   );
 }
@@ -145,6 +143,10 @@ export function ChatThread({
             !isUser &&
             message.content === "" &&
             index === messages.length - 1;
+          // Only the last assistant message can be live: earlier ones are
+          // settled, so their timeline must not keep shimmering.
+          const isLast = index === messages.length - 1;
+          const isMessageStreaming = streaming && !isUser && isLast;
 
           // Anchor an assistant turn to the start of its own written direction
           // (English → left, Arabic → right). Without this an RTL reply is
@@ -168,7 +170,10 @@ export function ChatThread({
                   {isLiveEmpty ? (
                     <TypingIndicator />
                   ) : (
-                    <AssistantReply content={message.content} />
+                    <AssistantReply
+                      content={message.content}
+                      streaming={isMessageStreaming}
+                    />
                   )}
                 </MessageContent>
               )}

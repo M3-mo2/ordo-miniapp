@@ -22,18 +22,6 @@ export type MessageSegment =
   | { type: "markdown"; text: string }
   | { type: "tool"; name: string; body: string };
 
-/** One file pulled out of a `read_file` tool body. */
-export type ReadFileEntry = { fileName: string | null; content: string };
-
-/**
- * An assistant reply after read-file grouping: Markdown, a single tool section,
- * or a run of consecutive `read_file` results collapsed into one chip group.
- */
-export type AssistantBlock =
-  | { type: "markdown"; text: string }
-  | { type: "tool"; name: string; body: string }
-  | { type: "read"; files: ReadFileEntry[] };
-
 /**
  * An ATX heading of any level (1–6 `#`) whose text starts with `Tool:`.
  * Captures the tool name; whitespace around the hashes, the label, and the
@@ -136,69 +124,4 @@ export function parseToolCalls(content: string): MessageSegment[] {
   flushMarkdown();
   flushTool();
   return segments;
-}
-
-/**
- * The filename embedded in a `read_file` result. Ordo's `read_file` tool
- * prefixes its output with `Contents of '<filename>' (N lines)`, and an empty
- * file yields `'<filename>' is empty.`. Both are matched non-greedily so a name
- * containing an apostrophe still resolves to its final `' …` group. `null` when
- * the body carries no recognizable header (an old server, an error string), so
- * the caller falls back to its own label.
- */
-export function readFileName(body: string): string | null {
-  const text = body.trimStart();
-  const contents = /^Contents of '(.+)'/.exec(text);
-  if (contents) return contents[1];
-  const empty = /^'(.+)' is empty\./.exec(text);
-  return empty ? empty[1] : null;
-}
-
-/**
- * Turns one `read_file` tool body into its entry: the filename plus the result
- * text with Ordo's `Contents of …` header line removed (the chip and the
- * expanded panel already name the file, so echoing the header is redundant).
- * An unrecognized body is kept verbatim.
- */
-function toReadEntry(body: string): ReadFileEntry {
-  const fileName = readFileName(body);
-  const text = body.trimStart();
-  if (/^Contents of '/.test(text)) {
-    const firstNewline = text.indexOf("\n");
-    const rest = firstNewline === -1 ? "" : text.slice(firstNewline + 1);
-    return { fileName, content: rest.trim() };
-  }
-  return { fileName, content: body.trim() };
-}
-
-/**
- * Collapses `parseToolCalls` output into render blocks, merging *consecutive*
- * `read_file` sections into a single `read` block so N back-to-back reads show
- * as one tidy row of chips instead of N stacked cards. Any non-read segment (a
- * Markdown slice or a different tool) ends the current run, preserving order.
- *
- * Pure and isomorphic, like `parseToolCalls`.
- */
-export function groupReadCalls(segments: MessageSegment[]): AssistantBlock[] {
-  const blocks: AssistantBlock[] = [];
-  let reads: ReadFileEntry[] | null = null;
-
-  const flushReads = () => {
-    if (reads) {
-      blocks.push({ type: "read", files: reads });
-      reads = null;
-    }
-  };
-
-  for (const segment of segments) {
-    if (segment.type === "tool" && segment.name.trim() === "read_file") {
-      if (!reads) reads = [];
-      reads.push(toReadEntry(segment.body));
-      continue;
-    }
-    flushReads();
-    blocks.push(segment);
-  }
-  flushReads();
-  return blocks;
 }

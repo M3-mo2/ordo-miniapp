@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChatThread } from "@/components/chat-thread";
 import { Composer } from "@/components/composer";
@@ -73,27 +73,36 @@ describe("ChatThread", () => {
     expect(screen.getByTestId("typing-indicator")).toBeInTheDocument();
   });
 
-  it("renders a live tool section that follows prose on the same line", () => {
+  it("renders a live tool section that follows prose on the same line", async () => {
     // Regression: the live SSE buffer joins the pre-tool prose and the tool
     // section without a guaranteed newline (`"Let me check. ## Tool: …"`). The
-    // card must still render and the raw heading must never leak. History
+    // timeline must still render and the raw heading must never leak. History
     // folding emits the section on its own line, so both shapes must match.
     const content =
-      "Let me check. ## Tool: web_search\n\nFound 3 results.\n<!-- /tool -->\n\nAll done.";
+      "Let me check. ## Tool: web_search\n\n" +
+      'Found 2 results for "assistant ui timeline".\n<!-- /tool -->\n\nAll done.';
 
     renderThread({ messages: [{ role: "assistant", content }] });
 
     const assistant = screen.getByTestId("message-assistant");
-    expect(assistant).toHaveTextContent("web_search");
+    // The leading prose renders as normal text outside the timeline…
     expect(assistant).toHaveTextContent("Let me check.");
+    // …the collapsed timeline reports the step…
+    expect(assistant).toHaveTextContent("1 step");
+    // …and expanding it reveals the tool's verb and chip.
+    const user = userEvent.setup();
+    await user.click(within(assistant).getByRole("button"));
+    expect(assistant).toHaveTextContent("Searched");
+    expect(assistant).toHaveTextContent("assistant ui timeline");
+    // The raw Markdown heading never leaks into the DOM.
     expect(assistant.textContent).not.toContain("## Tool:");
     expect(assistant.querySelector("h2")).toBeNull();
   });
 
-  it("does not absorb post-tool prose into the tool card", () => {
+  it("does not absorb post-tool prose into the tool timeline", () => {
     // The exact reported bug: the model narrates after the tool result. The
-    // section terminator must close the card so the closing prose renders as
-    // normal text, not as part of the tool body.
+    // section terminator must close the tool section so the closing prose
+    // renders as normal text, not as part of the tool body.
     const content =
       "Make the file. \n\n" +
       "## Tool: create_file\n\n" +
@@ -104,16 +113,17 @@ describe("ChatThread", () => {
     renderThread({ messages: [{ role: "assistant", content }] });
 
     const assistant = screen.getByTestId("message-assistant");
-    // The closing prose is rendered OUTSIDE the tool card…
-    const card = assistant.querySelector('[data-slot="tool-call"]');
-    expect(card).not.toBeNull();
-    expect(card?.textContent).not.toContain("It's done");
-    // …and the card body contains only the tool result.
-    expect(card?.textContent).toContain("Created 'test.txt'");
+    // The closing prose is rendered OUTSIDE the timeline…
+    const timeline = assistant.querySelector('[data-slot="tool-timeline"]');
+    expect(timeline).not.toBeNull();
+    expect(timeline?.textContent).not.toContain("It's done");
+    // …the trailing prose renders as normal text…
+    expect(assistant).toHaveTextContent("It's done, it's with me like this ready.");
+    // …and the terminator never leaks.
     expect(assistant.textContent).not.toContain("<!-- /tool -->");
   });
 
-  it("renders embedded tool sections as ToolCall cards, not raw headings", () => {
+  it("renders embedded tool sections as one collapsed timeline, not raw headings", () => {
     const content =
       "Let me create that file.\n\n" +
       "## Tool: create_file\n\n" +
@@ -125,8 +135,9 @@ describe("ChatThread", () => {
 
     const assistant = screen.getByTestId("message-assistant");
 
-    // The tool name is rendered as a card…
-    expect(assistant).toHaveTextContent("create_file");
+    // The tool activity is collapsed into one timeline…
+    expect(assistant.querySelector('[data-slot="tool-timeline"]')).not.toBeNull();
+    expect(assistant).toHaveTextContent("2 steps · 2 files changed");
     // …the leading prose still renders…
     expect(assistant).toHaveTextContent("Let me create that file.");
     // …and the raw Markdown heading never leaks into the DOM.
