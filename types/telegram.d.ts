@@ -22,6 +22,19 @@ declare global {
      * client — may not provide it.
      */
     ready?: () => void;
+    /**
+     * Recolors the Mini App header bar to a single color (`#RRGGBB`, a
+     * `"key"` from the client theme, or `"bg_color"` / `"secondary_bg_color"`).
+     * Pass `"bg_color"` to inherit the client theme, or a literal hex to force
+     * the bar to match the app's own canvas. Optional: pre-6.1 clients (and a
+     * plain browser tab) do not provide it.
+     */
+    setHeaderColor?: (color: string) => void;
+    /**
+     * Recolors the area behind the Mini App while it loads. Set alongside
+     * `setHeaderColor` so the header and the canvas read as one surface.
+     */
+    setBackgroundColor?: (color: string) => void;
   }
 
   interface Window {

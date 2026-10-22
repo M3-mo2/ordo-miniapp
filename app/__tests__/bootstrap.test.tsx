@@ -188,6 +188,35 @@ describe("bootstrap", () => {
     expect(ready).toHaveBeenCalledTimes(1);
   });
 
+  // The Telegram client paints its own header/background chrome with a default
+  // (often blue) color. We recolor it to the app's black on bootstrap so the
+  // bar reads as part of the canvas. Best-effort: methods are optional.
+  it("recolors the Telegram chrome to the app background", async () => {
+    const setHeaderColor = vi.fn();
+    const setBackgroundColor = vi.fn();
+    window.Telegram = {
+      WebApp: {
+        initData: "auth_date=1&hash=abc",
+        setHeaderColor,
+        setBackgroundColor,
+      },
+    };
+    mockFetch((url) => {
+      if (url === "/api/session") return jsonResponse({ user: { id: 1 } });
+      if (url === "/api/me")
+        return jsonResponse({ balance_cents: 250, balance_usd: 2.5 });
+      if (url === "/api/gate")
+        return jsonResponse({ subscribed: true, channels: [] });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    render(<Home />);
+
+    expect(await screen.findByTestId("chat-shell")).toBeInTheDocument();
+    expect(setHeaderColor).toHaveBeenCalledWith("#000000");
+    expect(setBackgroundColor).toHaveBeenCalledWith("#000000");
+  });
+
   // Review Focus 3: a 401 bad_session from a later call re-exchanges initData
   // exactly once (a ref guard stops a loop); if the call still fails, the UI
   // errors rather than spinning forever.

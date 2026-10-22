@@ -148,11 +148,31 @@ async function exchangeSession(
 }
 
 /**
+ * Matches the app's `--background` token (`app/globals.css`). The Telegram
+ * client paints its own header/background chrome with a default (often blue)
+ * color; we force it to this true-black so the bar reads as part of the app
+ * canvas instead of a foreign strip.
+ */
+const APP_BACKGROUND = "#000000";
+
+/**
+ * Recolors the Telegram client chrome (the header bar plus the area behind the
+ * app) to the app's own black. Best-effort: both calls are optional because
+ * pre-6.1 clients — and a plain browser tab — do not provide them.
+ */
+function applyTelegramChrome(webApp: TelegramWebApp | undefined): void {
+  if (!webApp) return;
+  webApp.setHeaderColor?.(APP_BACKGROUND);
+  webApp.setBackgroundColor?.(APP_BACKGROUND);
+}
+
+/**
  * Waits for the Telegram webview to expose `initData`, polling up to
  * `INIT_DATA_TIMEOUT_MS`. Resolves the string once present, or `""` if it never
  * appears (a plain browser tab, or Telegram never attached its script). On
  * success it also calls `WebApp.ready()` — the SDK contract that tells the
- * client the Mini App has finished loading.
+ * client the Mini App has finished loading — and best-effort recolors the
+ * client chrome to match the app.
  */
 export async function waitForInitData(
   timeoutMs = INIT_DATA_TIMEOUT_MS,
@@ -162,6 +182,7 @@ export async function waitForInitData(
     const webApp = window.Telegram?.WebApp;
     const initData = webApp?.initData ?? "";
     if (initData) {
+      applyTelegramChrome(webApp);
       webApp?.ready?.();
       return initData;
     }
