@@ -9,8 +9,8 @@ import { cn } from "cn";
  * (docs/miniapp-api.md §2 step 1). The plan's off-line safety rule is explicit:
  * the app must show a clear message here and **never a blank screen**.
  *
- * This component is presentational only — it has no props and no hooks — so it
- * can be reused at any breakpoint of the bootstrap flow.
+ * This component is presentational only — it has no props but `className` and no
+ * hooks — so it can be reused at any breakpoint of the bootstrap flow.
  */
 export function OpenInTelegram({ className }: { className?: string }) {
   return (
@@ -21,8 +21,8 @@ export function OpenInTelegram({ className }: { className?: string }) {
         className,
       )}
     >
-      <div className="flex size-14 items-center justify-center rounded-full bg-primary/10 text-primary">
-        <Send className="size-6" aria-hidden="true" />
+      <div className="flex size-16 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/25">
+        <Send className="size-7" aria-hidden="true" />
       </div>
       <h1 className="text-xl font-semibold tracking-tight text-foreground">
         Open this inside Telegram

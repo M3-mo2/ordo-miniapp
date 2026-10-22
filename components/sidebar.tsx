@@ -25,7 +25,6 @@ import { ArrowUpRight, MessageSquarePlus, Plus, X } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import type { Conversation } from "@/lib/types";
-
 /** Above this many days an older timestamp is shown as a date, not "Nd ago". */
 const RELATIVE_DAY_LIMIT = 7;
 
@@ -133,7 +132,7 @@ export function Sidebar({
         data-testid="sidebar-backdrop"
         aria-label="Close conversations"
         onClick={onClose}
-        className="absolute inset-0 bg-black/60"
+        className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
       />
 
       {/* The panel itself: stops clicks from falling through to the backdrop. */}
@@ -141,10 +140,10 @@ export function Sidebar({
         role="dialog"
         aria-modal="true"
         aria-label="Conversations"
-        className="relative flex h-full w-80 max-w-[85%] flex-col border-r border-border bg-background shadow-xl"
+        className="relative flex h-full w-80 max-w-[85%] flex-col overflow-hidden border-r border-border bg-background/95 shadow-2xl backdrop-blur-xl animate-in slide-in-from-left duration-300"
         onClick={(event) => event.stopPropagation()}
       >
-        <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+        <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold tracking-tight text-foreground">
             Conversations
           </h2>
@@ -193,7 +192,7 @@ export function Sidebar({
               </p>
             </div>
           ) : (
-            <ul className="flex flex-col gap-1">
+            <ul className="flex flex-col gap-0.5">
               {ordered.map((conversation) => {
                 const isCurrent = conversation.id === currentId;
                 return (
@@ -204,11 +203,16 @@ export function Sidebar({
                       aria-current={isCurrent ? "true" : undefined}
                       onClick={() => handleSelect(conversation.id)}
                       className={cn(
-                        "flex w-full items-center justify-between gap-3 rounded-lg border border-transparent px-3 py-2 text-left transition-colors hover:bg-muted",
-                        isCurrent && "border-border bg-muted",
+                        "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-muted",
+                        isCurrent && "bg-amber-500/10",
                       )}
                     >
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate text-sm font-medium",
+                          isCurrent ? "text-amber-500" : "text-foreground",
+                        )}
+                      >
                         {conversation.title}
                       </span>
                       <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
@@ -216,7 +220,7 @@ export function Sidebar({
                       </span>
                       {isCurrent ? (
                         <ArrowUpRight
-                          className="size-3.5 shrink-0 text-primary"
+                          className="size-3.5 shrink-0 text-amber-500"
                           aria-hidden="true"
                         />
                       ) : null}

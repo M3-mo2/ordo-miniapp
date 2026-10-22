@@ -74,8 +74,8 @@ export function GateScreen({ gate, onRecheck, className }: GateScreenProps) {
         className,
       )}
     >
-      <div className="flex size-14 items-center justify-center rounded-full bg-primary/10 text-primary">
-        <Send className="size-6" aria-hidden="true" />
+      <div className="flex size-16 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/25">
+        <Send className="size-7" aria-hidden="true" />
       </div>
 
       <div className="flex flex-col gap-1.5">
