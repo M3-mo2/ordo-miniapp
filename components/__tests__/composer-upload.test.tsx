@@ -186,4 +186,23 @@ describe("Composer document upload", () => {
     await user.click(screen.getByRole("button", { name: /attach a file/i }));
     expect(click).toHaveBeenCalledTimes(1);
   });
+
+  // Fix round 1 (M1): pressing Enter while a turn is streaming must not discard
+  // the pending file. `submit()` is a no-op then (the busy guard drops the
+  // send), so clearing the chip would silently lose the user's attachment.
+  it("keeps the pending file when Enter is pressed while streaming", async () => {
+    const user = userEvent.setup();
+    const { onSend } = renderComposer({ streaming: true });
+
+    await user.upload(fileInput(), makeFile("hello"));
+    const chip = await screen.findByTestId("pending-upload");
+
+    await user.type(screen.getByRole("textbox"), "hi");
+    await user.keyboard("{Enter}");
+
+    // No send happened (streaming), and the attachment is still attached.
+    expect(onSend).not.toHaveBeenCalled();
+    expect(chip).toBeInTheDocument();
+    expect(screen.getByTestId("pending-upload")).toHaveTextContent("notes.txt");
+  });
 });

@@ -85,6 +85,20 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
+  // Fix round 1 (Task 12 review I1): a conversation-scoped reset token for the
+  // composer. The composer holds the pending-upload *filename*, which exists
+  // only in the selected conversation's workspace (docs/miniapp-api.md §6); it
+  // must not survive a switch, or the next send references a name absent from
+  // the new workspace (→ §3 `bad_upload`). `key`ing the composer on `currentId`
+  // alone would be wrong: the upload/send lazy-create also changes `currentId`
+  // while the just-uploaded file must stay attached. So this token is bumped
+  // only on a genuine user switch (select / new chat / stale-id drop).
+  const [uploadResetKey, setUploadResetKey] = useState(0);
+  const resetPendingUpload = useCallback(
+    () => setUploadResetKey((n) => n + 1),
+    [],
+  );
+
   const chat = useChatStream(currentId);
   const { cancel, setMessages } = chat;
 
@@ -111,6 +125,9 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     async (id: string) => {
       const myGen = ++selectionGenRef.current;
       cancel();
+      // Fix round 1 (I1): the pending upload belongs to the conversation we are
+      // leaving — drop it so it can never be sent against the new one.
+      resetPendingUpload();
       setCurrentId(id);
       setMessages([]);
       try {
@@ -125,7 +142,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         // A failed history load leaves an empty thread; the next send refills.
       }
     },
-    [cancel, setMessages],
+    [cancel, resetPendingUpload, setMessages],
   );
 
   /**
@@ -135,6 +152,10 @@ function ChatShell({ state, refresh }: ChatShellProps) {
    * before the `messages` call that references it. With no conversation selected
    * one is created first, mirroring `handleSend`, so the upload always has a
    * `{cid}` target. The composer owns the picker/chip; this glue owns the cid.
+   *
+   * Fix round 1 (I1): the lazy-create here deliberately does **not** reset the
+   * pending upload — the file was just uploaded into this conversation, so it
+   * must remain attached. Only a user-driven switch resets it.
    */
   const handleUploadFile = useCallback(
     async (file: File): Promise<{ filename: string }> => {
@@ -156,13 +177,16 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   const handleNewChat = useCallback(async () => {
     // Invalidate any in-flight history load from the conversation we leave.
     ++selectionGenRef.current;
+    // Fix round 1 (I1): a new chat is a genuine switch — drop the pending
+    // upload so it is not sent against the new conversation.
+    resetPendingUpload();
     const created = await create();
     if (!created) return;
     // Cancel any running turn from the conversation we are leaving (I1).
     cancel();
     setCurrentId(created.id);
     setMessages([]);
-  }, [cancel, create, setMessages]);
+  }, [cancel, create, resetPendingUpload, setMessages]);
 
   /**
    * Send a turn. With no conversation selected (e.g. a zero-conversation
@@ -193,10 +217,12 @@ function ChatShell({ state, refresh }: ChatShellProps) {
    */
   const dropStaleConversation = useCallback(() => {
     ++selectionGenRef.current;
+    // Fix round 1 (I1): the id is gone, so its pending upload is too.
+    resetPendingUpload();
     cancel();
     setCurrentId(null);
     setMessages([]);
-  }, [cancel, setMessages]);
+  }, [cancel, resetPendingUpload, setMessages]);
 
   // A live pre-chat failure from a send routes to the matching screen. The
   // bootstrap re-evaluation resolves the exact next state (`no_balance` ->
@@ -251,6 +277,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       ) : null}
 
       <Composer
+        key={uploadResetKey}
         onSend={handleSend}
         onStop={() => void chat.stop()}
         onUploadFile={handleUploadFile}

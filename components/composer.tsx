@@ -92,6 +92,10 @@ export function Composer({
   const attachDisabled = disabled || uploading || !onUploadFile;
 
   function submit() {
+    // A turn is already streaming: the send is a no-op (the stream hook's busy
+    // guard drops it), so submitting here must not clear the draft or the
+    // pending file — doing so would silently lose the user's attachment.
+    if (streaming) return;
     const trimmed = text.trim();
     if (pending !== null) {
       // A pending document is sent even with empty text — the server
