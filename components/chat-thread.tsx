@@ -37,8 +37,6 @@ type ChatThreadProps = {
   messages: ChatMessage[];
   /** True while a stream is open (shows the typing indicator). */
   streaming: boolean;
-  /** Loads an existing user turn into the composer for editing. */
-  onEditMessage?: (content: string) => void;
   className?: string;
 };
 
@@ -47,13 +45,7 @@ type ChatThreadProps = {
  * hover/focus reveal is pure CSS in `MessageActions`, while touch uses a
  * long-press. The toolbar is absolutely positioned and never shifts layout.
  */
-function UserMessage({
-  content,
-  onEdit,
-}: {
-  content: string;
-  onEdit?: () => void;
-}) {
+function UserMessage({ content }: { content: string }) {
   const [revealed, setRevealed] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -89,12 +81,7 @@ function UserMessage({
           {content}
         </span>
       </MessageContent>
-      <MessageActions
-        text={content}
-        onEdit={onEdit}
-        revealed={revealed}
-        className="right-0"
-      />
+      <MessageActions text={content} revealed={revealed} className="right-0" />
     </div>
   );
 }
@@ -128,7 +115,6 @@ function AssistantReply({ content }: { content: string }) {
 export function ChatThread({
   messages,
   streaming,
-  onEditMessage,
   className,
 }: ChatThreadProps) {
   return (
@@ -171,14 +157,7 @@ export function ChatThread({
               data-testid={isUser ? "message-user" : "message-assistant"}
             >
               {isUser ? (
-                <UserMessage
-                  content={message.content}
-                  onEdit={
-                    onEditMessage
-                      ? () => onEditMessage(message.content)
-                      : undefined
-                  }
-                />
+                <UserMessage content={message.content} />
               ) : (
                 <MessageContent>
                   {isLiveEmpty ? (

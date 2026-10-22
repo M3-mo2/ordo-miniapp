@@ -27,7 +27,7 @@
 // Ruling F5: this is a client component — it never imports `lib/ordo.ts` or
 // `lib/session.ts`; the upload itself is delegated to the injected handler.
 
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useRef, useState, type ChangeEvent } from "react";
 import { Loader2, Paperclip, X } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -66,11 +66,6 @@ type ComposerProps = {
   onUploadFile?: (file: File) => Promise<{ filename: string }>;
   /** True while a turn's stream is open (shows the stop button). */
   streaming?: boolean;
-  /**
-   * Prefills the draft with an existing user turn for editing. Changing its
-   * value (including to a fresh non-null string) replaces the draft.
-   */
-  editing?: { text: string; key: number } | null;
   className?: string;
 };
 
@@ -95,7 +90,6 @@ export function Composer({
   onStop,
   onUploadFile,
   streaming = false,
-  editing = null,
   className,
 }: ComposerProps) {
   const [text, setText] = useState("");
@@ -104,24 +98,6 @@ export function Composer({
   const [uploading, setUploading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [lastEdit, setLastEdit] = useState(editing);
-
-  // Adopt a newly requested edit (identity changes on every request, so
-  // re-editing the same text still replaces the draft). Adjusting state during
-  // render is React's documented pattern for reacting to a prop change.
-  if (editing && editing !== lastEdit) {
-    setLastEdit(editing);
-    setText(editing.text);
-    setPending(null);
-  }
-
-  useEffect(() => {
-    if (!editing) return;
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    textarea.focus();
-    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-  }, [editing]);
 
   const attachDisabled = disabled || uploading || !onUploadFile;
 
@@ -215,7 +191,7 @@ export function Composer({
         value={text}
         disabled={disabled}
         onChange={(event) => setText(event.target.value)}
-        placeholder={editing ? "Edit your message…" : "Message Ordo…"}
+        placeholder="Message Ordo…"
       />
 
       <PromptInputFooter>

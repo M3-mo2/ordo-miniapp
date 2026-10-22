@@ -41,23 +41,6 @@ describe("MessageActions", () => {
     );
   });
 
-  it("calls onEdit when the edit action is chosen", async () => {
-    const user = userEvent.setup();
-    const onEdit = vi.fn();
-    render(<MessageActions text="hello" onEdit={onEdit} />);
-
-    await user.click(screen.getByRole("button", { name: /edit message/i }));
-
-    expect(onEdit).toHaveBeenCalledTimes(1);
-  });
-
-  it("omits the edit action when no handler is provided", () => {
-    render(<MessageActions text="hello" />);
-    expect(
-      screen.queryByRole("button", { name: /edit message/i }),
-    ).not.toBeInTheDocument();
-  });
-
   it("reflects the revealed prop for long-press", () => {
     const { rerender } = render(<MessageActions text="hi" />);
     expect(screen.getByTestId("message-actions")).toHaveAttribute(
@@ -99,21 +82,5 @@ describe("ChatThread actions", () => {
         '[data-testid="message-actions"]',
       ),
     ).toBeNull();
-  });
-
-  it("passes the user turn's text to onEditMessage", async () => {
-    const user = userEvent.setup();
-    const onEditMessage = vi.fn();
-    render(
-      <ChatThread
-        messages={THREAD}
-        streaming={false}
-        onEditMessage={onEditMessage}
-      />,
-    );
-
-    await user.click(screen.getByRole("button", { name: /edit message/i }));
-
-    expect(onEditMessage).toHaveBeenCalledWith("What is Ordo?");
   });
 });

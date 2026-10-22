@@ -100,16 +100,6 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     [],
   );
 
-  // Editing: loading an existing user turn back into the composer. The `key`
-  // bumps on every request so re-editing the same text still replaces the draft.
-  const [editing, setEditing] = useState<{ text: string; key: number } | null>(
-    null,
-  );
-  const editSeqRef = useRef(0);
-  const handleEditMessage = useCallback((content: string) => {
-    editSeqRef.current += 1;
-    setEditing({ text: content, key: editSeqRef.current });
-  }, []);
   const chat = useChatStream(currentId);
   const { cancel, setMessages } = chat;
 
@@ -270,11 +260,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         onNewChat={() => void handleNewChat()}
       />
 
-      <ChatThread
-        messages={chat.messages}
-        streaming={chat.streaming}
-        onEditMessage={handleEditMessage}
-      />
+      <ChatThread messages={chat.messages} streaming={chat.streaming} />
 
       {chat.error &&
       chat.error !== "no_balance" &&
@@ -300,7 +286,6 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         onStop={() => void chat.stop()}
         onUploadFile={handleUploadFile}
         streaming={chat.streaming}
-        editing={editing}
       />
 
       <Sidebar

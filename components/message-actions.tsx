@@ -1,15 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, Pencil } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "cn";
 
 type MessageActionsProps = {
   /** Text copied to the clipboard by the Copy action. */
   text: string;
-  /** Called when Edit is chosen (omitted → Edit is not offered). */
-  onEdit?: () => void;
   /**
    * Forces the toolbar visible. Desktop hover is handled purely in CSS; the
    * parent flips this on a mobile long-press.
@@ -23,11 +21,11 @@ type MessageActionsProps = {
  *
  * It is absolutely positioned so it never affects layout (no shift when it
  * appears). Desktop reveals it on bubble hover or keyboard focus-within; mobile
- * reveals it via `revealed` (the parent's long-press).
+ * reveals it via `revealed` (the parent's long-press). The action carries a
+ * visible label — a bare icon is too small and ambiguous on a phone.
  */
 export function MessageActions({
   text,
-  onEdit,
   revealed = false,
   className,
 }: MessageActionsProps) {
@@ -57,7 +55,7 @@ export function MessageActions({
       data-testid="message-actions"
       data-visible={revealed ? "true" : "false"}
       className={cn(
-        "absolute top-0 z-10 flex -translate-y-[calc(100%+4px)] items-center gap-0.5 rounded-lg border border-border bg-popover p-0.5 shadow-lg transition-opacity duration-150",
+        "absolute top-0 z-10 flex -translate-y-[calc(100%+6px)] items-center gap-0.5 rounded-full border border-border bg-popover p-0.5 shadow-lg transition-opacity duration-150",
         "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
         revealed && "opacity-100",
         className,
@@ -66,28 +64,23 @@ export function MessageActions({
       <Button
         type="button"
         variant="ghost"
-        size="icon-sm"
+        size="sm"
         aria-label={copied ? "Copied" : "Copy message"}
         onClick={() => void handleCopy()}
+        className="gap-1.5 rounded-full px-2.5 text-muted-foreground hover:text-foreground"
       >
         {copied ? (
-          <Check className="text-amber-500" aria-hidden="true" />
+          <>
+            <Check className="text-amber-500" aria-hidden="true" />
+            Copied
+          </>
         ) : (
-          <Copy aria-hidden="true" />
+          <>
+            <Copy aria-hidden="true" />
+            Copy
+          </>
         )}
       </Button>
-
-      {onEdit ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Edit message"
-          onClick={onEdit}
-        >
-          <Pencil aria-hidden="true" />
-        </Button>
-      ) : null}
     </div>
   );
 }
