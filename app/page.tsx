@@ -19,6 +19,7 @@
 // `lib/session.ts`, and must never read a server-only env var.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertCircle } from "lucide-react";
 import { BalanceWall } from "@/components/balance-wall";
 import { ChatThread } from "@/components/chat-thread";
 import { Composer } from "@/components/composer";
@@ -99,6 +100,16 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     [],
   );
 
+  // Editing: loading an existing user turn back into the composer. The `key`
+  // bumps on every request so re-editing the same text still replaces the draft.
+  const [editing, setEditing] = useState<{ text: string; key: number } | null>(
+    null,
+  );
+  const editSeqRef = useRef(0);
+  const handleEditMessage = useCallback((content: string) => {
+    editSeqRef.current += 1;
+    setEditing({ text: content, key: editSeqRef.current });
+  }, []);
   const chat = useChatStream(currentId);
   const { cancel, setMessages } = chat;
 
@@ -131,7 +142,9 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       setCurrentId(id);
       setMessages([]);
       try {
-        const res = await fetch(`/api/conversations/${id}`);
+        const res = await fetch(`/api/conversations/${id}`, {
+          credentials: "include",
+        });
         // A newer selection superseded this one: its response must not land.
         if (myGen !== selectionGenRef.current) return;
         if (!res.ok) return;
@@ -248,7 +261,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   return (
     <main
       data-testid="chat-shell"
-      className="flex min-h-0 flex-1 flex-col"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
     >
       <TopBar
         title={title}
@@ -257,7 +270,11 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         onNewChat={() => void handleNewChat()}
       />
 
-      <ChatThread messages={chat.messages} streaming={chat.streaming} />
+      <ChatThread
+        messages={chat.messages}
+        streaming={chat.streaming}
+        onEditMessage={handleEditMessage}
+      />
 
       {chat.error &&
       chat.error !== "no_balance" &&
@@ -266,8 +283,9 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       chat.error !== "not_found" ? (
         <p
           role="alert"
-          className="px-3 pb-1 text-xs text-destructive"
+          className="mx-3 mb-2 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
         >
+          <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
           {chat.error === "content_blocked"
             ? "That reply was blocked."
             : chat.error === "stopped"
@@ -282,6 +300,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         onStop={() => void chat.stop()}
         onUploadFile={handleUploadFile}
         streaming={chat.streaming}
+        editing={editing}
       />
 
       <Sidebar

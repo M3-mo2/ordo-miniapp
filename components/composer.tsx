@@ -1,8 +1,9 @@
 "use client";
 
-// components/composer.tsx — the message composer (Task 11; uploads Task 12).
+// components/composer.tsx — the message composer, built on the vendored AI
+// Elements Prompt Input shell (uploads Task 12).
 //
-// A rounded textarea with a paperclip (attach a document), a send button (↑),
+// A rounded input group with a paperclip (attach a document), a send button,
 // and a stop button while a turn is streaming. Keyboard contract: **Enter
 // sends**, **Shift+Enter inserts a newline** (the standard chat affordance).
 //
@@ -26,11 +27,19 @@
 // Ruling F5: this is a client component — it never imports `lib/ordo.ts` or
 // `lib/session.ts`; the upload itself is delegated to the injected handler.
 
-import { useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
-import { ArrowUp, Loader2, Paperclip, Square, X } from "lucide-react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { Loader2, Paperclip, X } from "lucide-react";
 import { toast } from "sonner";
+import {
+  PromptInput,
+  PromptInputButton,
+  PromptInputFooter,
+  PromptInputHeader,
+  PromptInputSubmit,
+  PromptInputTextarea,
+  PromptInputTools,
+} from "@/components/ai-elements/prompt-input";
 import { cn } from "cn";
-import { Button } from "@/components/ui/button";
 import { UploadError } from "@/lib/upload";
 
 /**
@@ -57,6 +66,11 @@ type ComposerProps = {
   onUploadFile?: (file: File) => Promise<{ filename: string }>;
   /** True while a turn's stream is open (shows the stop button). */
   streaming?: boolean;
+  /**
+   * Prefills the draft with an existing user turn for editing. Changing its
+   * value (including to a fresh non-null string) replaces the draft.
+   */
+  editing?: { text: string; key: number } | null;
   className?: string;
 };
 
@@ -81,6 +95,7 @@ export function Composer({
   onStop,
   onUploadFile,
   streaming = false,
+  editing = null,
   className,
 }: ComposerProps) {
   const [text, setText] = useState("");
@@ -88,6 +103,25 @@ export function Composer({
   const [pending, setPending] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [lastEdit, setLastEdit] = useState(editing);
+
+  // Adopt a newly requested edit (identity changes on every request, so
+  // re-editing the same text still replaces the draft). Adjusting state during
+  // render is React's documented pattern for reacting to a prop change.
+  if (editing && editing !== lastEdit) {
+    setLastEdit(editing);
+    setText(editing.text);
+    setPending(null);
+  }
+
+  useEffect(() => {
+    if (!editing) return;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  }, [editing]);
 
   const attachDisabled = disabled || uploading || !onUploadFile;
 
@@ -110,13 +144,6 @@ export function Composer({
     if (trimmed.length === 0) return;
     onSend(trimmed);
     setText("");
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== "Enter") return;
-    if (event.shiftKey) return; // Shift+Enter → newline (default behaviour).
-    event.preventDefault();
-    submit();
   }
 
   async function handlePick(event: ChangeEvent<HTMLInputElement>) {
@@ -142,86 +169,90 @@ export function Composer({
   const canSend = !disabled && (hasText || pending !== null);
 
   return (
-    <form
+    <PromptInput
       data-testid="composer"
       onSubmit={(event) => {
         event.preventDefault();
         submit();
       }}
       className={cn(
-        "flex flex-col gap-2 border-t border-border bg-background p-2",
+        "shrink-0 border-t border-border bg-background p-2 sm:p-3",
         className,
       )}
     >
+      <input
+        ref={inputRef}
+        data-testid="file-input"
+        type="file"
+        accept={DOCUMENT_ACCEPT}
+        className="hidden"
+        onChange={handlePick}
+      />
+
       {pending !== null ? (
-        <div
-          data-testid="pending-upload"
-          className="flex items-center gap-2 self-start rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-foreground"
-        >
-          <Paperclip className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="max-w-48 truncate">{pending}</span>
-          <button
-            type="button"
-            aria-label="Remove file"
-            onClick={() => setPending(null)}
-            className="rounded-full p-0.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+        <PromptInputHeader>
+          <div
+            data-testid="pending-upload"
+            className="flex items-center gap-2 rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-foreground"
           >
-            <X className="size-3.5" aria-hidden="true" />
-          </button>
-        </div>
+            <Paperclip className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="max-w-48 truncate">{pending}</span>
+            <button
+              type="button"
+              aria-label="Remove file"
+              onClick={() => setPending(null)}
+              className="rounded-full p-0.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </PromptInputHeader>
       ) : null}
 
-      <div className="flex items-end gap-2">
-        <input
-          ref={inputRef}
-          data-testid="file-input"
-          type="file"
-          accept={DOCUMENT_ACCEPT}
-          className="hidden"
-          onChange={handlePick}
-        />
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          aria-label="Attach a file"
-          disabled={attachDisabled}
-          onClick={() => inputRef.current?.click()}
-        >
-          {uploading ? (
-            <Loader2 className="animate-spin" aria-hidden="true" />
-          ) : (
-            <Paperclip aria-hidden="true" />
-          )}
-        </Button>
+      <PromptInputTextarea
+        ref={textareaRef}
+        aria-label="Message"
+        value={text}
+        disabled={disabled}
+        onChange={(event) => setText(event.target.value)}
+        placeholder={editing ? "Edit your message…" : "Message Ordo…"}
+      />
 
-        <textarea
-          aria-label="Message"
-          rows={1}
-          value={text}
-          disabled={disabled}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="Message Ordo…"
-          className="max-h-40 min-h-9 flex-1 resize-none rounded-2xl border border-input bg-transparent px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
-        />
+      <PromptInputFooter>
+        <PromptInputTools>
+          <PromptInputButton
+            aria-label="Attach a file"
+            disabled={attachDisabled}
+            onClick={() => inputRef.current?.click()}
+          >
+            {uploading ? (
+              <Loader2 className="animate-spin" aria-hidden="true" />
+            ) : (
+              <Paperclip aria-hidden="true" />
+            )}
+          </PromptInputButton>
+        </PromptInputTools>
 
         {streaming ? (
-          <Button
-            type="button"
-            size="icon"
-            variant="outline"
+          <PromptInputButton
             aria-label="Stop"
+            className="size-9 rounded-full bg-amber-500 text-black hover:bg-amber-400"
             onClick={onStop}
           >
-            <Square aria-hidden="true" />
-          </Button>
+            <span
+              className="block size-3 rounded-[3px] bg-current"
+              aria-hidden="true"
+            />
+          </PromptInputButton>
         ) : (
-          <Button type="submit" size="icon" aria-label="Send" disabled={!canSend}>
-            <ArrowUp aria-hidden="true" />
-          </Button>
+          <PromptInputSubmit
+            aria-label="Send"
+            className="rounded-full bg-amber-500 text-black hover:bg-amber-400"
+            disabled={!canSend}
+            status="ready"
+          />
         )}
-      </div>
-    </form>
+      </PromptInputFooter>
+    </PromptInput>
   );
 }
