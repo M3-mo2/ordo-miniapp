@@ -1,6 +1,7 @@
 "use client";
 
-// useBootstrap — the Mini App's first-open state machine (Task 6).
+// useBootstrap — the Mini App's first-open state machine (Task 6; extended by
+// Task 11 with `refresh`).
 //
 // docs/miniapp-api.md §8(a) "First open":
 //   1. read `initData` from the Telegram webview; POST /api/session
@@ -12,8 +13,14 @@
 // routes (`/api/*`), never Ordo directly. It must never import `lib/ordo.ts`
 // or `lib/session.ts` — those hold the service key / cookie helpers and are
 // server-only (Ruling F5).
+//
+// Task 11 adds `refresh()`: the gate screen's "I've joined — continue" and the
+// balance wall's "Check again" both re-evaluate the same gate → balance → ready
+// ordering without re-reading `initData` (the session cookie is reused). It
+// reuses the exact same evaluation as the initial load, so the precedence rules
+// live in one place.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Balance, GateState } from "@/lib/types";
 
 export type BootstrapStatus =
@@ -37,6 +44,15 @@ export type BootstrapState = {
    * state — e.g. `bad_session`, `bad_initdata`, `banned`, `error`.
    */
   error?: string;
+};
+
+export type UseBootstrapResult = BootstrapState & {
+  /**
+   * Re-runs the gate → balance → ready evaluation (no new session exchange) and
+   * resolves the recomputed state. Never rejects. Used by the gate screen and
+   * the balance wall to advance after the user acts in Telegram.
+   */
+  refresh: () => Promise<BootstrapState>;
 };
 
 /** A JSON response, or a non-2xx mapped to its `{ code }` envelope. */
@@ -116,7 +132,7 @@ async function exchangeSession(
   return { ok: false, code };
 }
 
-export function useBootstrap(): BootstrapState {
+export function useBootstrap(): UseBootstrapResult {
   const [state, setState] = useState<BootstrapState>({ status: "loading" });
 
   // Review Focus 3: at most ONE re-exchange per mount. Any later call that
@@ -124,80 +140,110 @@ export function useBootstrap(): BootstrapState {
   // `bad_session` then falls through to `error` instead of looping forever.
   const reExchangedRef = useRef(false);
 
+  // Guards setState after unmount, and remembers the exchange inputs so
+  // `refresh` can re-evaluate without re-reading `initData`.
+  const mountedRef = useRef(true);
+  const initDataRef = useRef<string | undefined>(undefined);
+  const userRef = useRef<unknown>(undefined);
+
   useEffect(() => {
-    let cancelled = false;
-    const publish = (next: BootstrapState) => {
-      if (!cancelled) setState(next);
-    };
-
-    /**
-     * Fetch `/api/me` then `/api/gate`, apply the §8(a) ordering, and retry
-     * once through a fresh session exchange if either call reports a dead
-     * session. Sequential (not parallel) so a dead cookie is detected and
-     * repaired on the first call rather than firing a second doomed request.
-     */
-    async function loadProfile(
-      initData: string,
-      user: unknown,
-    ): Promise<BootstrapState> {
-      const me = await fetchJson<Balance>("/api/me");
-      const gate = await fetchJson<GateState>("/api/gate");
-      const results: Array<FetchResult<unknown>> = [me, gate];
-
-      const deadSession = results.find(
-        (r) => !r.ok && r.code === "bad_session",
-      );
-      if (deadSession && !reExchangedRef.current) {
-        reExchangedRef.current = true;
-        const session = await exchangeSession(initData);
-        if (!session.ok) return { status: "error", error: session.code };
-        return loadProfile(initData, session.data.user);
-      }
-
-      const failure = results.find((r) => !r.ok);
-      if (failure && !failure.ok) {
-        return { status: "error", error: failure.code };
-      }
-
-      const balance = (me as { ok: true; data: Balance }).data;
-      const gateState = (gate as { ok: true; data: GateState }).data;
-
-      // Rule 4 — the subscription gate outranks the balance wall.
-      if (gateState.subscribed === false) {
-        return { status: "gate", user, balance, gate: gateState };
-      }
-      // Rule 5 — no credit left; the balance wall deep-links back to the bot.
-      if (balance.balance_cents <= 0) {
-        return { status: "no-balance", user, balance, gate: gateState };
-      }
-      return { status: "ready", user, balance, gate: gateState };
-    }
-
-    async function run() {
-      // Rule 1 — no initData means we are not inside Telegram.
-      const initData = window.Telegram?.WebApp?.initData;
-      if (!initData) {
-        publish({ status: "no-telegram" });
-        return;
-      }
-
-      // Rule 2 — exchange initData for a session cookie.
-      const session = await exchangeSession(initData);
-      if (!session.ok) {
-        publish({ status: "error", error: session.code });
-        return;
-      }
-
-      // Rules 3-6 — gate → balance → ready.
-      publish(await loadProfile(initData, session.data.user));
-    }
-
-    void run();
-
+    mountedRef.current = true;
     return () => {
-      cancelled = true;
+      mountedRef.current = false;
     };
   }, []);
 
-  return state;
+  const publish = useCallback((next: BootstrapState): BootstrapState => {
+    if (mountedRef.current) setState(next);
+    return next;
+  }, []);
+
+  /**
+   * Fetch `/api/me` then `/api/gate`, apply the §8(a) ordering, and retry
+   * once through a fresh session exchange if either call reports a dead
+   * session. Sequential (not parallel) so a dead cookie is detected and
+   * repaired on the first call rather than firing a second doomed request.
+   */
+  const loadProfile = useCallback(
+    async (initData: string, user: unknown): Promise<BootstrapState> => {
+      // At most two attempts: the first may detect a dead session and
+      // re-exchange (exactly once); the second is final. A bounded loop (rather
+      // than recursion) keeps the callback self-contained.
+      let currentUser = user;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const me = await fetchJson<Balance>("/api/me");
+        const gate = await fetchJson<GateState>("/api/gate");
+        const results: Array<FetchResult<unknown>> = [me, gate];
+
+        const deadSession = results.find(
+          (r) => !r.ok && r.code === "bad_session",
+        );
+        if (deadSession && !reExchangedRef.current) {
+          reExchangedRef.current = true;
+          const session = await exchangeSession(initData);
+          if (!session.ok) return { status: "error", error: session.code };
+          currentUser = session.data.user;
+          continue;
+        }
+
+        const failure = results.find((r) => !r.ok);
+        if (failure && !failure.ok) {
+          return { status: "error", error: failure.code };
+        }
+
+        const balance = (me as { ok: true; data: Balance }).data;
+        const gateState = (gate as { ok: true; data: GateState }).data;
+
+        // Rule 4 — the subscription gate outranks the balance wall.
+        if (gateState.subscribed === false) {
+          return { status: "gate", user: currentUser, balance, gate: gateState };
+        }
+        // Rule 5 — no credit left; the balance wall deep-links back to the bot.
+        if (balance.balance_cents <= 0) {
+          return {
+            status: "no-balance",
+            user: currentUser,
+            balance,
+            gate: gateState,
+          };
+        }
+        return { status: "ready", user: currentUser, balance, gate: gateState };
+      }
+      // Unreachable: the `reExchangedRef` guard bounds the loop to one retry.
+      return { status: "error", error: GENERIC_ERROR };
+    },
+    [],
+  );
+
+  const run = useCallback(async (): Promise<BootstrapState> => {
+    // Rule 1 — no initData means we are not inside Telegram.
+    const initData = window.Telegram?.WebApp?.initData;
+    if (!initData) {
+      return publish({ status: "no-telegram" });
+    }
+    initDataRef.current = initData;
+
+    // Rule 2 — exchange initData for a session cookie.
+    const session = await exchangeSession(initData);
+    if (!session.ok) {
+      return publish({ status: "error", error: session.code });
+    }
+    userRef.current = session.data.user;
+
+    // Rules 3-6 — gate → balance → ready.
+    return publish(await loadProfile(initData, session.data.user));
+  }, [loadProfile, publish]);
+
+  useEffect(() => {
+    void run();
+  }, [run]);
+
+  const refresh = useCallback(async (): Promise<BootstrapState> => {
+    const initData = initDataRef.current;
+    // Not yet exchanged (or outside Telegram): fall back to the full run.
+    if (!initData) return run();
+    return publish(await loadProfile(initData, userRef.current));
+  }, [loadProfile, publish, run]);
+
+  return { ...state, refresh };
 }

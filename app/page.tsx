@@ -1,19 +1,36 @@
 "use client";
 
-// app/page.tsx — the bootstrap shell (Task 6).
+// app/page.tsx — the bootstrap shell and, in the `ready` state, the full chat
+// UI (Task 6 shell; Task 11 composes the ready UI per Ruling F2).
 //
-// A client component that calls `useBootstrap()` and renders exactly one
-// screen for the current state (docs/miniapp-api.md §8(a) "First open").
+// docs/miniapp-api.md §8(a) "First open": the app renders exactly one screen —
+// open-in-Telegram, gate, balance wall, chat, or error. Task 11 owns the real
+// `ready` UI: TopBar + Sidebar + ChatThread + Composer wired to
+// `useConversations` and `useChatStream`.
 //
-// Composition points: Ruling F2 keeps this file deliberately small. Task 11
-// owns the real `ready` UI (TopBar + Sidebar + ChatThread + Composer + the
-// stream hook); Tasks 8/9 own the gate and balance screens. Each screen below
-// is a clearly-nameable slot so those tasks replace a single block here rather
-// than re-wiring the state machine.
+// Ruling F3: selecting a conversation loads its history
+// (`GET /api/conversations/{cid}`); "+ new" creates one
+// (`POST /api/conversations`) and switches to the empty thread.
+// Ruling F8: the gate/balance screens are the real Task 8/9 components, backed
+// by `refresh()` (which re-evaluates gate → balance → ready) — and the money is
+// formatted with the shared `formatCents`, not a reinlined expression.
+//
+// Ruling F5: this is a client file — it must never import `lib/ordo.ts` or
+// `lib/session.ts`, and must never read a server-only env var.
 
+import { useCallback, useEffect, useState } from "react";
+import { BalanceWall } from "@/components/balance-wall";
+import { ChatThread } from "@/components/chat-thread";
+import { Composer } from "@/components/composer";
+import { GateScreen } from "@/components/gate-screen";
 import { OpenInTelegram } from "@/components/open-in-telegram";
+import { Sidebar } from "@/components/sidebar";
+import { TopBar } from "@/components/top-bar";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useChatStream } from "@/hooks/use-chat-stream";
+import { useConversations } from "@/hooks/use-conversations";
 import { useBootstrap, type BootstrapState } from "@/hooks/use-session";
+import type { ConversationDetail } from "@/lib/types";
 
 /** `loading` — the session exchange + `/api/me` + `/api/gate` are in flight. */
 function BootstrapLoading() {
@@ -27,74 +44,6 @@ function BootstrapLoading() {
       <Skeleton className="h-6 w-40" />
       <Skeleton className="h-24 w-full" />
       <Skeleton className="h-24 w-3/4" />
-    </main>
-  );
-}
-
-/**
- * `gate` — placeholder. Task 8 replaces this whole component with the real
- * subscription gate screen (join links + "I've joined — continue").
- */
-function GateScreenPlaceholder() {
-  return (
-    <main
-      data-testid="gate-screen"
-      className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center"
-    >
-      <h1 className="text-xl font-semibold text-foreground">
-        Join our channels to continue
-      </h1>
-      <p className="max-w-xs text-sm text-muted-foreground">
-        Subscription gate placeholder — Task 8 composes the channel list and
-        the “I’ve joined — continue” button here.
-      </p>
-    </main>
-  );
-}
-
-/**
- * `no-balance` — placeholder. Task 9 replaces this whole component with the
- * real balance wall (deep-link back to the bot to top up).
- */
-function BalanceWallPlaceholder() {
-  return (
-    <main
-      data-testid="balance-wall"
-      className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center"
-    >
-      <h1 className="text-xl font-semibold text-foreground">
-        Your balance is empty
-      </h1>
-      <p className="max-w-xs text-sm text-muted-foreground">
-        Balance wall placeholder — Task 9 composes the top-up deep-link to the
-        bot here.
-      </p>
-    </main>
-  );
-}
-
-/**
- * `ready` — the chat-shell composition point (Ruling F2). Task 11 replaces
- * this component body with TopBar + Sidebar + ChatThread + Composer.
- */
-function ChatShellPlaceholder({ state }: { state: BootstrapState }) {
-  return (
-    <main
-      data-testid="chat-shell"
-      className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center"
-    >
-      <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-        Ordo
-      </h1>
-      <p className="max-w-xs text-sm text-muted-foreground">
-        Chat shell composition point — Task 11 composes the top bar, sidebar,
-        thread and composer here.
-      </p>
-      {state.balance ? (
-        <p className="text-xs text-muted-foreground">
-          Balance: ${(state.balance.balance_cents / 100).toFixed(2)}
-        </p>
-      ) : null}
     </main>
   );
 }
@@ -119,8 +68,165 @@ function BootstrapError({ state }: { state: BootstrapState }) {
   );
 }
 
+type ChatShellProps = {
+  state: BootstrapState;
+  /** Re-runs the gate → balance → ready evaluation; never rejects. */
+  refresh: () => Promise<BootstrapState>;
+};
+
+/**
+ * The `ready` chat shell (Ruling F2/F3): top bar, conversation sidebar, the
+ * message thread, and the composer, all driven by `useConversations` +
+ * `useChatStream`.
+ */
+function ChatShell({ state, refresh }: ChatShellProps) {
+  const { conversations, create } = useConversations();
+  const [currentId, setCurrentId] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const chat = useChatStream(currentId);
+  const { setMessages } = chat;
+
+  const balanceCents = state.balance?.balance_cents ?? 0;
+  const currentConversation = conversations.find((c) => c.id === currentId);
+  const title = currentConversation?.title ?? "New chat";
+
+  /** Select a conversation and load its stored history (Ruling F3). */
+  const selectConversation = useCallback(
+    async (id: string) => {
+      setCurrentId(id);
+      setMessages([]);
+      try {
+        const res = await fetch(`/api/conversations/${id}`);
+        if (!res.ok) return;
+        const detail = (await res.json()) as ConversationDetail;
+        setMessages(detail.messages ?? []);
+      } catch {
+        // A failed history load leaves an empty thread; the next send refills.
+      }
+    },
+    [setMessages],
+  );
+
+  /** Start a fresh conversation and switch to its empty thread (Ruling F3). */
+  const handleNewChat = useCallback(async () => {
+    const created = await create();
+    if (!created) return;
+    setCurrentId(created.id);
+    setMessages([]);
+  }, [create, setMessages]);
+
+  /**
+   * Send a turn. With no conversation selected (e.g. a zero-conversation
+   * account) one is created first, then the turn targets its id — so no empty
+   * row is left behind if the account already has conversations.
+   */
+  const handleSend = useCallback(
+    async (text: string, upload?: string) => {
+      if (currentId) {
+        void chat.send(text, upload);
+        return;
+      }
+      const created = await create();
+      if (!created) return;
+      setCurrentId(created.id);
+      setMessages([]);
+      void chat.send(text, upload, created.id);
+    },
+    [chat, create, currentId, setMessages],
+  );
+
+  // A live pre-chat failure from a send routes to the matching screen. The
+  // bootstrap re-evaluation resolves the exact next state (`no_balance` ->
+  // balance wall, `not_subscribed` -> gate, `bad_session` -> one re-exchange).
+  // `refresh` only writes state after its awaits, so this effect is not a
+  // synchronous-setState effect.
+  useEffect(() => {
+    if (
+      chat.error === "no_balance" ||
+      chat.error === "not_subscribed" ||
+      chat.error === "bad_session"
+    ) {
+      void refresh();
+    }
+  }, [chat.error, refresh]);
+
+  return (
+    <main
+      data-testid="chat-shell"
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      <TopBar
+        title={title}
+        balanceCents={balanceCents}
+        onOpenSidebar={() => setSidebarOpen(true)}
+        onNewChat={() => void handleNewChat()}
+      />
+
+      <ChatThread messages={chat.messages} streaming={chat.streaming} />
+
+      {chat.error &&
+      chat.error !== "no_balance" &&
+      chat.error !== "not_subscribed" &&
+      chat.error !== "bad_session" ? (
+        <p
+          role="alert"
+          className="px-3 pb-1 text-xs text-destructive"
+        >
+          {chat.error === "content_blocked"
+            ? "That reply was blocked."
+            : chat.error === "stopped"
+              ? "Stopped."
+              : "Something went wrong. Try again."}
+        </p>
+      ) : null}
+
+      <Composer
+        onSend={handleSend}
+        onStop={() => void chat.stop()}
+        streaming={chat.streaming}
+      />
+
+      <Sidebar
+        conversations={conversations}
+        currentId={currentId}
+        onSelect={(id) => void selectConversation(id)}
+        onNew={() => void handleNewChat()}
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+      />
+    </main>
+  );
+}
+
 export default function Home() {
-  const state = useBootstrap();
+  const { refresh, ...state } = useBootstrap();
+
+  /**
+   * Gate screen `onRecheck`: re-check membership and resolve whether the server
+   * flipped to subscribed. **Never rejects** (Task 8 Review Minor 1: a rejected
+   * promise would leave the screen's button disabled forever).
+   */
+  const handleRecheck = useCallback(async (): Promise<boolean> => {
+    try {
+      const next = await refresh();
+      return next.gate?.subscribed ?? false;
+    } catch {
+      return false;
+    }
+  }, [refresh]);
+
+  /**
+   * Balance wall `onRetry`: re-check the balance; a recovered balance lets the
+   * bootstrap transition back to the chat shell. Never rejects.
+   */
+  const handleRetry = useCallback(async (): Promise<void> => {
+    try {
+      await refresh();
+    } catch {
+      // The wall's own finally-guard keeps the button usable.
+    }
+  }, [refresh]);
 
   switch (state.status) {
     case "loading":
@@ -128,11 +234,20 @@ export default function Home() {
     case "no-telegram":
       return <OpenInTelegram />;
     case "gate":
-      return <GateScreenPlaceholder />;
+      return state.gate ? (
+        <GateScreen gate={state.gate} onRecheck={handleRecheck} />
+      ) : (
+        <BootstrapLoading />
+      );
     case "no-balance":
-      return <BalanceWallPlaceholder />;
+      return (
+        <BalanceWall
+          balanceCents={state.balance?.balance_cents ?? 0}
+          onRetry={handleRetry}
+        />
+      );
     case "ready":
-      return <ChatShellPlaceholder state={state} />;
+      return <ChatShell state={state} refresh={refresh} />;
     case "error":
       return <BootstrapError state={state} />;
   }
