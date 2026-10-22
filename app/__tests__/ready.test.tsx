@@ -116,12 +116,12 @@ describe("ready chat shell", () => {
     expect(screen.getByTestId("top-bar")).toHaveTextContent("Morning notes");
   });
 
-  it("creates a conversation and switches to an empty thread on new chat", async () => {
+  it("creates a conversation, switches to it, and clears the thread on new chat", async () => {
     const user = userEvent.setup();
     setTelegram("auth_date=1&hash=abc");
     const created: Conversation = {
       id: "c_fresh",
-      title: "New chat",
+      title: "Fresh chat",
       created_at: "2026-10-21T13:00:00Z",
       updated_at: "2026-10-21T13:00:00Z",
       message_count: 0,
@@ -130,12 +130,28 @@ describe("ready chat shell", () => {
       if (url === "/api/conversations" && init?.method === "POST") {
         return jsonResponse(created, 201);
       }
+      if (url === "/api/conversations/c_old") {
+        return jsonResponse({
+          meta: CONVERSATIONS[1],
+          messages: [
+            { role: "user", content: "hi" },
+            { role: "assistant", content: "hello" },
+          ],
+        });
+      }
       return undefined;
     });
 
     render(<Home />);
     await screen.findByTestId("chat-shell");
 
+    // Select the older conversation first so the sheet has history to clear.
+    await user.click(screen.getByRole("button", { name: /conversations/i }));
+    await user.click((await screen.findAllByTestId("sidebar-conversation"))[1]);
+    expect(await screen.findByTestId("message-user")).toHaveTextContent("hi");
+    expect(screen.getByTestId("top-bar")).toHaveTextContent("Morning notes");
+
+    // "+ new" creates a conversation and switches the shell to it.
     await user.click(screen.getByRole("button", { name: /new chat/i }));
 
     await waitFor(() => {
@@ -144,7 +160,78 @@ describe("ready chat shell", () => {
       );
       expect(posts.length).toBeGreaterThanOrEqual(1);
     });
-    // No messages in the fresh thread.
+    // The title switched to the created conversation and the thread is empty.
+    await waitFor(() =>
+      expect(screen.getByTestId("top-bar")).toHaveTextContent("Fresh chat"),
+    );
     expect(screen.queryByTestId("message-user")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("message-assistant")).not.toBeInTheDocument();
+  });
+
+  // Fix round 1 (review I1): switching conversations mid-stream must not let a
+  // late frame from the old conversation commit into the new thread.
+  it("ignores a late delta from the previous conversation after switching", async () => {
+    const user = userEvent.setup();
+    setTelegram("auth_date=1&hash=abc");
+
+    // A hand-driven Beta stream, so a frame can arrive after the switch.
+    let betaController!: ReadableStreamDefaultController<Uint8Array>;
+    const betaStream = new ReadableStream<Uint8Array>({
+      start(c) {
+        betaController = c;
+      },
+    });
+
+    mockReadyFetch((url) => {
+      if (url === "/api/conversations/c_new/messages") {
+        return new Response(betaStream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      if (url === "/api/conversations/c_old") {
+        return jsonResponse({
+          meta: CONVERSATIONS[1],
+          messages: [{ role: "user", content: "alpha history" }],
+        });
+      }
+      if (url === "/api/conversations/c_new") {
+        return jsonResponse({ meta: CONVERSATIONS[0], messages: [] });
+      }
+      return undefined;
+    });
+
+    render(<Home />);
+    await screen.findByTestId("chat-shell");
+
+    // Select Beta (newest) and send a turn; its stream hangs.
+    await user.click(screen.getByRole("button", { name: /conversations/i }));
+    await user.click((await screen.findAllByTestId("sidebar-conversation"))[0]);
+    await user.type(screen.getByRole("textbox"), "hello beta{Enter}");
+    await waitFor(() =>
+      expect(screen.queryByTestId("typing-indicator")).toBeInTheDocument(),
+    );
+
+    // Switch to Alpha: its history loads, the Beta turn is cancelled.
+    await user.click(screen.getByRole("button", { name: /conversations/i }));
+    await user.click((await screen.findAllByTestId("sidebar-conversation"))[1]);
+
+    expect(await screen.findByTestId("message-user")).toHaveTextContent(
+      "alpha history",
+    );
+
+    // The late Beta delta must be inert.
+    betaController.enqueue(
+      new TextEncoder().encode('event: delta\ndata: {"t":"STALE"}\n\n'),
+    );
+    betaController.close();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("message-user")).toHaveTextContent(
+        "alpha history",
+      ),
+    );
+    expect(screen.queryByText("STALE")).not.toBeInTheDocument();
+    expect(screen.getByTestId("top-bar")).toHaveTextContent("Morning notes");
   });
 });

@@ -83,6 +83,30 @@ function hangingSseResponse(): {
   };
 }
 
+/** A stream driven by hand: push late frames after the turn was abandoned. */
+function manualSse(): {
+  response: Response;
+  push: (data: string | Uint8Array) => void;
+  close: () => void;
+} {
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+  });
+  return {
+    response: new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    }),
+    push: (data) =>
+      controller.enqueue(typeof data === "string" ? encoder.encode(data) : data),
+    close: () => controller.close(),
+  };
+}
+
 /** `[url, init]` pairs for every fetch call whose URL contains `needle`. */
 function callsTo(
   fetchMock: ReturnType<typeof vi.fn>,
@@ -323,6 +347,24 @@ describe("useChatStream", () => {
     expect(toast.error).toHaveBeenCalled();
   });
 
+  it("toasts on an in-stream busy error frame", async () => {
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        return sseResponse(['event: error\ndata: {"code":"busy"}\n\n']);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("hi");
+    });
+
+    expect(result.current.error).toBe("busy");
+    expect(toast.error).toHaveBeenCalled();
+  });
+
   it("toasts on a notice frame", async () => {
     setFetch((url) => {
       if (url.includes("/messages")) {
@@ -380,5 +422,272 @@ describe("useChatStream", () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result.current.messages).toEqual([]);
+  });
+  it("decodes a multi-byte character split across two network chunks", async () => {
+    // M1: the decoder must be called with `{ stream: true }`; without it the
+    // TextDecoder replaces the dangling byte with U+FFFD, corrupting the char.
+    // Assert the *delta* content (not the `done` reply, which is a whole-frame
+    // encode and would mask a broken incremental decode).
+    const frame = 'event: delta\ndata: {"t":"é"}\n\n';
+    const bytes = new TextEncoder().encode(frame);
+    const splitAt = bytes.indexOf(0xc3) + 1; // between the two bytes of "é"
+
+    const stream = manualSse();
+    setFetch((url) => {
+      if (url.includes("/messages")) return stream.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("hi");
+    });
+
+    await act(async () => {
+      stream.push(bytes.slice(0, splitAt));
+    });
+    await act(async () => {
+      stream.push(bytes.slice(splitAt));
+    });
+
+    // The delta (split across two reads) decoded to the real character.
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "é",
+    });
+
+    await act(async () => {
+      stream.push('event: done\ndata: {"reply":"é"}\n\n');
+      stream.close();
+    });
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "é",
+    });
+  });
+});
+
+// Fix round 1 (review I1): stale turn writes across select / new-chat / stop.
+//
+// A turn outlives the conversation it belongs to when the user switches
+// conversations or starts a new chat mid-stream. Each turn now carries a
+// generation id and an `AbortController`, so a stale frame is inert and the
+// in-flight reader is actively cancelled.
+describe("useChatStream — stale turn isolation (Fix round 1)", () => {
+  it("ignores deltas from a previous turn after switching conversations", async () => {
+    const alpha = manualSse();
+    // Beta's turn hangs, so a late Alpha delta arrives while Beta is live
+    // (`terminalRef` is false for Beta — only the generation guard can drop it).
+    const beta = manualSse();
+    const fetchMock = setFetch((url) => {
+      if (url.includes("/conversations/alpha/messages")) return alpha.response;
+      if (url.includes("/conversations/beta/messages")) return beta.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    // Start the Alpha turn (it never terminates on its own).
+    const { result, rerender } = renderHook(
+      ({ cid }: { cid: string }) => useChatStream(cid),
+      { initialProps: { cid: "alpha" } },
+    );
+    act(() => {
+      void result.current.send("hi from alpha");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    // Switch to Beta: cancel Alpha and load Beta's history.
+    await act(async () => {
+      result.current.cancel();
+      result.current.setMessages([
+        { role: "user", content: "beta history" },
+        { role: "assistant", content: "beta reply" },
+      ]);
+    });
+    rerender({ cid: "beta" });
+
+    // Start a fresh Beta turn; it stays streaming (terminalRef false).
+    act(() => {
+      void result.current.send("hi from beta");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    // A late Alpha delta arrives now: it must not commit into Beta's thread.
+    await act(async () => {
+      alpha.push('event: delta\ndata: {"t":"STALE"}\n\n');
+      alpha.push('event: done\ndata: {"reply":"STALE DONE"}\n\n');
+    });
+
+    const texts = result.current.messages.map((m) => m.content);
+    expect(texts).not.toContain("STALE");
+    expect(texts).not.toContain("STALE DONE");
+    // Beta is still streaming; Alpha's late terminal did not end it.
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.error).toBeUndefined();
+
+    await act(async () => {
+      beta.push('event: done\ndata: {"reply":"beta real"}\n\n');
+      beta.close();
+      alpha.close();
+    });
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "beta real",
+    });
+    expect(callsTo(fetchMock, "/messages")).toHaveLength(2);
+  });
+
+  it("ignores a stale terminal frame after a new turn starts", async () => {
+    // Turn A hangs; turn B hangs too, so A's late terminal arrives while B is
+    // live and must not end B.
+    const a = manualSse();
+    const b = manualSse();
+    const fetchMock = setFetch((url) => {
+      if (url.includes("/conversations/alpha/messages")) return a.response;
+      if (url.includes("/conversations/beta/messages")) return b.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result, rerender } = renderHook(
+      ({ cid }: { cid: string }) => useChatStream(cid),
+      { initialProps: { cid: "alpha" } },
+    );
+    act(() => {
+      void result.current.send("A");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    // Abandon A, switch to Beta, and start a live B turn.
+    act(() => result.current.cancel());
+    rerender({ cid: "beta" });
+    act(() => {
+      void result.current.send("B");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    // A's late terminal `stopped` must not end or clobber turn B.
+    await act(async () => {
+      a.push('event: error\ndata: {"code":"stopped"}\n\n');
+    });
+
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.error).toBeUndefined();
+
+    // B then finishes normally.
+    await act(async () => {
+      b.push('event: done\ndata: {"reply":"B reply"}\n\n');
+      b.close();
+      a.close();
+    });
+    expect(result.current.error).toBeUndefined();
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "B reply",
+    });
+    expect(callsTo(fetchMock, "/messages")).toHaveLength(2);
+  });
+
+  it("cancels the in-flight stream when stop is called", async () => {
+    const hanging = manualSse();
+    let capturedSignal: AbortSignal | undefined;
+    setFetch((url, init) => {
+      if (url.includes("/stop")) return jsonResponse({ stopped: true });
+      if (url.includes("/messages")) {
+        capturedSignal = init?.signal ?? undefined;
+        return hanging.response;
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    // The in-flight reader was actively aborted…
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.error).toBe("stopped");
+    // …and the abort did not surface as a toast.
+    hanging.close();
+  });
+
+  it("cancel clears the thread state and aborts without an error", async () => {
+    const hanging = manualSse();
+    let capturedSignal: AbortSignal | undefined;
+    setFetch((url, init) => {
+      if (url.includes("/messages")) {
+        capturedSignal = init?.signal ?? undefined;
+        return hanging.response;
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    act(() => {
+      result.current.cancel();
+    });
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(result.current.streaming).toBe(false);
+    // Cancelling is not a user-visible failure.
+    expect(result.current.error).toBeUndefined();
+    hanging.close();
+  });
+
+  it("streams its own deltas into a fresh turn after a stop", async () => {
+    // Review I1 second symptom: a stale `error {code:"stopped"}` from the first
+    // turn used to end the *next* turn. Now the next turn owns its generation.
+    const first = manualSse();
+    let messageCount = 0;
+    const fetchMock = setFetch((url) => {
+      if (url.includes("/stop")) return jsonResponse({ stopped: true });
+      if (url.includes("/messages")) {
+        messageCount += 1;
+        if (messageCount === 1) return first.response;
+        return sseResponse([
+          'event: delta\ndata: {"t":"second"}\n\n',
+          'event: done\ndata: {"reply":"second reply"}\n\n',
+        ]);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("first");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    await act(async () => {
+      await result.current.stop();
+    });
+    expect(result.current.error).toBe("stopped");
+
+    // The first turn's late terminal frame must not touch the second turn.
+    first.push('event: error\ndata: {"code":"stopped"}\n\n');
+
+    await act(async () => {
+      await result.current.send("second");
+    });
+
+    expect(result.current.error).toBeUndefined();
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "second reply",
+    });
+    expect(result.current.streaming).toBe(false);
+    expect(callsTo(fetchMock, "/messages")).toHaveLength(2);
+    first.close();
   });
 });

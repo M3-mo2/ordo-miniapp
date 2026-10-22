@@ -24,6 +24,15 @@
 //      terminal event after a terminal event is ignored, and an `error` after
 //      rendered deltas never also renders `done`,
 //   4. a second `send` while streaming is a no-op (no concurrent stream).
+//
+// Fix round 1 (review I1) — stale turn writes across select / new-chat / stop:
+//   A turn can outlive the conversation it belongs to (the user switches chats
+//   or starts a new one mid-stream). Every turn now carries a **generation id**
+//   (`generationRef`, incremented at the start of each `send`) plus its own
+//   **`AbortController`**. Every state commit and terminal transition is guarded
+//   by `myGen === generationRef.current`, and `cancel()` / `stop()` abort the
+//   in-flight reader and bump the generation — so a late frame from an abandoned
+//   turn is inert and cannot overwrite the new thread or end the next turn.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -44,6 +53,12 @@ export type UseChatStreamResult = {
   send: (text: string, upload?: string, cidOverride?: string) => Promise<void>;
   /** Interrupts the in-flight turn: `POST /api/conversations/{cid}/stop`. */
   stop: () => Promise<void>;
+  /**
+   * Abandons the in-flight turn without a user-visible error (used when the
+   * conversation changes): aborts the reader, clears `streaming`, and makes any
+   * late frame inert. The page calls this before clearing the thread.
+   */
+  cancel: () => void;
   /** Replaces the thread (the page loads history on conversation switch). */
   setMessages: (messages: ChatMessage[]) => void;
 };
@@ -74,6 +89,11 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   // Set once the current turn has applied its single terminal frame; every
   // later event (and a later terminal frame) is then ignored.
   const terminalRef = useRef(false);
+  // Per-turn identity (review I1): incremented at the start of every `send` and
+  // bumped on `cancel`/`stop`, so an abandoned turn's frame is inert.
+  const generationRef = useRef(0);
+  // The in-flight turn's abort handle, so `cancel`/`stop` can cancel the reader.
+  const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -95,6 +115,22 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     [commit],
   );
 
+  /** Aborts the in-flight reader and makes its frames inert. */
+  const abandonTurn = useCallback(() => {
+    generationRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    terminalRef.current = true;
+    streamingRef.current = false;
+    if (mountedRef.current) setStreaming(false);
+  }, []);
+
+  const cancel = useCallback(() => {
+    abandonTurn();
+    // Cancelling is not a user-visible failure.
+    if (mountedRef.current) setError(undefined);
+  }, [abandonTurn]);
+
   const send = useCallback(
     async (
       text: string,
@@ -106,10 +142,18 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       // Focus 4 — never open a second concurrent stream).
       if (!targetCid || streamingRef.current) return;
 
+      // Claim this turn's identity. Every later commit/transition checks that
+      // no newer turn (or a cancel/stop) has superseded it.
+      const myGen = ++generationRef.current;
+      const stale = () => myGen !== generationRef.current;
+
       streamingRef.current = true;
       terminalRef.current = false;
       setStreaming(true);
       setError(undefined);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
 
       // Snapshot the thread, append the user turn and an empty assistant turn
       // (the typing indicator shows while `streaming`).
@@ -118,10 +162,12 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       let assistant = "";
       commit([...withUser, { role: "assistant", content: "" }]);
 
-      /** Applies the single terminal state of the turn. */
+      /** Applies the single terminal state of the turn (stale-guarded). */
       const endTurn = (code: string | undefined, next: ChatMessage[]) => {
+        if (stale()) return;
         terminalRef.current = true;
         streamingRef.current = false;
+        abortRef.current = null;
         commit(next);
         if (mountedRef.current) {
           setStreaming(false);
@@ -137,16 +183,22 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
+          signal: controller.signal,
         });
       } catch {
+        // A fetch abort (cancel/stop) rejects too; the stale guard drops it so
+        // no error is surfaced.
         endTurn(GENERIC_ERROR, withUser);
         return;
       }
+
+      if (stale()) return;
 
       // Non-2xx before the stream starts (§4 pre-chat errors): surface the code
       // and drop the empty assistant reply, keeping the user message.
       if (!res.ok) {
         const code = await readErrorCode(res);
+        if (stale()) return;
         if (code === "busy") {
           toast.error("A response is already in progress. Try again shortly.");
         }
@@ -166,6 +218,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       try {
         for (;;) {
           const { done, value } = await reader.read();
+          if (stale()) return;
           if (done) break;
 
           const parsed = parseSseChunks(
@@ -175,9 +228,10 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           buffer = parsed.buffer;
 
           for (const event of parsed.events) {
-            // Exactly one terminal frame per turn (Review Focus 2): ignore
-            // everything once the turn has ended.
-            if (terminalRef.current) break;
+            // Exactly one terminal frame per turn (Review Focus 2) and never a
+            // stale one (review I1): ignore everything once this turn has ended
+            // or been superseded.
+            if (stale() || terminalRef.current) break;
 
             switch (event.type) {
               case "delta":
@@ -191,6 +245,10 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
                 toast("You've run out of balance. Top up to keep chatting.");
                 break;
               case "error":
+                if (event.code === "busy") {
+                  // In-stream busy (§5): same affordance as the HTTP 409.
+                  toast.error("A response is already in progress. Try again shortly.");
+                }
                 if (event.code === "content_blocked") {
                   // The offending text must never be rendered: drop the partial.
                   endTurn(event.code, withUser);
@@ -219,9 +277,10 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           }
         }
       } catch {
-        // A stream that dropped mid-read: end the turn as a generic failure,
-        // unless `stop` (or a terminal frame) already ended it.
-        if (!terminalRef.current) {
+        // A stream that dropped (or was aborted) mid-read: end the turn as a
+        // generic failure — unless this turn is stale (cancel/stop) or already
+        // ended.
+        if (!stale() && !terminalRef.current) {
           const kept: ChatMessage[] =
             assistant.length > 0
               ? [...withUser, { role: "assistant", content: assistant }]
@@ -229,12 +288,13 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           endTurn(GENERIC_ERROR, kept);
         }
       } finally {
-        // A `stop` may have ended the turn while the reader was pending; only
-        // clear the streaming flag if this turn owns it.
-        if (!terminalRef.current) {
+        // Only this turn (still current and not already ended) may release the
+        // streaming flag; a stale turn must not clear a newer turn's state.
+        if (!stale() && !terminalRef.current) {
           streamingRef.current = false;
           if (mountedRef.current) setStreaming(false);
         }
+        if (!stale()) abortRef.current = null;
       }
     },
     [cid, commit],
@@ -242,6 +302,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
 
   const stop = useCallback(async (): Promise<void> => {
     if (!cid) return;
+    const myGen = generationRef.current;
 
     try {
       await fetch(`/api/conversations/${cid}/stop`, { method: "POST" });
@@ -250,8 +311,15 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       // stop and the server stop signal is best-effort.
     }
 
-    // End the turn as stopped, keeping the partial text visible (docs §5(c)).
-    if (terminalRef.current) return;
+    // The turn was already ended or the conversation changed while the stop
+    // request was in flight: leave the newer state alone.
+    if (myGen !== generationRef.current || terminalRef.current) return;
+
+    // End the turn as stopped, keeping the partial text visible (docs §5(c)),
+    // and abort the reader so its remaining frames are inert.
+    abortRef.current?.abort();
+    abortRef.current = null;
+    generationRef.current += 1;
     terminalRef.current = true;
     streamingRef.current = false;
     if (mountedRef.current) {
@@ -260,5 +328,5 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     }
   }, [cid]);
 
-  return { messages, streaming, error, send, stop, setMessages };
+  return { messages, streaming, error, send, stop, cancel, setMessages };
 }

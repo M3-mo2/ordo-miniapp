@@ -80,20 +80,27 @@ type ChatShellProps = {
  * `useChatStream`.
  */
 function ChatShell({ state, refresh }: ChatShellProps) {
-  const { conversations, create } = useConversations();
+  const { conversations, create, refresh: refreshConversations } = useConversations();
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const chat = useChatStream(currentId);
-  const { setMessages } = chat;
+  const { cancel, setMessages } = chat;
 
   const balanceCents = state.balance?.balance_cents ?? 0;
   const currentConversation = conversations.find((c) => c.id === currentId);
   const title = currentConversation?.title ?? "New chat";
 
-  /** Select a conversation and load its stored history (Ruling F3). */
+  /**
+   * Select a conversation and load its stored history (Ruling F3).
+   *
+   * Fix round 1 (review I1): cancel the in-flight turn **before** clearing the
+   * thread, so a late frame from the conversation we are leaving can never
+   * commit into the one we are loading.
+   */
   const selectConversation = useCallback(
     async (id: string) => {
+      cancel();
       setCurrentId(id);
       setMessages([]);
       try {
@@ -105,16 +112,18 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         // A failed history load leaves an empty thread; the next send refills.
       }
     },
-    [setMessages],
+    [cancel, setMessages],
   );
 
   /** Start a fresh conversation and switch to its empty thread (Ruling F3). */
   const handleNewChat = useCallback(async () => {
     const created = await create();
     if (!created) return;
+    // Cancel any running turn from the conversation we are leaving (I1).
+    cancel();
     setCurrentId(created.id);
     setMessages([]);
-  }, [create, setMessages]);
+  }, [cancel, create, setMessages]);
 
   /**
    * Send a turn. With no conversation selected (e.g. a zero-conversation
@@ -136,6 +145,16 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     [chat, create, currentId, setMessages],
   );
 
+  /**
+   * Drop a stale conversation id (M2): cancel any turn, clear the thread, and
+   * forget the id so the next send creates a fresh conversation.
+   */
+  const dropStaleConversation = useCallback(() => {
+    cancel();
+    setCurrentId(null);
+    setMessages([]);
+  }, [cancel, setMessages]);
+
   // A live pre-chat failure from a send routes to the matching screen. The
   // bootstrap re-evaluation resolves the exact next state (`no_balance` ->
   // balance wall, `not_subscribed` -> gate, `bad_session` -> one re-exchange).
@@ -148,8 +167,14 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       chat.error === "bad_session"
     ) {
       void refresh();
+    } else if (chat.error === "not_found") {
+      // docs/miniapp-api.md §8(b): a `not_found` on a send means the id is
+      // stale — drop it, refresh the list, and start fresh on the next send.
+      // Deferred a microtask so no state is written synchronously in the effect.
+      void Promise.resolve().then(dropStaleConversation);
+      void refreshConversations();
     }
-  }, [chat.error, refresh]);
+  }, [chat.error, dropStaleConversation, refresh, refreshConversations]);
 
   return (
     <main
@@ -168,7 +193,8 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       {chat.error &&
       chat.error !== "no_balance" &&
       chat.error !== "not_subscribed" &&
-      chat.error !== "bad_session" ? (
+      chat.error !== "bad_session" &&
+      chat.error !== "not_found" ? (
         <p
           role="alert"
           className="px-3 pb-1 text-xs text-destructive"
