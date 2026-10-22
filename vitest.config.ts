@@ -10,7 +10,9 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./vitest.setup.ts"],
-    include: ["**/*.test.{ts,tsx}"],
+    // `.mjs` is included for the plain-Node scripts under `scripts/`
+    // (e.g. `scripts/__tests__/rotate-domain.test.mjs`); app tests are `.ts(x)`.
+    include: ["**/*.test.{ts,tsx,mjs}"],
   },
   resolve: {
     alias: {
