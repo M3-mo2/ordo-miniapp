@@ -1,15 +1,26 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+@import "streamdown/styles.css";
+
+/*
+ * Streamdown (the AI Elements `MessageResponse` markdown renderer) ships
+ * utility classes inside its bundled dist files. Tailwind v4 only scans source
+ * files it is told about, so point it at the package's dist folder.
+ */
+@source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-inter);
+  --font-sans: var(--font-geist-sans), var(--font-arabic-sans), ui-sans-serif,
+    system-ui, sans-serif;
+  --font-arabic: var(--font-arabic-sans);
   --font-mono: var(--font-mono-stack);
-  --font-heading: var(--font-inter);
+  --font-heading: var(--font-geist-sans), var(--font-arabic-sans), ui-sans-serif,
+    system-ui, sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -49,46 +60,48 @@
 }
 
 /*
- * Ordo theme — always dark. Black background, white text, blue accent.
- * Mirrored on both :root and .dark so the palette is identical regardless of
- * whether the `.dark` class is present; the app is dark unconditionally.
+ * Ordo theme — always dark, flat and true black. A pure `#000000` canvas,
+ * crisp white text, and a single warm brown accent. No gradients anywhere;
+ * every fill is solid. Mirrored on both :root and .dark so the palette is
+ * identical regardless of whether the `.dark` class is present; the app is
+ * dark unconditionally.
  */
 :root,
 .dark {
-  --background: oklch(0.145 0 0); /* near-black #0a0a0a */
-  --foreground: oklch(0.985 0 0); /* white */
-  --card: oklch(0.178 0 0); /* #111111 */
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.178 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.618 0.193 258.33); /* blue #2f81f7 */
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
+  --background: #000000; /* true black canvas */
+  --foreground: #ffffff; /* crisp white */
+  --card: #0a0a0a; /* neutral raised surface */
+  --card-foreground: #ffffff;
+  --popover: #0a0a0a;
+  --popover-foreground: #ffffff;
+  --primary: #9e6b45; /* warm brown accent */
+  --primary-foreground: #ffffff;
+  --secondary: #141414;
+  --secondary-foreground: #ffffff;
+  --muted: #141414;
+  --muted-foreground: #a3a3a3;
+  --accent: #201814; /* subtle brown-tinted hover surface */
+  --accent-foreground: #ffffff;
+  --destructive: oklch(0.68 0.19 22);
+  --border: oklch(1 0 0 / 12%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.618 0.193 258.33); /* blue focus ring, matches primary */
-  --chart-1: oklch(0.618 0.193 258.33);
-  --chart-2: oklch(0.72 0.15 250);
-  --chart-3: oklch(0.552 0 0);
-  --chart-4: oklch(0.439 0 0);
-  --chart-5: oklch(0.371 0 0);
-  --radius: 0.625rem;
+  --ring: #9e6b45; /* brown focus ring, matches primary */
+  --chart-1: #9e6b45;
+  --chart-2: #b98a63;
+  --chart-3: #7c5233;
+  --chart-4: #4a4a4a;
+  --chart-5: #2e2e2e;
+  --radius: 0.75rem;
   --font-mono-stack: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     "Liberation Mono", monospace;
-  --sidebar: oklch(0.178 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.618 0.193 258.33);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.618 0.193 258.33);
+  --sidebar: #000000;
+  --sidebar-foreground: #ffffff;
+  --sidebar-primary: #9e6b45;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #1a1a1a;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: oklch(1 0 0 / 12%);
+  --sidebar-ring: #9e6b45;
 }
 
 @layer base {
@@ -100,5 +113,61 @@
   }
   html {
     @apply font-sans;
+  }
+  /*
+   * Arabic ligatures are broken by letter-spacing/tracking, so any RTL context
+   * (message text, composer, Streamdown blocks — all carry `dir="auto"` that
+   * resolves to `rtl` for Arabic) resets tracking to normal. The `!important`
+   * beats the `.tracking-tight` utility, which loads in the later utilities
+   * layer. English/LTR keeps its tight tracking.
+   */
+  [dir="rtl"] {
+    letter-spacing: normal !important;
+  }
+  /*
+   * Streamdown's root wrapper carries no class of its own; each rendered
+   * heading is tagged `data-streamdown="heading-N"`. Give them the heading font
+   * and a clear bold hierarchy. `font-weight` needs `!important` because the
+   * base layer always loses to the later utilities layer, where Streamdown's
+   * own `font-semibold` (600) lives. The RTL variant restores normal tracking
+   * for Arabic headings, overriding the negative tracking set here.
+   */
+  :is(h1, h2, h3, h4, h5, h6)[data-streamdown^="heading-"] {
+    font-family: var(--font-heading);
+    font-weight: 700 !important;
+    letter-spacing: -0.01em;
+  }
+  [dir="rtl"] :is(h1, h2, h3, h4, h5, h6)[data-streamdown^="heading-"] {
+    letter-spacing: normal;
+  }
+  /*
+   * LTR app UI, direction-aware technical content. Streamdown's rendered inline
+   * code, code blocks, and tables hold English/technical text, so pin them to
+   * LTR and left-alignment regardless of any surrounding bidi context,
+   * isolating them from adjacent Arabic text. Code blocks keep their horizontal
+   * scroll.
+   */
+  [data-streamdown="inline-code"],
+  [data-streamdown="code-block"],
+  [data-streamdown="code-block-body"],
+  [data-streamdown="table-wrapper"],
+  [data-streamdown="table"] {
+    direction: ltr;
+    text-align: left;
+    unicode-bidi: isolate;
+  }
+  /*
+   * Tailwind v4's preflight resets `button` to `cursor: default`, which makes
+   * every interactive control in the app (icon buttons, send/stop, sidebar
+   * rows, tool-card triggers) feel inert. Restore the pointer affordance for
+   * enabled buttons, links, and anything explicitly marked clickable, while
+   * leaving disabled controls with the not-allowed cursor.
+   */
+  :is(button, [role="button"], a[href], summary, [data-clickable]) {
+    cursor: pointer;
+  }
+  :is(button, [role="button"]):disabled,
+  [data-disabled] {
+    cursor: not-allowed;
   }
 }
