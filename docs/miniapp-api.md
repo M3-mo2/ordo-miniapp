@@ -280,8 +280,8 @@ The caller's conversations, **newest-first**. Shared with the Telegram bot.
     {
       "id": "a_new",
       "title": "New",
-      "updated_at": "2026-03-01T00:00:00",
-      "created_at": "2026-03-01T00:00:00",
+      "updated_at": "2026-03-01T00:00:00+00:00",
+      "created_at": "2026-03-01T00:00:00+00:00",
       "message_count": 0
     }
   ]
@@ -305,8 +305,8 @@ Create a new conversation. Mirrors the bot's `/new`.
   {
     "id": "c_9f2a1b",
     "title": "New chat",
-    "updated_at": "2026-10-21T12:00:00",
-    "created_at": "2026-10-21T12:00:00",
+    "updated_at": "2026-10-21T12:00:00+00:00",
+    "created_at": "2026-10-21T12:00:00+00:00",
     "message_count": 0
   }
   ```
@@ -332,8 +332,8 @@ Meta plus stored message history for one conversation (for switching/rendering).
     "meta": {
       "id": "own",
       "title": "Own",
-      "updated_at": "2026-01-01T00:00:00",
-      "created_at": "2026-01-01T00:00:00",
+      "updated_at": "2026-01-01T00:00:00+00:00",
+      "created_at": "2026-01-01T00:00:00+00:00",
       "message_count": 2
     },
     "messages": [
@@ -678,7 +678,9 @@ The turn text is resolved as follows (mirrors the bot's document handler):
 - Fields returned everywhere a conversation meta appears:
   - `id` — opaque id; use it as `{cid}`.
   - `title` — display title (new conversations are `"New chat"`).
-  - `updated_at`, `created_at` — timestamps.
+  - `updated_at`, `created_at` — timestamps. These are **UTC, offset-aware
+    ISO-8601** (e.g. `2026-10-21T12:00:00+00:00`); parse them as UTC so relative
+    times stay correct (a bare local parse would skew them).
   - `message_count` — stored message count.
 - `GET /api/conversations` is **newest-first** by `updated_at`.
 - Ownership: a conversation the caller does not own is reported as **`404
