@@ -58,7 +58,8 @@ describe("POST /api/session", () => {
     // The token is minted into the cookie and nowhere else.
     const setCookie = res.headers.get("set-cookie") ?? "";
     expect(setCookie).toContain("HttpOnly");
-    expect(setCookie).toContain("SameSite=lax");
+    expect(setCookie).toContain("SameSite=none");
+    expect(setCookie).toContain("Secure");
     expect(setCookie).toContain("Path=/");
     expect(setCookie).toContain(`${SESSION_COOKIE}=payload.signature`);
 

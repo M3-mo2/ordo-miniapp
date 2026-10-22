@@ -44,30 +44,37 @@ describe("setSessionCookie", () => {
     vi.unstubAllEnvs();
   });
 
-  it("sets an httpOnly, lax, path-scoped cookie with the 7-day maxAge", () => {
+  it("sets an httpOnly, SameSite=None, Secure, path-scoped cookie with the 7-day maxAge", () => {
     const res = NextResponse.json({});
     setSessionCookie(res, "signed.token");
 
     const cookie = res.cookies.get(SESSION_COOKIE);
     expect(cookie?.value).toBe("signed.token");
     expect(cookie?.httpOnly).toBe(true);
-    expect(cookie?.sameSite).toBe("lax");
+    // SameSite=None is what lets the cookie survive Telegram's cross-site
+    // iframe; it REQUIRES Secure.
+    expect(cookie?.sameSite).toBe("none");
+    expect(cookie?.secure).toBe(true);
     expect(cookie?.path).toBe("/");
     expect(cookie?.maxAge).toBe(7 * 24 * 3600);
-    // NODE_ENV is "test" here, so the cookie must not be Secure.
-    expect(cookie?.secure).toBe(false);
 
     const header = res.headers.get("set-cookie") ?? "";
     expect(header).toContain("HttpOnly");
-    expect(header).toContain("SameSite=lax");
+    expect(header).toContain("SameSite=none");
+    expect(header).toContain("Secure");
     expect(header).toContain("Max-Age=604800");
   });
 
-  it("marks the cookie Secure in production", () => {
-    vi.stubEnv("NODE_ENV", "production");
-    const res = NextResponse.json({});
-    setSessionCookie(res, "signed.token");
-    expect(res.cookies.get(SESSION_COOKIE)?.secure).toBe(true);
+  it("keeps the cookie Secure regardless of NODE_ENV", () => {
+    // SameSite=None is rejected by browsers unless it is also Secure, so the
+    // flag can never be conditional on the environment.
+    for (const env of ["production", "development", "test"]) {
+      vi.stubEnv("NODE_ENV", env);
+      const res = NextResponse.json({});
+      setSessionCookie(res, "signed.token");
+      expect(res.cookies.get(SESSION_COOKIE)?.secure, env).toBe(true);
+      expect(res.cookies.get(SESSION_COOKIE)?.sameSite, env).toBe("none");
+    }
   });
 });
 
@@ -77,5 +84,19 @@ describe("clearSessionCookie", () => {
     setSessionCookie(res, "signed.token");
     clearSessionCookie(res);
     expect(res.cookies.get(SESSION_COOKIE)?.value).toBe("");
+  });
+
+  it("deletes with the same SameSite/Secure/Path it was set with", () => {
+    const res = NextResponse.json({});
+    clearSessionCookie(res);
+
+    const header = res.headers.get("set-cookie") ?? "";
+    // A bare delete (Path only, default Lax) can be rejected by the cross-site
+    // Telegram iframe, leaving a stale token; the flags must mirror the set.
+    expect(header).toContain("SameSite=none");
+    expect(header).toContain("Secure");
+    expect(header).toContain("Path=/");
+    // No Max-Age: it would override Expires=Date(0) and defeat the delete.
+    expect(res.cookies.get(SESSION_COOKIE)?.maxAge).toBeUndefined();
   });
 });

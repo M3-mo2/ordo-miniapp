@@ -22,16 +22,25 @@ export const SESSION_COOKIE = "ordo_session";
 const SESSION_MAX_AGE_SECONDS = 7 * 24 * 3600;
 
 /**
- * The cookie flags. `secure` is on only in production so local `http://`
- * development still works; `httpOnly` always hides the token from JS and
- * `sameSite: "lax"` keeps it off cross-site requests while surviving the
- * top-level navigation that opens the Mini App.
+ * The cookie flags.
+ *
+ * `sameSite: "none"` is required because Telegram renders the Mini App inside a
+ * **cross-site iframe** (the top-level document is `web.telegram.org`, the
+ * iframe is our tunnel origin). Browsers refuse to store a `Lax`/`Strict`
+ * cookie set from a cross-site context, so the session cookie was silently
+ * dropped and every follow-up call answered `bad_session`. `SameSite=None`
+ * REQUIRES `Secure`, which in turn requires HTTPS — the app is served over an
+ * HTTPS Cloudflare tunnel in production.
+ *
+ * Caveat: with `secure: true` the cookie is not stored over plain
+ * `http://localhost`; for local work use `next dev --experimental-https` (or
+ * test through the tunnel).
  */
 function sessionCookieOptions() {
   return {
     httpOnly: true,
-    sameSite: "lax" as const,
-    secure: process.env.NODE_ENV === "production",
+    sameSite: "none" as const,
+    secure: true,
     path: "/",
     maxAge: SESSION_MAX_AGE_SECONDS,
   };
@@ -51,7 +60,19 @@ export function readSession(req: NextRequest): string | null {
   return req.cookies.get(SESSION_COOKIE)?.value ?? null;
 }
 
-/** Expires the session cookie (used when Ordo rejects a session exchange). */
+/**
+ * Expires the session cookie (used when Ordo rejects a session exchange).
+ *
+ * The deletion must carry the same `SameSite`/`Secure`/`Path` attributes as the
+ * cookie it targets: a bare `delete(name)` emits `Path=/` with the browser
+ * default `SameSite=Lax`, which a cross-site iframe (Telegram) may reject — the
+ * stale cookie would then survive. Passing the full option set keeps the
+ * clear path consistent with the set path.
+ */
 export function clearSessionCookie(res: NextResponse): void {
-  res.cookies.delete(SESSION_COOKIE);
+  // `maxAge` is deliberately omitted: `ResponseCookies.delete` expires the
+  // cookie via `Expires=Date(0)`, and a leftover `Max-Age` would win over
+  // `Expires` (RFC 6265 §4.1.2.2), defeating the delete.
+  const { httpOnly, sameSite, secure, path } = sessionCookieOptions();
+  res.cookies.delete({ name: SESSION_COOKIE, httpOnly, sameSite, secure, path });
 }
