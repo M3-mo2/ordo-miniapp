@@ -26,6 +26,15 @@ function setTelegram(initData: string): void {
   window.Telegram = { WebApp: { initData } };
 }
 
+/** A promise with an externally-callable `resolve`, for controlled responses. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 const CONVERSATIONS: Conversation[] = [
   {
     id: "c_new",
@@ -166,6 +175,126 @@ describe("ready chat shell", () => {
     );
     expect(screen.queryByTestId("message-user")).not.toBeInTheDocument();
     expect(screen.queryByTestId("message-assistant")).not.toBeInTheDocument();
+  });
+
+  // Fix round 2: a slow history load for a no-longer-selected conversation must
+  // not overwrite the thread of the conversation selected after it.
+  it("drops a stale history response when conversations are switched quickly", async () => {
+    const user = userEvent.setup();
+    setTelegram("auth_date=1&hash=abc");
+
+    const slowBeta = deferred<Response>();
+
+    // Re-mock with a hanging Beta response.
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/conversations/c_new")
+          return slowBeta.promise as unknown as Response;
+        if (url === "/api/conversations/c_old")
+          return jsonResponse({
+            meta: CONVERSATIONS[1],
+            messages: [{ role: "user", content: "gamma history" }],
+          });
+        if (url === "/api/session") return jsonResponse({ user: { id: 1 } });
+        if (url === "/api/me")
+          return jsonResponse({ balance_cents: 250, balance_usd: 2.5 });
+        if (url === "/api/gate")
+          return jsonResponse({ subscribed: true, channels: [] });
+        if (url === "/api/conversations")
+          return jsonResponse(CONVERSATIONS);
+        void init;
+        throw new Error(`unexpected fetch: ${url}`);
+      },
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    render(<Home />);
+    await screen.findByTestId("chat-shell");
+
+    // Select Beta (its GET hangs), then immediately Gamma (fast).
+    await user.click(screen.getByRole("button", { name: /conversations/i }));
+    await user.click((await screen.findAllByTestId("sidebar-conversation"))[0]);
+    await user.click(screen.getByRole("button", { name: /conversations/i }));
+    await user.click((await screen.findAllByTestId("sidebar-conversation"))[1]);
+
+    // Gamma's history renders.
+    expect(await screen.findByTestId("message-user")).toHaveTextContent(
+      "gamma history",
+    );
+
+    // Now release Beta's late response — it must be dropped.
+    slowBeta.resolve(
+      jsonResponse({
+        meta: CONVERSATIONS[0],
+        messages: [{ role: "user", content: "beta history LATE" }],
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("message-user")).toHaveTextContent(
+        "gamma history",
+      ),
+    );
+    expect(screen.queryByText("beta history LATE")).not.toBeInTheDocument();
+    // The title still reflects the current (Gamma) conversation.
+    expect(screen.getByTestId("top-bar")).toHaveTextContent("Morning notes");
+  });
+
+  // Fix round 2 (M2): a `404 not_found` from a send drops the stale id per
+  // §8(b) — no generic failure alert — and the thread is cleared.
+  it("drops a stale conversation on not_found without a generic alert", async () => {
+    const user = userEvent.setup();
+    setTelegram("auth_date=1&hash=abc");
+
+    let listVersion = 0;
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/session") return jsonResponse({ user: { id: 1 } });
+        if (url === "/api/me")
+          return jsonResponse({ balance_cents: 250, balance_usd: 2.5 });
+        if (url === "/api/gate")
+          return jsonResponse({ subscribed: true, channels: [] });
+        if (url === "/api/conversations" && init?.method !== "POST") {
+          listVersion += 1;
+          // After the stale id is dropped, the refreshed list is empty.
+          return jsonResponse(listVersion === 1 ? CONVERSATIONS : []);
+        }
+        if (url === "/api/conversations/c_new") {
+          return jsonResponse({ meta: CONVERSATIONS[0], messages: [] });
+        }
+        if (url === "/api/conversations/c_new/messages") {
+          return jsonResponse({ code: "not_found" }, 404);
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+      },
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    render(<Home />);
+    await screen.findByTestId("chat-shell");
+
+    // Select Beta and send: the send 404s with not_found.
+    await user.click(screen.getByRole("button", { name: /conversations/i }));
+    await user.click((await screen.findAllByTestId("sidebar-conversation"))[0]);
+    await user.type(screen.getByRole("textbox"), "hi{Enter}");
+
+    // The list was refreshed, the thread was cleared, and no generic alert is
+    // shown (the `not_found` path is handled, not surfaced).
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(
+          ([input, init]) =>
+            String(input) === "/api/conversations" &&
+            (init as RequestInit | undefined)?.method !== "POST",
+        ).length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByTestId("message-user")).not.toBeInTheDocument(),
+    );
   });
 
   // Fix round 1 (review I1): switching conversations mid-stream must not let a

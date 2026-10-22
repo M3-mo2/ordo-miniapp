@@ -18,7 +18,7 @@
 // Ruling F5: this is a client file — it must never import `lib/ordo.ts` or
 // `lib/session.ts`, and must never read a server-only env var.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BalanceWall } from "@/components/balance-wall";
 import { ChatThread } from "@/components/chat-thread";
 import { Composer } from "@/components/composer";
@@ -87,6 +87,11 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   const chat = useChatStream(currentId);
   const { cancel, setMessages } = chat;
 
+  // Fix round 2: identity for the *selection* (the same-family race as I1).
+  // Incremented whenever the current conversation changes; an async history
+  // load captures it and drops its response if a newer selection has happened.
+  const selectionGenRef = useRef(0);
+
   const balanceCents = state.balance?.balance_cents ?? 0;
   const currentConversation = conversations.find((c) => c.id === currentId);
   const title = currentConversation?.title ?? "New chat";
@@ -97,16 +102,23 @@ function ChatShell({ state, refresh }: ChatShellProps) {
    * Fix round 1 (review I1): cancel the in-flight turn **before** clearing the
    * thread, so a late frame from the conversation we are leaving can never
    * commit into the one we are loading.
+   *
+   * Fix round 2: claim a selection generation and drop this response if another
+   * selection (or a new chat) has happened while the history was in flight.
    */
   const selectConversation = useCallback(
     async (id: string) => {
+      const myGen = ++selectionGenRef.current;
       cancel();
       setCurrentId(id);
       setMessages([]);
       try {
         const res = await fetch(`/api/conversations/${id}`);
+        // A newer selection superseded this one: its response must not land.
+        if (myGen !== selectionGenRef.current) return;
         if (!res.ok) return;
         const detail = (await res.json()) as ConversationDetail;
+        if (myGen !== selectionGenRef.current) return;
         setMessages(detail.messages ?? []);
       } catch {
         // A failed history load leaves an empty thread; the next send refills.
@@ -117,6 +129,8 @@ function ChatShell({ state, refresh }: ChatShellProps) {
 
   /** Start a fresh conversation and switch to its empty thread (Ruling F3). */
   const handleNewChat = useCallback(async () => {
+    // Invalidate any in-flight history load from the conversation we leave.
+    ++selectionGenRef.current;
     const created = await create();
     if (!created) return;
     // Cancel any running turn from the conversation we are leaving (I1).
@@ -138,6 +152,9 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       }
       const created = await create();
       if (!created) return;
+      // Switching to a freshly created conversation invalidates any pending
+      // history load for the previously selected one (Fix round 2).
+      ++selectionGenRef.current;
       setCurrentId(created.id);
       setMessages([]);
       void chat.send(text, upload, created.id);
@@ -150,6 +167,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
    * forget the id so the next send creates a fresh conversation.
    */
   const dropStaleConversation = useCallback(() => {
+    ++selectionGenRef.current;
     cancel();
     setCurrentId(null);
     setMessages([]);
