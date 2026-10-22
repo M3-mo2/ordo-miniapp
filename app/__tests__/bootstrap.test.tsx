@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import Home from "@/app/page";
 
 // Task 6: the bootstrap shell. `app/page.tsx` reads `useBootstrap()`, which
@@ -51,12 +51,18 @@ function mockFetch(
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   delete window.Telegram;
 });
 
 describe("bootstrap", () => {
+  // The bootstrap polls for `initData` for a short window before giving up
+  // (the Telegram script can attach its WebApp object a moment after mount).
+  // When it is missing *forever*, the fallback appears only after that timeout,
+  // never on the first render tick.
   it("shows Open in Telegram when initData is missing", async () => {
+    vi.useFakeTimers();
     setTelegram(undefined);
     const fetchMock = mockFetch(() => {
       throw new Error("fetch must not be called without initData");
@@ -64,9 +70,49 @@ describe("bootstrap", () => {
 
     render(<Home />);
 
-    expect(await screen.findByTestId("open-in-telegram")).toBeInTheDocument();
+    // Still on the loading screen until the poll window elapses.
+    expect(screen.queryByTestId("open-in-telegram")).not.toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+
+    expect(screen.getByTestId("open-in-telegram")).toBeInTheDocument();
     expect(screen.getByText(/open this .* telegram/i)).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // Regression: inside the real Telegram webview the script (`telegram-web-app.js`)
+  // can populate `window.Telegram.WebApp.initData` a moment *after* the first
+  // render. A synchronous read on the first tick wrongly showed "Open this
+  // inside Telegram" even though we were inside Telegram. The bootstrap must
+  // wait briefly, then proceed once initData appears.
+  it("proceeds when initData arrives shortly after mount", async () => {
+    vi.useFakeTimers();
+    setTelegram(undefined);
+    mockFetch((url) => {
+      if (url === "/api/session") return jsonResponse({ user: { id: 1 } });
+      if (url === "/api/me")
+        return jsonResponse({ balance_cents: 250, balance_usd: 2.5 });
+      if (url === "/api/gate")
+        return jsonResponse({ subscribed: false, channels: [] });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    render(<Home />);
+
+    // Telegram attaches its WebApp ~300ms after mount.
+    setTimeout(() => setTelegram("auth_date=1&hash=abc"), 300);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    // Let the subsequent fetch chain (session → me → gate) settle.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(screen.getByTestId("gate-screen")).toBeInTheDocument();
+    expect(screen.queryByTestId("open-in-telegram")).not.toBeInTheDocument();
   });
 
   it("shows the gate screen when not subscribed", async () => {
@@ -120,6 +166,26 @@ describe("bootstrap", () => {
     render(<Home />);
 
     expect(await screen.findByTestId("chat-shell")).toBeInTheDocument();
+  });
+
+  // Telegram's SDK contract: once the app is ready, call `WebApp.ready()` so
+  // the webview hides its loading placeholder. Called once initData is found.
+  it("calls WebApp.ready() once initData is found", async () => {
+    const ready = vi.fn();
+    window.Telegram = { WebApp: { initData: "auth_date=1&hash=abc", ready } };
+    mockFetch((url) => {
+      if (url === "/api/session") return jsonResponse({ user: { id: 1 } });
+      if (url === "/api/me")
+        return jsonResponse({ balance_cents: 250, balance_usd: 2.5 });
+      if (url === "/api/gate")
+        return jsonResponse({ subscribed: true, channels: [] });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    render(<Home />);
+
+    expect(await screen.findByTestId("chat-shell")).toBeInTheDocument();
+    expect(ready).toHaveBeenCalledTimes(1);
   });
 
   // Review Focus 3: a 401 bad_session from a later call re-exchanges initData

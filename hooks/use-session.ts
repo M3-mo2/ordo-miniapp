@@ -64,6 +64,16 @@ type FetchResult<T> =
 const GENERIC_ERROR = "error";
 
 /**
+ * How long to wait for the Telegram webview to expose `initData`, and how often
+ * to re-check. The `telegram-web-app.js` script can attach `window.Telegram`
+ * a moment *after* the first render, so a synchronous read on the first tick
+ * wrongly concluded "not inside Telegram" and showed the fallback even in the
+ * real webview. Poll briefly, then give up (a genuine plain browser tab).
+ */
+const INIT_DATA_TIMEOUT_MS = 2000;
+const INIT_DATA_POLL_MS = 100;
+
+/**
  * One browser → Next.js JSON call. A non-2xx body is the §3 `{ code }`
  * envelope; a network failure or unparsable body becomes the generic `error`
  * code so the UI always has something to render.
@@ -130,6 +140,29 @@ async function exchangeSession(
     // Keep the generic code.
   }
   return { ok: false, code };
+}
+
+/**
+ * Waits for the Telegram webview to expose `initData`, polling up to
+ * `INIT_DATA_TIMEOUT_MS`. Resolves the string once present, or `""` if it never
+ * appears (a plain browser tab, or Telegram never attached its script). On
+ * success it also calls `WebApp.ready()` — the SDK contract that tells the
+ * client the Mini App has finished loading.
+ */
+export async function waitForInitData(
+  timeoutMs = INIT_DATA_TIMEOUT_MS,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const webApp = window.Telegram?.WebApp;
+    const initData = webApp?.initData ?? "";
+    if (initData) {
+      webApp?.ready?.();
+      return initData;
+    }
+    if (Date.now() >= deadline) return "";
+    await new Promise((resolve) => setTimeout(resolve, INIT_DATA_POLL_MS));
+  }
 }
 
 export function useBootstrap(): UseBootstrapResult {
@@ -216,8 +249,9 @@ export function useBootstrap(): UseBootstrapResult {
   );
 
   const run = useCallback(async (): Promise<BootstrapState> => {
-    // Rule 1 — no initData means we are not inside Telegram.
-    const initData = window.Telegram?.WebApp?.initData;
+    // Rule 1 — wait briefly for the webview to expose `initData` before
+    // concluding we are not inside Telegram (the script can attach late).
+    const initData = await waitForInitData();
     if (!initData) {
       return publish({ status: "no-telegram" });
     }

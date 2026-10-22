@@ -16,6 +16,12 @@ export {};
 declare global {
   interface TelegramWebApp {
     initData: string;
+    /**
+     * Tells the Telegram client the Mini App is ready to be shown (hides its
+     * loading placeholder). Optional because a plain browser tab — or an older
+     * client — may not provide it.
+     */
+    ready?: () => void;
   }
 
   interface Window {
