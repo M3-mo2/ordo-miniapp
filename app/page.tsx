@@ -30,6 +30,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useChatStream } from "@/hooks/use-chat-stream";
 import { useConversations } from "@/hooks/use-conversations";
 import { useBootstrap, type BootstrapState } from "@/hooks/use-session";
+import { UploadError, uploadDocument } from "@/lib/upload";
 import type { ConversationDetail } from "@/lib/types";
 
 /** `loading` — the session exchange + `/api/me` + `/api/gate` are in flight. */
@@ -125,6 +126,30 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       }
     },
     [cancel, setMessages],
+  );
+
+  /**
+   * Upload a picked document and resolve its stored filename (Task 12).
+   *
+   * docs/miniapp-api.md §6: the file is stored in the conversation's workspace
+   * before the `messages` call that references it. With no conversation selected
+   * one is created first, mirroring `handleSend`, so the upload always has a
+   * `{cid}` target. The composer owns the picker/chip; this glue owns the cid.
+   */
+  const handleUploadFile = useCallback(
+    async (file: File): Promise<{ filename: string }> => {
+      let cid = currentId;
+      if (!cid) {
+        const created = await create();
+        if (!created) throw new UploadError("error", 0);
+        ++selectionGenRef.current;
+        cid = created.id;
+        setCurrentId(cid);
+        setMessages([]);
+      }
+      return uploadDocument(cid, file);
+    },
+    [create, currentId, setMessages],
   );
 
   /** Start a fresh conversation and switch to its empty thread (Ruling F3). */
@@ -228,6 +253,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       <Composer
         onSend={handleSend}
         onStop={() => void chat.stop()}
+        onUploadFile={handleUploadFile}
         streaming={chat.streaming}
       />
 

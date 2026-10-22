@@ -1,0 +1,189 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { Composer } from "@/components/composer";
+import { UploadError } from "@/lib/upload";
+
+// Task 12: the composer's document upload affordance.
+//
+// docs/miniapp-api.md §6: uploads are two-step — the file is stored first
+// (`POST .../uploads`, field `file`) and the returned `filename` is then sent
+// as the `upload` value of the next `messages` call. The composer stays
+// presentational (Ruling F2): the picker + pending-file chip are local state,
+// while the actual upload and the turn are both **injected** by the parent
+// (`onUploadFile` → `lib/upload.ts`; `onSend(text, upload?)` → `useChatStream`).
+//
+// Design (the "attach, then user sends" seam):
+//   1. Paperclip opens a picker whose `accept` excludes images (mirrors the
+//      server rule in Review Focus 5; the picker is the client-side mirror).
+//   2. On pick the file uploads immediately; a persistent chip shows the stored
+//      filename with a remove action.
+//   3. The user presses Enter/send to fire `onSend(text, filename)`. Empty text
+//      is allowed **while a file is pending** (the server substitutes the
+//      standard instruction, §6 "Caption semantics").
+//   4. An `unsupported_file_type` response toasts "Images aren't supported" and
+//      clears the pending file (do not retry the same file).
+//
+// `toast` is mocked so no DOM toaster is needed.
+
+vi.mock("sonner", () => {
+  const toast = Object.assign(vi.fn(), {
+    error: vi.fn(),
+    success: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    message: vi.fn(),
+  });
+  return { toast };
+});
+
+import { toast } from "sonner";
+
+function makeFile(content: string, name = "notes.txt"): File {
+  return new File([content], name, { type: "text/plain" });
+}
+
+/** The hidden `<input type="file">` the paperclip opens. */
+function fileInput(): HTMLInputElement {
+  return screen.getByTestId("file-input") as HTMLInputElement;
+}
+
+function renderComposer(
+  overrides: Partial<Parameters<typeof Composer>[0]> = {},
+) {
+  const onSend = vi.fn<(text: string, upload?: string) => void>();
+  const onStop = vi.fn();
+  const onUploadFile = vi.fn<(file: File) => Promise<{ filename: string }>>(
+    async () => ({ filename: "notes.txt" }),
+  );
+  render(
+    <Composer
+      onSend={onSend}
+      onStop={onStop}
+      onUploadFile={onUploadFile}
+      {...overrides}
+    />,
+  );
+  return { onSend, onStop, onUploadFile };
+}
+
+beforeEach(() => {
+  vi.mocked(toast).mockClear();
+  vi.mocked(toast.error).mockClear();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("Composer document upload", () => {
+  it("uploads a file and sends the upload name together with the typed text", async () => {
+    const user = userEvent.setup();
+    const { onSend, onUploadFile } = renderComposer();
+
+    await user.upload(fileInput(), makeFile("hello"));
+
+    // The file was uploaded through the injected handler and its stored name is
+    // shown as a pending chip.
+    expect(onUploadFile).toHaveBeenCalledTimes(1);
+    expect(onUploadFile.mock.calls[0][0].name).toBe("notes.txt");
+    const chip = await screen.findByTestId("pending-upload");
+    expect(chip).toHaveTextContent("notes.txt");
+
+    await user.type(screen.getByRole("textbox"), "summarize this");
+    await user.keyboard("{Enter}");
+
+    // The typed text and the stored filename both reach the stream seam.
+    expect(onSend).toHaveBeenCalledWith("summarize this", "notes.txt");
+  });
+
+  it("allows sending an empty text when a file is pending", async () => {
+    const user = userEvent.setup();
+    const { onSend } = renderComposer();
+
+    await user.upload(fileInput(), makeFile("hello"));
+    await screen.findByTestId("pending-upload");
+
+    // No text typed: the send button is enabled because a file is attached.
+    const send = screen.getByRole("button", { name: /send/i });
+    expect(send).toBeEnabled();
+    await user.click(send);
+
+    // Empty text is allowed — the server substitutes the instruction (§6).
+    expect(onSend).toHaveBeenCalledWith("", "notes.txt");
+  });
+
+  it("surfaces unsupported_file_type and clears the selection", async () => {
+    const user = userEvent.setup();
+    const onUploadFile = vi.fn(async () => {
+      throw new UploadError("unsupported_file_type", 400);
+    });
+    const { onSend } = renderComposer({ onUploadFile });
+
+    await user.upload(fileInput(), makeFile("not-really-a-document", "photo.txt"));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Images aren't supported"),
+    );
+    // The selection is cleared (never retry the same rejected file)…
+    expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
+    // …and nothing was sent.
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("toasts a file_too_large failure with the size limit", async () => {
+    const user = userEvent.setup();
+    const onUploadFile = vi.fn(async () => {
+      throw new UploadError("file_too_large", 413);
+    });
+    renderComposer({ onUploadFile });
+
+    await user.upload(fileInput(), makeFile("huge"));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("That file is over the 20 MB limit"),
+    );
+    expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
+  });
+
+  it("limits the picker to documents (no image/*)", () => {
+    renderComposer();
+
+    const accept = fileInput().getAttribute("accept") ?? "";
+    // The server rejects images by content (Review Focus 5); the picker mirrors
+    // that rule so the user is not led into a guaranteed failure.
+    expect(accept).not.toContain("image/");
+    // A bare `*` would re-admit images.
+    expect(accept.trim()).not.toBe("*");
+    expect(accept).not.toContain("*/*");
+    // Common documents are offered.
+    expect(accept).toContain(".pdf");
+    expect(accept).toContain(".txt");
+  });
+
+  it("removes the pending file without sending", async () => {
+    const user = userEvent.setup();
+    const { onSend } = renderComposer();
+
+    await user.upload(fileInput(), makeFile("hello"));
+    await screen.findByTestId("pending-upload");
+
+    await user.click(screen.getByRole("button", { name: /remove file/i }));
+
+    expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
+    // With the file gone and no text, sending is blocked again.
+    expect(screen.getByRole("button", { name: /send/i })).toBeDisabled();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("opens the picker when the paperclip is clicked", async () => {
+    const user = userEvent.setup();
+    renderComposer();
+
+    const input = fileInput();
+    const click = vi.spyOn(input, "click");
+    await user.click(screen.getByRole("button", { name: /attach a file/i }));
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+});
