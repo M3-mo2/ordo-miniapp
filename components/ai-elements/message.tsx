@@ -12,8 +12,27 @@
 import type { ComponentProps, HTMLAttributes } from "react";
 import { memo } from "react";
 import { Streamdown } from "streamdown";
+import { code } from "@streamdown/code";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+
+/**
+ * Shiki syntax highlighting for fenced code blocks, provided once at module
+ * scope so the highlighter instance (and its async-loaded grammars) is shared
+ * across every message instead of being re-created per reply.
+ *
+ * The `@streamdown/code` plugin runs Shiki's JavaScript regex engine (no WASM),
+ * so it works in the browser. `github-dark` is the active theme — the app is
+ * dark unconditionally — giving correct, language-aware token colors.
+ */
+const CODE_PLUGINS = { code };
+
+/**
+ * The `[light, dark]` Shiki themes. The app is always dark, so the second
+ * entry is the one that renders; the first is only a fallback for the light
+ * scheme a non-`.dark` context would use.
+ */
+const CODE_THEMES = ["github-light", "github-dark"] as const;
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: "user" | "assistant";
@@ -27,8 +46,8 @@ export const Message = ({ className, from, ...props }: MessageProps) => (
   // falls back to LTR and the box never mirrors. User turns stay right-pinned.
   <div
     className={cn(
-      "group flex w-full max-w-[90%] flex-col gap-2",
-      from === "user" ? "is-user ml-auto justify-end" : "is-assistant",
+      "group flex w-full flex-col gap-2",
+      from === "user" ? "is-user ml-auto max-w-[90%] justify-end" : "is-assistant",
       className,
     )}
     {...props}
@@ -93,6 +112,8 @@ export const MessageResponse = memo(
         "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
         className,
       )}
+      plugins={CODE_PLUGINS}
+      shikiTheme={[CODE_THEMES[0], CODE_THEMES[1]]}
       {...props}
     />
   ),

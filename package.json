@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@streamdown/code": "^2.0.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.0",
     "lucide-react": "^1.61.0",

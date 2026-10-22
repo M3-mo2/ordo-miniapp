@@ -9,6 +9,7 @@
  * files it is told about, so point it at the package's dist folder.
  */
 @source "../node_modules/streamdown/dist/*.js";
+@source "../node_modules/@streamdown/code/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -155,6 +156,94 @@
     direction: ltr;
     text-align: left;
     unicode-bidi: isolate;
+  }
+  /*
+   * Code blocks — flat, single-surface mobile polish.
+   *
+   * Streamdown ships a *double* frame (an outer card with padding plus an inner
+   * bordered body) and generous `p-4` padding. On a phone that reads as two
+   * nested boxes with a heavy gutter, so collapse it to one quiet surface:
+   * the outer card is the only frame, the language header becomes its title
+   * bar, and the body sits flush inside it. `!important` is required because
+   * these fight Streamdown's own utility classes, which live in the later
+   * utilities layer and win over this base layer.
+   */
+  [data-streamdown="code-block"] {
+    margin-block: 0.75rem !important;
+    gap: 0 !important;
+    padding: 0 !important;
+    border-radius: var(--radius-lg) !important;
+    border-color: var(--border) !important;
+    background: var(--card) !important;
+    overflow: hidden;
+  }
+  [data-streamdown="code-block-header"] {
+    height: 2.25rem !important;
+    display: flex !important;
+    align-items: center !important;
+    padding: 0 0.75rem !important;
+    border-bottom: 1px solid var(--border);
+    background: oklch(1 0 0 / 3%);
+  }
+  [data-streamdown="code-block-header"] > span {
+    margin-inline-start: 0 !important;
+    font-size: 0.6875rem !important;
+    letter-spacing: 0.04em;
+    opacity: 0.65;
+  }
+  [data-streamdown="code-block-body"] {
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    padding: 0.75rem !important;
+    max-height: min(48vh, 24rem) !important;
+    font-size: 0.8125rem !important;
+    line-height: 1.7 !important;
+  }
+  [data-streamdown="code-block-body"] code > span::before {
+    width: 1.25rem !important;
+    margin-inline-end: 0.75rem !important;
+    font-size: 0.75rem !important;
+  }
+  /*
+   * The copy/download controls live in an absolutely-positioned overlay that
+   * Streamdown pins to `top-2 right-2`. With the header now a fixed 2.25rem
+   * band, anchor the overlay to that same band and center it vertically, so the
+   * buttons sit inside the header instead of straddling the header/body seam.
+   */
+  [data-streamdown="code-block"] > .pointer-events-none.absolute {
+    top: 0 !important;
+    height: 2.25rem !important;
+    align-items: center !important;
+    right: 0 !important;
+    padding-inline-end: 0.75rem;
+  }
+  [data-streamdown="code-block-actions"] {
+    padding: 0 !important;
+    gap: 0.125rem !important;
+    border: 0 !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    color: var(--muted-foreground);
+    opacity: 0.55;
+    transition: opacity 150ms ease;
+  }
+  [data-streamdown="code-block-actions"] button {
+    padding: 0.25rem !important;
+    border-radius: var(--radius-sm);
+  }
+  [data-streamdown="code-block-actions"] button:hover {
+    background: oklch(1 0 0 / 8%);
+  }
+  [data-streamdown="code-block"]:hover [data-streamdown="code-block-actions"],
+  [data-streamdown="code-block"]:focus-within
+    [data-streamdown="code-block-actions"] {
+    opacity: 1;
+  }
+  /* Inline code: slightly tighter than body text so it sits inside a line. */
+  [data-streamdown="inline-code"] {
+    font-size: 0.85em !important;
+    padding: 0.1em 0.35em !important;
   }
   /*
    * Tailwind v4's preflight resets `button` to `cursor: default`, which makes
