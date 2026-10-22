@@ -144,6 +144,83 @@ CF_API_TOKEN=… CF_ZONE_ID=… CF_RECORD_NAME=chat \
   node scripts/rotate-domain.mjs new-miniapp.up.railway.app
 ```
 
+## Manual verification (bot-free HTTP E2E)
+
+The full Mini App flow was driven over real HTTP against a real Ordo API
+process, with **no browser and no Telegram**. The Ordo side was started
+**bot-free** — never via `main.py`, so no second Telegram long-poller touches the
+production bot token, and no real LLM was called.
+
+### How it was stood up
+
+- **Ordo harness:** `scripts/e2e-ordo-server.py` in the Ordo repo (branch
+  `feat/mini-app-api`). It builds a real `Database` +
+  `ConversationStore` under a temp dir, serves `create_app(services, bot)` on a
+  real uvicorn server bound to `127.0.0.1:8765`, and substitutes two doubles:
+  - a **scripted chat double** that yields deterministic deltas
+    (`Hello from the E2E double`) — the HTTP/SSE plumbing is exercised, the model
+    is not;
+  - a **FakeBot membership double** for the subscription gate (no Telegram).
+  It also exposes a harness-only `POST /__e2e/control` endpoint to flip the
+  membership verdict, the wallet balance, and the turn speed.
+
+  ```bash
+  # from the Ordo repo, on feat/mini-app-api
+  python scripts/e2e-ordo-server.py --port 8765 \
+      --data-dir /tmp/opencode/e2e/ordo-data
+  # print a valid initData for the dev user id
+  python scripts/e2e-ordo-server.py --print-init-data --uid 990001
+  ```
+
+- **Mini App:** production build served locally, pointed at the harness:
+
+  ```bash
+  ORDO_API_URL=http://127.0.0.1:8765 ORDO_API_KEY=e2e-api-key \
+    NEXT_PUBLIC_BOT_URL=https://t.me/e2e_bot \
+    npm run build && npm run start
+  ```
+
+- **Traffic:** `curl` with a cookie jar, always against the **Mini App**
+  (`:3000`) so the Next.js proxy layer is in the path, not against Ordo directly.
+
+### Observed results
+
+All requests below went browser-style to the Mini App; the proxy then called
+Ordo server-to-server.
+
+| # | Step (through the proxy) | Observed result |
+| --- | --- | --- |
+| 1 | `POST /api/session` with minted `initData` | `200`; body `{"user":{…}}` with **no token**; `Set-Cookie: ordo_session=…; HttpOnly; Secure; SameSite=lax; Max-Age=604800` |
+| 2 | `GET /api/me`, `GET /api/gate` | `200` `{"balance_cents":500,"balance_usd":5}` and the gate payload |
+| 3 | Gate, not subscribed → `GET /api/gate` + `POST /api/gate/check` | `200` `{"subscribed":false,"channels":[{target,title,url}]}`; after flipping membership to `member`, `{"subscribed":true,"channels":[]}` |
+| 4 | `POST /api/conversations` → `201`; `POST …/{cid}/messages` `{"text":"hi"}` | SSE: five `delta` frames then **exactly one** `done` `{"reply":"Hello from the E2E double"}`; `content-type: text/event-stream`, `cache-control: no-cache, no-transform` |
+| 5 | Slow turn + `POST …/{cid}/stop` | `{"stopped":true}`; the stream ended `event: error` / `{"code":"stopped"}` |
+| 6 | New chat + `GET /api/conversations` then touch the older one | Newest-first; after a message to the older chat its `updated_at` had risen and it moved to the top (re-verifies the OR-1 `updated_at` fix) |
+| 7 | Upload small `.txt` → `{"filename":"note.txt"}`; send `{"upload":…,"text":"summarize"}`; upload PNG-magic-bytes `.txt` | send streamed `done`; image rejected `400 {"code":"unsupported_file_type"}` (sniffed by content, not extension) |
+| 8 | Two message turns fired quickly | Second got `409 {"code":"busy"}` (server verdict; the client-side no-op guard also exists but the server check fires first) |
+| 9 | Balance set to `0` | send → `403 {"code":"no_balance"}`; upload also `403 {"code":"no_balance"}` |
+
+Additional error-contract checks, all through the proxy: send while not
+subscribed → `403 not_subscribed` + `channels`; no cookie → `401 bad_session`
+without calling Ordo; bad `initData` → `401 bad_initdata`; missing/foreign
+conversation → `404 not_found`; empty text → `400 empty_text`; unknown upload
+name → `400 bad_upload`; no multipart file → `400 no_file`; wrong `X-Api-Key` at
+Ordo → `401 bad_api_key`.
+
+### Limits of this verification
+
+- **No browser rendering was checked.** No browser automation was available, so
+  the React UI, layout, dark theme, Tailwind/shadcn styling, and client-side
+  stream parsing were not visually inspected. Only the HTTP contract and the
+  Next.js proxy layer were verified.
+- **The chat double stands in for the real LLM.** Replies are scripted, so real
+  model output, tool rounds, autotitling via the model, and provider error paths
+  were not exercised end to end (they are covered by Ordo's own test suite).
+- **No real Telegram.** Membership was a double verdict, so the live
+  `get_chat_member` call and the bot's menu button were not exercised.
+- The harness (server, doubles, and `curl` driving) lives in the Ordo repo /
+  `/tmp`; it is a verification aid, not a production entrypoint.
+
 ## Documentation
 
 - [`docs/miniapp-api.md`](docs/miniapp-api.md) — the Ordo HTTP API contract
