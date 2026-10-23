@@ -123,6 +123,34 @@ describe("ChatThread", () => {
     expect(assistant.textContent).not.toContain("<!-- /tool -->");
   });
 
+  it("keeps each tool run next to the prose that introduced it", () => {
+    // The reported bug: the model narrates before each tool. Every step used to
+    // be hoisted into one timeline at the top of the turn, stranding the
+    // narration. Each run must now render in place, in order.
+    const content =
+      "Now the keyboards, states, and filters:\n\n" +
+      "## Tool: create_file\n\nCreated 'keyboards.py' (10 characters).\n" +
+      "<!-- /tool -->\n\n" +
+      "Now the user-facing handlers:\n\n" +
+      "## Tool: create_file\n\nCreated 'handlers_user.py' (12 characters).\n" +
+      "<!-- /tool -->";
+
+    renderThread({ messages: [{ role: "assistant", content }] });
+
+    const assistant = screen.getByTestId("message-assistant");
+    // Two runs → two timelines, one under each narration.
+    expect(
+      assistant.querySelectorAll('[data-slot="tool-timeline"]'),
+    ).toHaveLength(2);
+    expect(assistant).toHaveTextContent(
+      "Now the keyboards, states, and filters:",
+    );
+    expect(assistant).toHaveTextContent("Now the user-facing handlers:");
+    // The raw headings and terminators never leak.
+    expect(assistant.textContent).not.toContain("## Tool:");
+    expect(assistant.textContent).not.toContain("<!-- /tool -->");
+  });
+
   it("renders embedded tool sections as one collapsed timeline, not raw headings", () => {
     const content =
       "Let me create that file.\n\n" +

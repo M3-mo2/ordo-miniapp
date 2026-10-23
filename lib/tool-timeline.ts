@@ -1,16 +1,19 @@
 // lib/tool-timeline.ts — the pure mapping from an assistant reply's tool
-// sections to the assistant-ui Tool timeline's props.
+// sections to the assistant-ui Tool timeline's props, kept in message order.
 //
 // `parseToolCalls` splits a reply into Markdown and `## Tool: <name>` sections.
-// This module turns those tool sections into the element's `TimelineStep[]`
-// (verb + one-line chip + icon) and `TimelineStat[]` (a filename chip for each
-// file a tool modified). It also extracts the remaining Markdown so the thread
-// can render the answer below the timeline.
+// The model interleaves both: it narrates ("Now the keyboards, states, and
+// filters:") and then calls the tool that narrates. Collapsing every tool into
+// one timeline and joining the prose hoists all the activity to the top of the
+// turn, stranding each narration from the step it introduced.
 //
-// It is **pure** and **isomorphic** (no DOM, no `next/*`) so it can be unit
-// tested directly and can run while the reply is still streaming. It never
-// throws on an unrecognized body: an unknown tool still yields a step, and a
-// body that matches no extractor falls back to its first line.
+// `toTimelineBlocks` instead walks the segments **in order**: prose stays put,
+// and each maximal run of consecutive tool sections becomes one inline
+// timeline block (steps + file stats) rendered exactly where it occurred. It is
+// **pure** and **isomorphic** (no DOM, no `next/*`) so it can run while the
+// reply is still streaming, and it never throws on an unrecognized body: an
+// unknown tool still yields a step, and a body that matches no extractor falls
+// back to its first line.
 
 import {
   Eye,
@@ -105,61 +108,65 @@ function chipFor(name: string, body: string): string {
   return fallbackChip(body);
 }
 
-/**
- * Splits an assistant reply into the timeline element's `steps`/`stats` and
- * the prose that renders below it. A step is produced for every tool section,
- * in order; a `stats` entry is produced only for a file-modifying tool when a
- * filename is present — line counts are never invented (honesty).
- */
-export function toTimeline(content: string): {
-  steps: TimelineStep[];
-  stats: TimelineStat[];
-} {
-  const steps: TimelineStep[] = [];
-  const stats: TimelineStat[] = [];
-  const statFiles = new Set<string>();
+/** One tool segment → its timeline step, plus a file stat when it changed one. */
+function describeTool(
+  name: string,
+  body: string,
+  id: string,
+): { step: TimelineStep; stat: TimelineStat | null } {
+  const known = Object.hasOwn(TOOL_META, name);
+  const meta = known ? TOOL_META[name] : { verb: name, icon: Wrench };
 
-  parseToolCalls(content).forEach((segment, index) => {
-    if (segment.type !== "tool") return;
+  const step: TimelineStep = {
+    id,
+    verb: meta.verb,
+    chip: chipFor(name, body),
+    icon: meta.icon,
+  };
 
-    const known = Object.hasOwn(TOOL_META, segment.name);
-    const meta = known
-      ? TOOL_META[segment.name]
-      : { verb: segment.name, icon: Wrench };
-
-    steps.push({
-      id: String(index),
-      verb: meta.verb,
-      chip: chipFor(segment.name, segment.body),
-      icon: meta.icon,
-    });
-
-    if (FILE_MODIFYING.has(segment.name)) {
-      const file = fileNameFromBody(segment.body);
-      // Dedupe by filename: the element keys each stat by its file, and several
-      // edits to one file are one changed file, not several rows.
-      if (file && !statFiles.has(file)) {
-        statFiles.add(file);
-        stats.push({ file });
-      }
-    }
-  });
-
-  return { steps, stats };
+  if (!FILE_MODIFYING.has(name)) return { step, stat: null };
+  const file = fileNameFromBody(body);
+  // Line counts are never invented (honesty): only the filename is known.
+  return { step, stat: file ? { file } : null };
 }
 
 /**
- * The Markdown that remains once the tool sections are removed — the parts of
- * the reply the model wrote as prose, joined with a blank line. `""` when the
- * whole reply is tool sections.
+ * One slice of a turn in message order: either the model's prose or one inline
+ * timeline for a run of consecutive tool sections.
  */
-export function proseFromContent(content: string): string {
-  return parseToolCalls(content)
-    .filter(
-      (segment): segment is { type: "markdown"; text: string } =>
-        segment.type === "markdown",
-    )
-    .map((segment) => segment.text.trim())
-    .filter((text) => text !== "")
-    .join("\n\n");
+export type TimelineBlock =
+  | { type: "prose"; text: string }
+  | { type: "tools"; steps: TimelineStep[]; stats: TimelineStat[] };
+
+/**
+ * Walks an assistant reply in order and yields blocks the thread renders top to
+ * bottom: prose where the model wrote it, and a timeline for each run of
+ * consecutive tool sections. Prose segments are trimmed and empties dropped; a
+ * reply with no tools is a single prose block.
+ */
+export function toTimelineBlocks(content: string): TimelineBlock[] {
+  const blocks: TimelineBlock[] = [];
+
+  parseToolCalls(content).forEach((segment, index) => {
+    if (segment.type === "markdown") {
+      const text = segment.text.trim();
+      if (text !== "") blocks.push({ type: "prose", text });
+      return;
+    }
+
+    const { step, stat } = describeTool(segment.name, segment.body, String(index));
+    const last = blocks.at(-1);
+    if (last && last.type === "tools") {
+      last.steps.push(step);
+      // Dedupe by filename within the run: several edits to one file are one
+      // changed file, not several rows.
+      if (stat && !last.stats.some((entry) => entry.file === stat.file)) {
+        last.stats.push(stat);
+      }
+    } else {
+      blocks.push({ type: "tools", steps: [step], stats: stat ? [stat] : [] });
+    }
+  });
+
+  return blocks;
 }

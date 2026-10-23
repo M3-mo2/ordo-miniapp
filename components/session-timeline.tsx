@@ -1,35 +1,41 @@
 "use client";
 
-// components/session-timeline.tsx — one assistant turn's tool activity as a
-// single collapsed line that expands into a vertical trace of steps, using the
+// components/session-timeline.tsx — one run of tool activity as a single
+// collapsed line that expands into a vertical trace of steps, using the
 // vendored assistant-ui Tool timeline element.
 //
-// It is purely presentational: `content` in, no fetching. The tool sections
-// are mapped to the element's props by the pure `lib/tool-timeline.ts`, and the
-// timeline is pinned to LTR because its content (tool names, filenames) is
-// technical, matching how code blocks and tables are pinned in `globals.css`.
+// It is purely presentational: `steps`/`stats` in, no fetching, no parsing. The
+// thread walks the reply with the pure `lib/tool-timeline.ts` and mounts one of
+// these at each run's real position, so the model's narration stays next to the
+// step it introduced instead of every step being hoisted to the top of the
+// turn. The timeline is pinned to LTR because its content (tool names,
+// filenames) is technical, matching how code blocks and tables are pinned in
+// `globals.css`.
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import type {
+  TimelineStat,
+  TimelineStep,
+} from "@/components/assistant-ui/elements/tool-timeline";
 import { ToolTimeline } from "@/components/assistant-ui/elements/tool-timeline";
-import { toTimeline } from "@/lib/tool-timeline";
 
 export type SessionTimelineProps = {
-  content: string;
+  steps: TimelineStep[];
+  stats: TimelineStat[];
   streaming: boolean;
   className?: string;
 };
 
 /**
- * One turn's collapsed tool timeline. Renders nothing when the reply carries
- * no tool sections, so the thread can place it unconditionally above the
- * Markdown answer.
+ * One run of tool steps. Renders nothing when the run is empty, so the thread
+ * can place it unconditionally.
  */
 export function SessionTimeline({
-  content,
+  steps,
+  stats,
   streaming,
   className,
 }: SessionTimelineProps) {
-  const { steps, stats } = useMemo(() => toTimeline(content), [content]);
   const [open, setOpen] = useState(false);
 
   if (steps.length === 0) return null;

@@ -10,13 +10,15 @@
 // Assistant replies are rendered through `MessageResponse` (Streamdown), so
 // Markdown — headings, lists, fenced code, tables — streams in cleanly and
 // incomplete fenced code stays readable mid-stream. Ordo also echoes tool
-// results inside the assistant Markdown as `## Tool: <name>` sections; those
-// are folded into one collapsed `SessionTimeline` above the answer instead of
-// raw headings. User turns stay plain text so their input is never
-// reinterpreted as Markdown.
+// results inside the assistant Markdown as `## Tool: <name>` sections; the
+// reply is walked in order and each run of consecutive tool sections becomes
+// one collapsed `SessionTimeline` in place, so the model's narration stays next
+// to the step it introduced (rather than every step hoisting to the top)
+// instead of leaking raw headings. User turns stay plain text so their input is
+// never reinterpreted as Markdown.
 
 import { Sparkles } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Conversation,
   ConversationContent,
@@ -27,7 +29,7 @@ import { Message, MessageContent, MessageResponse } from "@/components/ai-elemen
 import { MessageActions } from "@/components/message-actions";
 import { SessionTimeline } from "@/components/session-timeline";
 import { TypingIndicator } from "@/components/typing-indicator";
-import { proseFromContent } from "@/lib/tool-timeline";
+import { toTimelineBlocks } from "@/lib/tool-timeline";
 import type { ChatMessage } from "@/lib/types";
 import { detectTextDirection } from "@/lib/utils";
 
@@ -87,11 +89,12 @@ function UserMessage({ content }: { content: string }) {
 }
 
 /**
- * Renders one assistant turn. The tool sections are folded into a single
- * collapsed `SessionTimeline` (pinned LTR so its technical content never
- * mirrors) and the remaining prose goes through `MessageResponse` with
- * `dir="auto"` so the mixed Arabic/English bidi fix applies. The wrapper stacks
- * the two with a small gap.
+ * Renders one assistant turn in the order the model wrote it. `toTimelineBlocks`
+ * splits the reply into prose and runs of tool sections; each prose block goes
+ * through `MessageResponse` with `dir="auto"` (the mixed Arabic/English bidi
+ * fix) and each tool run becomes a collapsed `SessionTimeline` pinned LTR so
+ * its technical content never mirrors. Only the turn's final tool run is marked
+ * streaming, so a settled run never keeps shimmering.
  */
 function AssistantReply({
   content,
@@ -100,13 +103,28 @@ function AssistantReply({
   content: string;
   streaming: boolean;
 }) {
-  const prose = proseFromContent(content);
+  const blocks = useMemo(() => toTimelineBlocks(content), [content]);
+  let lastToolsIndex = -1;
+  blocks.forEach((block, index) => {
+    if (block.type === "tools") lastToolsIndex = index;
+  });
+
   return (
     <div className="flex flex-col gap-3">
-      <SessionTimeline content={content} streaming={streaming} />
-      {prose !== "" ? (
-        <MessageResponse dir="auto">{prose}</MessageResponse>
-      ) : null}
+      {blocks.map((block, index) =>
+        block.type === "prose" ? (
+          <MessageResponse key={index} dir="auto">
+            {block.text}
+          </MessageResponse>
+        ) : (
+          <SessionTimeline
+            key={index}
+            steps={block.steps}
+            stats={block.stats}
+            streaming={streaming && index === lastToolsIndex}
+          />
+        ),
+      )}
     </div>
   );
 }
@@ -138,6 +156,8 @@ export function ChatThread({
 
         {messages.map((message, index) => {
           const isUser = message.role === "user";
+          // A live tool card is itself the activity signal, so it replaces the
+          // typing indicator on an otherwise-empty live bubble.
           const isLiveEmpty =
             streaming &&
             !isUser &&

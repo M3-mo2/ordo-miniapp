@@ -9,18 +9,36 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import {
-  fileNameFromBody,
-  proseFromContent,
-  toTimeline,
-} from "@/lib/tool-timeline";
+import { fileNameFromBody, toTimelineBlocks } from "@/lib/tool-timeline";
+import type { TimelineBlock } from "@/lib/tool-timeline";
 
-// lib/tool-timeline.ts — the pure mapping from an assistant reply's
-// `## Tool:` sections to the assistant-ui Tool timeline's props. These tests
-// pin the per-tool verb/icon, the one-line chip extraction, ordered steps,
-// file stats for modifying tools, and the no-throw fallback.
+// lib/tool-timeline.ts — the pure, in-order mapping from an assistant reply's
+// `## Tool:` sections to the thread's blocks. These tests pin the per-tool
+// verb/icon, the one-line chip extraction, the ordering (prose stays next to
+// the step it introduced), file stats for modifying tools, and the no-throw
+// fallback.
 
-describe("toTimeline", () => {
+/** Every tool block for a reply, in order. */
+function toolBlocks(content: string) {
+  return toTimelineBlocks(content).filter(
+    (block): block is Extract<TimelineBlock, { type: "tools" }> =>
+      block.type === "tools",
+  );
+}
+
+/** The single tool block, or a thrown error when there is not one. */
+function onlyToolBlock(content: string) {
+  const blocks = toolBlocks(content);
+  expect(blocks).toHaveLength(1);
+  return blocks[0];
+}
+
+/** The single tool block's steps, or a thrown error when there is not one. */
+function onlySteps(content: string) {
+  return onlyToolBlock(content).steps;
+}
+
+describe("toTimelineBlocks", () => {
   it("maps each known tool to its verb and icon", () => {
     const cases: Array<[string, string, unknown]> = [
       ["read_file", "Read", Eye],
@@ -36,7 +54,7 @@ describe("toTimeline", () => {
     ];
 
     for (const [name, verb, icon] of cases) {
-      const { steps } = toTimeline(`## Tool: ${name}\n\nsome body`);
+      const steps = onlySteps(`## Tool: ${name}\n\nsome body`);
       expect(steps).toHaveLength(1);
       expect(steps[0].verb).toBe(verb);
       expect(steps[0].icon).toBe(icon);
@@ -44,92 +62,138 @@ describe("toTimeline", () => {
   });
 
   it("falls back to the tool name and a wrench for an unknown tool", () => {
-    const { steps } = toTimeline("## Tool: frobnicate\n\nopaque result");
-    expect(steps).toHaveLength(1);
+    const steps = onlySteps("## Tool: frobnicate\n\nopaque result");
     expect(steps[0].verb).toBe("frobnicate");
     expect(steps[0].icon).toBe(Wrench);
     expect(steps[0].chip).toBe("opaque result");
   });
 
   it("does not hit the prototype for a tool named constructor", () => {
-    const { steps } = toTimeline("## Tool: constructor\n\nx");
+    const steps = onlySteps("## Tool: constructor\n\nx");
     expect(steps[0].icon).toBe(Wrench);
     expect(steps[0].verb).toBe("constructor");
   });
 
   it("extracts the filename chip from a read_file contents header", () => {
-    const { steps } = toTimeline(
+    const steps = onlySteps(
       "## Tool: read_file\n\nContents of 'config.py' (12 lines)\n\n1: x",
     );
     expect(steps[0].chip).toBe("config.py");
   });
 
   it("extracts the filename chip from an empty-file read", () => {
-    const { steps } = toTimeline("## Tool: read_file\n\n'notes.txt' is empty.");
+    const steps = onlySteps("## Tool: read_file\n\n'notes.txt' is empty.");
     expect(steps[0].chip).toBe("notes.txt");
   });
 
   it("extracts the filename chip from a create_file result", () => {
-    const { steps } = toTimeline(
+    const steps = onlySteps(
       "## Tool: create_file\n\nCreated 'config.py' (698 characters).",
     );
     expect(steps[0].chip).toBe("config.py");
   });
 
   it("extracts the search query from a web_search result", () => {
-    const { steps } = toTimeline(
+    const steps = onlySteps(
       '## Tool: web_search\n\nFound 3 results for "assistant ui timeline".',
     );
     expect(steps[0].chip).toBe("assistant ui timeline");
   });
 
   it("falls back to the first line for a web_search body without a query", () => {
-    const { steps } = toTimeline("## Tool: web_search\n\nNo results found.");
+    const steps = onlySteps("## Tool: web_search\n\nNo results found.");
     expect(steps[0].chip).toBe("No results found.");
   });
 
   it("uses the first line as the run-command chip", () => {
-    const { steps } = toTimeline(
-      "## Tool: run\n\nnpm run test\n\nsome output\nmore output",
-    );
+    const steps = onlySteps("## Tool: run\n\nnpm run test\n\nsome output");
     expect(steps[0].chip).toBe("npm run test");
   });
 
   it("falls back to the first non-empty line for an unknown body", () => {
-    const { steps } = toTimeline(
-      "## Tool: list_files\n\n\n  src/components  \n\nmore",
-    );
+    const steps = onlySteps("## Tool: list_files\n\n\n  src/components  \n\nmore");
     expect(steps[0].chip).toBe("src/components");
   });
 
   it("never throws and always yields a chip for a malformed or empty body", () => {
     for (const body of ["", "   ", "\n\n", "@@@", "'unterminated"]) {
-      const { steps } = toTimeline(`## Tool: run\n\n${body}`);
+      const steps = onlySteps(`## Tool: run\n\n${body}`);
       expect(() => steps[0].chip).not.toThrow();
       expect(typeof steps[0].chip).toBe("string");
     }
   });
 
-  it("keeps tool steps in order", () => {
+  it("keeps consecutive tool steps in order in one block", () => {
     const content =
       "## Tool: read_file\n\nContents of 'a.py' (1 lines)\n\n1: x\n\n" +
-      "## Tool: web_search\n\nFound 1 results for \"q\".\n\n" +
+      '## Tool: web_search\n\nFound 1 results for "q".\n\n' +
       "## Tool: run\n\necho hi";
-    const { steps } = toTimeline(content);
-    expect(steps.map((step) => step.verb)).toEqual([
-      "Read",
-      "Searched",
-      "Ran",
-    ]);
+    const steps = onlySteps(content);
+    expect(steps.map((step) => step.verb)).toEqual(["Read", "Searched", "Ran"]);
     expect(steps.map((step) => step.chip)).toEqual(["a.py", "q", "echo hi"]);
   });
 
   it("uses the segment index as a stable id", () => {
     const content =
       "Lead prose.\n\n## Tool: run\n\necho hi\n\n## Tool: run\n\necho bye";
-    const { steps } = toTimeline(content);
-    // Segment 0 is the markdown lead, so the tools carry ids "1" and "2".
-    expect(steps.map((step) => step.id)).toEqual(["1", "2"]);
+    // A lead prose segment precedes the tool run, so the tools carry ids "1"
+    // and "2" — the index of their segment in the reply, not their step order.
+    const tools = toolBlocks(content);
+    expect(tools[0].steps.map((step) => step.id)).toEqual(["1", "2"]);
+  });
+
+  it("keeps prose next to the tool run it introduced", () => {
+    // The reported bug: the model narrates before each tool. The prose must
+    // stay in place, not be hoisted above every step.
+    const content =
+      "Now the keyboards, states, and filters:\n\n" +
+      "## Tool: create_file\n\nCreated 'keyboards.py' (10 characters).\n" +
+      "<!-- /tool -->\n\n" +
+      "Now the user-facing handlers:\n\n" +
+      "## Tool: create_file\n\nCreated 'handlers_user.py' (12 characters).\n" +
+      "<!-- /tool -->";
+
+    const blocks = toTimelineBlocks(content);
+    expect(blocks.map((block) => block.type)).toEqual([
+      "prose",
+      "tools",
+      "prose",
+      "tools",
+    ]);
+    expect(blocks[0]).toEqual({
+      type: "prose",
+      text: "Now the keyboards, states, and filters:",
+    });
+    expect(blocks[2]).toEqual({
+      type: "prose",
+      text: "Now the user-facing handlers:",
+    });
+  });
+
+  it("merges consecutive tool sections into one block", () => {
+    const content =
+      "## Tool: create_file\n\nCreated 'a.py' (1 characters).\n\n" +
+      "## Tool: create_file\n\nCreated 'b.py' (2 characters).";
+    const blocks = toTimelineBlocks(content);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].type).toBe("tools");
+  });
+
+  it("returns prose-only blocks when there are no tools", () => {
+    expect(toTimelineBlocks("Just **prose**.")).toEqual([
+      { type: "prose", text: "Just **prose**." },
+    ]);
+  });
+
+  it("returns an empty array for empty content", () => {
+    expect(toTimelineBlocks("")).toEqual([]);
+  });
+
+  it("drops whitespace-only prose around tool runs", () => {
+    const content =
+      "\n\n## Tool: run\n\necho hi\n<!-- /tool -->\n\n   \n";
+    const blocks = toTimelineBlocks(content);
+    expect(blocks.map((block) => block.type)).toEqual(["tools"]);
   });
 
   it("produces a file stat for each file-modifying tool", () => {
@@ -137,12 +201,12 @@ describe("toTimeline", () => {
       "## Tool: create_file\n\nCreated 'config.py' (10 characters).\n\n" +
       "## Tool: edit_file\n\nEdited 'config.py'.\n\n" +
       "## Tool: write_file\n\nWrote 'notes.txt'.";
-    const { stats } = toTimeline(content);
+    const { stats } = onlyToolBlock(content);
     expect(stats).toEqual([{ file: "config.py" }, { file: "notes.txt" }]);
   });
 
   it("never invents added/removed line counts", () => {
-    const { stats } = toTimeline(
+    const { stats } = onlyToolBlock(
       "## Tool: create_file\n\nCreated 'config.py' (698 characters).",
     );
     expect(stats).toEqual([{ file: "config.py" }]);
@@ -154,13 +218,13 @@ describe("toTimeline", () => {
     const content =
       "## Tool: read_file\n\nContents of 'a.py' (1 lines)\n\n1: x\n\n" +
       "## Tool: run\n\necho hi";
-    const { stats } = toTimeline(content);
-    expect(stats).toEqual([]);
+    expect(onlyToolBlock(content).stats).toEqual([]);
   });
 
   it("skips a stat when a modifying tool has no recognizable filename", () => {
-    const { stats } = toTimeline("## Tool: create_file\n\nsomething opaque");
-    expect(stats).toEqual([]);
+    expect(
+      onlyToolBlock("## Tool: create_file\n\nsomething opaque").stats,
+    ).toEqual([]);
   });
 });
 
@@ -178,27 +242,5 @@ describe("fileNameFromBody", () => {
 
   it("takes the first quoted token in the line", () => {
     expect(fileNameFromBody("Error: 'x' does not exist.")).toBe("x");
-  });
-});
-
-describe("proseFromContent", () => {
-  it("joins the markdown segments with a blank line", () => {
-    const content =
-      "Let me check.\n\n## Tool: web_search\n\nFound 3 results.\n<!-- /tool -->\n\n" +
-      "It's done.";
-    expect(proseFromContent(content)).toBe("Let me check.\n\nIt's done.");
-  });
-
-  it("returns the whole reply when there are no tools", () => {
-    expect(proseFromContent("Just **prose**.")).toBe("Just **prose**.");
-  });
-
-  it("returns an empty string when the reply is all tools", () => {
-    const content = "## Tool: run\n\necho hi\n\n## Tool: run\n\necho bye";
-    expect(proseFromContent(content)).toBe("");
-  });
-
-  it("returns an empty string for empty content", () => {
-    expect(proseFromContent("")).toBe("");
   });
 });
