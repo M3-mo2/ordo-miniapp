@@ -12,6 +12,8 @@
 // (so a multi-byte character split across two network chunks decodes correctly),
 // feeds `parseSseChunks`, and applies each event:
 //
+//   reasoning → append `t` to the live "thinking" text (shown in a separate
+//               panel; NEVER part of the answer or the final `done.reply`)
 //   delta  → append `t` to the live assistant message
 //   status → a tool round started (the typing indicator stays up)
 //   notice → a `sonner` toast (e.g. the balance ran out during the turn)
@@ -36,6 +38,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { applyToolCall, toLiveTools, type LiveTool, type LiveToolCall } from "@/lib/live-tools";
+import { parseToolCalls } from "@/lib/tool-calls";
 import { parseSseChunks } from "@/lib/sse";
 import type { ChatMessage } from "@/lib/types";
 
@@ -45,6 +49,19 @@ const GENERIC_ERROR = "error";
 export type UseChatStreamResult = {
   /** The thread for the current conversation. */
   messages: ChatMessage[];
+  /**
+   * The in-flight turn's hidden reasoning ("thinking") text accumulated from
+   * `reasoning` frames, or `""` when there is none. Transient UI only: never
+   * part of `messages` and cleared when the turn ends (docs §5 "Reasoning").
+   */
+  thinking: string;
+  /**
+   * The in-flight turn's live tool calls accumulated from `tool_call` frames
+   * (docs §5 "Live tool calls"), so the thread can show a "creating <file>…"
+   * card while a tool's arguments still stream. Transient UI only: never part
+   * of `messages`, and cleared when the turn ends.
+   */
+  liveTools: LiveTool[];
   /** True while a turn's stream is open (drives the typing indicator/stop). */
   streaming: boolean;
   /** The §5/§3 error code for the last failed turn, if any. */
@@ -79,12 +96,18 @@ async function readErrorCode(res: Response): Promise<string> {
 
 export function useChatStream(cid: string | null): UseChatStreamResult {
   const [messages, setMessagesState] = useState<ChatMessage[]>([]);
+  const [thinking, setThinkingState] = useState("");
+  const [liveTools, setLiveToolsState] = useState<LiveTool[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
   // Synchronous mirrors so async stream callbacks read the true current value,
   // not a stale render snapshot (React state updates are asynchronous).
   const messagesRef = useRef<ChatMessage[]>([]);
+  const thinkingRef = useRef("");
+  const liveToolsRef = useRef<LiveTool[]>([]);
+  // The raw `tool_call` accumulator for the current round (keyed by wire index).
+  const liveCallsRef = useRef<LiveToolCall[]>([]);
   const streamingRef = useRef(false);
   // Set once the current turn has applied its single terminal frame; every
   // later event (and a later terminal frame) is then ignored.
@@ -109,10 +132,26 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     if (mountedRef.current) setMessagesState(next);
   }, []);
 
+  /** Writes the live "thinking" text (empty string clears it). */
+  const commitThinking = useCallback((next: string) => {
+    thinkingRef.current = next;
+    if (mountedRef.current) setThinkingState(next);
+  }, []);
+
+  /** Writes the live tool cards (empty array clears them). */
+  const commitLiveTools = useCallback((next: LiveTool[]) => {
+    liveToolsRef.current = next;
+    if (mountedRef.current) setLiveToolsState(next);
+  }, []);
+
   /** Replaces the thread (page loads history on conversation switch). */
   const setMessages = useCallback(
-    (next: ChatMessage[]) => commit(next),
-    [commit],
+    (next: ChatMessage[]) => {
+      commit(next);
+      commitThinking("");
+      commitLiveTools([]);
+    },
+    [commit, commitThinking, commitLiveTools],
   );
 
   /** Aborts the in-flight reader and makes its frames inert. */
@@ -122,8 +161,11 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     abortRef.current = null;
     terminalRef.current = true;
     streamingRef.current = false;
+    liveCallsRef.current = [];
+    commitThinking("");
+    commitLiveTools([]);
     if (mountedRef.current) setStreaming(false);
-  }, []);
+  }, [commitThinking, commitLiveTools]);
 
   const cancel = useCallback(() => {
     abandonTurn();
@@ -161,6 +203,29 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       const withUser: ChatMessage[] = [...base, { role: "user", content: text }];
       let assistant = "";
       commit([...withUser, { role: "assistant", content: "" }]);
+      // Each turn starts with no thinking text and no live tool cards (a fresh
+      // turn replaces the previous turn's, even for the same conversation).
+      commitThinking("");
+      liveCallsRef.current = [];
+      commitLiveTools([]);
+
+      /**
+       * Drops any live tool card whose completed `## Tool: <name>` section has
+       * now appeared in the accumulated reply, so the settled timeline owns it
+       * and the same tool never renders twice at the handover.
+       */
+      const dropCompletedLiveTools = (content: string) => {
+        const done = new Set(
+          parseToolCalls(content)
+            .filter((segment) => segment.type === "tool")
+            .map((segment) => segment.name),
+        );
+        if (done.size === 0) return;
+        const remaining = liveCallsRef.current.filter((call) => !done.has(call.name));
+        if (remaining.length === liveCallsRef.current.length) return;
+        liveCallsRef.current = remaining;
+        commitLiveTools(toLiveTools(remaining));
+      };
 
       /** Applies the single terminal state of the turn (stale-guarded). */
       const endTurn = (code: string | undefined, next: ChatMessage[]) => {
@@ -169,6 +234,11 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         streamingRef.current = false;
         abortRef.current = null;
         commit(next);
+        // Thinking and live tool cards are transient: once the turn ends the
+        // answer (with its settled tool sections) stands alone.
+        commitThinking("");
+        liveCallsRef.current = [];
+        commitLiveTools([]);
         if (mountedRef.current) {
           setStreaming(false);
           setError(code);
@@ -235,12 +305,38 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
             if (stale() || terminalRef.current) break;
 
             switch (event.type) {
+              case "reasoning":
+                // Hidden chain-of-thought: accumulate for the "thinking" panel.
+                // It is NOT appended to `assistant`, so it can never reach the
+                // rendered answer or `done.reply`.
+                commitThinking(thinkingRef.current + event.t);
+                break;
+              case "tool_call":
+                // A live fragment of a tool call's arguments (§5 "Live tool
+                // calls"). Accumulate it so a "creating <file>…" card can appear
+                // while the arguments still stream. It is NOT appended to
+                // `assistant`, so it can never reach the answer or `done.reply`.
+                liveCallsRef.current = applyToolCall(
+                  liveCallsRef.current,
+                  event.i,
+                  event.name,
+                  event.a,
+                );
+                commitLiveTools(toLiveTools(liveCallsRef.current));
+                break;
               case "delta":
                 assistant += event.t;
                 commit([...withUser, { role: "assistant", content: assistant }]);
+                // A tool's result section may have just completed: drop the
+                // matching live card so the settled timeline owns it and the
+                // tool never shows twice.
+                dropCompletedLiveTools(assistant);
                 break;
               case "status":
                 // A tool round started; `streaming` already shows the indicator.
+                // Any tool card from the previous round is now settled in prose.
+                liveCallsRef.current = [];
+                commitLiveTools([]);
                 break;
               case "notice":
                 toast("You've run out of balance. Top up to keep chatting.");
@@ -298,7 +394,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         if (!stale()) abortRef.current = null;
       }
     },
-    [cid, commit],
+    [cid, commit, commitThinking, commitLiveTools],
   );
 
   const stop = useCallback(async (): Promise<void> => {
@@ -326,11 +422,14 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     generationRef.current += 1;
     terminalRef.current = true;
     streamingRef.current = false;
+    liveCallsRef.current = [];
+    commitThinking("");
+    commitLiveTools([]);
     if (mountedRef.current) {
       setStreaming(false);
       setError("stopped");
     }
-  }, [cid]);
+  }, [cid, commitThinking, commitLiveTools]);
 
-  return { messages, streaming, error, send, stop, cancel, setMessages };
+  return { messages, thinking, liveTools, streaming, error, send, stop, cancel, setMessages };
 }

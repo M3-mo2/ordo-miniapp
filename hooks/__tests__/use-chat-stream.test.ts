@@ -44,6 +44,11 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+/** One SSE frame from an event name + JSON payload. */
+function frame(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
 function sseResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
@@ -178,6 +183,77 @@ describe("useChatStream", () => {
     expect(result.current.error).toBeUndefined();
   });
 
+  it("accumulates reasoning frames into `thinking`, never into the answer", async () => {
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        return sseResponse([
+          'event: reasoning\ndata: {"t":"We need to"}\n\n',
+          'event: reasoning\ndata: {"t":" think."}\n\n',
+          'event: delta\ndata: {"t":"42"}\n\n',
+          'event: done\ndata: {"reply":"42"}\n\n',
+        ]);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("hi");
+    });
+
+    // The answer is just the visible text; reasoning is gone once the turn ends.
+    expect(result.current.messages).toEqual([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "42" },
+    ]);
+    expect(result.current.thinking).toBe("");
+    expect(result.current.streaming).toBe(false);
+  });
+
+  it("exposes reasoning while the turn is still streaming", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(
+              encoder.encode('event: reasoning\ndata: {"t":"thinking hard"}\n\n'),
+            );
+            await gate;
+            controller.enqueue(encoder.encode('event: done\ndata: {"reply":"ok"}\n\n'));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    let sendPromise: Promise<void>;
+    act(() => {
+      sendPromise = result.current.send("hi");
+    });
+
+    await waitFor(() => expect(result.current.thinking).toBe("thinking hard"));
+    expect(result.current.messages.at(-1)).toEqual({ role: "assistant", content: "" });
+
+    await act(async () => {
+      release();
+      await sendPromise;
+    });
+
+    // Cleared for good once the turn ends.
+    expect(result.current.thinking).toBe("");
+  });
+
   it("discards the partial and errors on content_blocked", async () => {
     setFetch((url) => {
       if (url.includes("/messages")) {
@@ -239,6 +315,88 @@ describe("useChatStream", () => {
     ]);
     expect(result.current.error).toBeUndefined();
     expect(result.current.streaming).toBe(false);
+  });
+
+  it("accumulates tool_call fragments into liveTools mid-stream", async () => {
+    // docs/miniapp-api.md §5 "Live tool calls": fragments arrive before the tool
+    // runs; the hook concatenates `a` per `i` so a "creating <file>…" card can
+    // show the filename while the body still streams. It is never part of the
+    // answer. Reset at `status` (the round boundary): the settled tool section
+    // then takes over.
+    const hanging = manualSse();
+    setFetch((url) => {
+      if (url.includes("/messages")) return hanging.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("make a file");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    // The filename is unknown until its value closes…
+    await act(async () => {
+      hanging.push(frame("tool_call", { i: 0, name: "create_file", a: '{"file' }));
+    });
+    await waitFor(() =>
+      expect(result.current.liveTools).toEqual([
+        { index: 0, name: "create_file", filename: null },
+      ]),
+    );
+
+    // …then it resolves as more fragments arrive.
+    await act(async () => {
+      hanging.push(frame("tool_call", { i: 0, name: "", a: 'name":"main.py",' }));
+    });
+    await waitFor(() =>
+      expect(result.current.liveTools).toEqual([
+        { index: 0, name: "create_file", filename: "main.py" },
+      ]),
+    );
+    // The live tool is never appended to the answer.
+    expect(result.current.messages.at(-1)?.content).not.toContain("main.py");
+
+    // The round boundary clears the live card; the settled section takes over.
+    const toolSection =
+      '\n\n## Tool: create_file\n\nCreated \'main.py\'.\n<!-- /tool -->\n\n';
+    await act(async () => {
+      hanging.push(frame("status", { phase: "tools", tools: ["create_file"] }));
+    });
+    await waitFor(() => expect(result.current.liveTools).toEqual([]));
+
+    await act(async () => {
+      hanging.push(frame("delta", { t: toolSection }));
+      hanging.push(frame("done", { reply: `Making it.\n${toolSection}` }));
+      hanging.close();
+    });
+
+    expect(result.current.liveTools).toEqual([]);
+    expect(result.current.messages.at(-1)?.content).toContain("## Tool: create_file");
+  });
+
+  it("clears liveTools when the turn is cancelled", async () => {
+    const hanging = manualSse();
+    setFetch((url) => {
+      if (url.includes("/messages")) return hanging.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    await act(async () => {
+      hanging.push(frame("tool_call", { i: 0, name: "create_file", a: '{"filename":"a.py"' }));
+    });
+    await waitFor(() => expect(result.current.liveTools).toHaveLength(1));
+
+    act(() => result.current.cancel());
+
+    expect(result.current.liveTools).toEqual([]);
+    hanging.close();
   });
 
   it("does not open a second stream while busy", async () => {

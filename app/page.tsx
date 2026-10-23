@@ -260,7 +260,12 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         onNewChat={() => void handleNewChat()}
       />
 
-      <ChatThread messages={chat.messages} streaming={chat.streaming} />
+      <ChatThread
+        messages={chat.messages}
+        thinking={chat.thinking}
+        liveTools={chat.liveTools}
+        streaming={chat.streaming}
+      />
 
       {chat.error &&
       chat.error !== "no_balance" &&

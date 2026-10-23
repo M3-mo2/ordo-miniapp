@@ -99,6 +99,8 @@ describe("parseSseChunks", () => {
 
   it("maps every wire event name onto the StreamEvent union", () => {
     const chunk =
+      'event: reasoning\ndata: {"t":"thinking"}\n\n' +
+      'event: tool_call\ndata: {"i":0,"name":"create_file","a":"{\\"file"}\n\n' +
       'event: status\ndata: {"phase":"tools","tools":["web_search","read_file"]}\n\n' +
       'event: notice\ndata: {"code":"insufficient_funds"}\n\n' +
       'event: error\ndata: {"code":"content_blocked"}\n\n' +
@@ -107,11 +109,21 @@ describe("parseSseChunks", () => {
     const { events } = parseSseChunks(chunk, "");
 
     expect(events).toEqual([
+      { type: "reasoning", t: "thinking" },
+      { type: "tool_call", i: 0, name: "create_file", a: '{"file' },
       { type: "status", tools: ["web_search", "read_file"] },
       { type: "notice", code: "insufficient_funds" },
       { type: "error", code: "content_blocked" },
       { type: "done", reply: "final" },
     ]);
+  });
+
+  it("defaults a tool_call's missing fields rather than throwing", () => {
+    const chunk = "event: tool_call\ndata: {}\n\n";
+
+    const { events } = parseSseChunks(chunk, "");
+
+    expect(events).toEqual([{ type: "tool_call", i: 0, name: "", a: "" }]);
   });
 
   it("keeps an unterminated terminal frame in the buffer until its delimiter arrives", () => {

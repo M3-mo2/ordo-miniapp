@@ -501,19 +501,52 @@ data: <compact JSON object>\n
 
 | Event | Payload keys | Meaning |
 |---|---|---|
+| `reasoning` | `{"t": "<thinking chunk>"}` | A chunk of the model's **hidden chain-of-thought** (its "thinking"), streamed live while a reasoning-capable model works out its answer. Render it in a separate, collapsible "Thinking" area — **never** append `t` to the visible answer. Optional: reasoning-capable providers may emit zero or more `reasoning` frames, always **before** the first `delta` of that round, and a non-reasoning provider emits none. See "Reasoning / thinking" below. |
 | `delta` | `{"t": "<text chunk>"}` | A chunk of the assistant reply. Append `t` to the rendered message. A `delta` may also carry a **tool section** — a `## Tool: <name>` heading at a line start (preceded by a blank line if the pre-tool prose did not end in one), terminated by `<!-- /tool -->` — emitted once per tool result right after its `status` frame (see "Tool rounds" below). A client that renders Markdown can split those sections out into tool cards. |
 | `status` | `{"phase": "tools", "tools": ["<tool name>", ...]}` | The model entered a tool round; show a transient "working" indicator. `tools` lists the tool names in that round. Currently `phase` is always `"tools"`. Followed by one tool-section `delta` per executed tool. |
+| `tool_call` | `{"i": <int>, "name": "<tool name>", "a": "<args fragment>"}` | A live fragment of a tool call's **streamed arguments**, emitted while they arrive and **before** the tool runs. `i` is the tool-call index within the round (stable); `name` is the accumulated function name (may be `""` on the first fragments); `a` is a raw piece of the JSON arguments string — concatenate `a` per `i` to reconstruct the arguments. **Never** part of the reply: not in `done.reply`, history, guards, or billing. See "Live tool calls" below. |
 | `notice` | `{"code": "insufficient_funds"}` | The balance was spent down to zero during this turn. Show the balance wall after the turn. (Currently the only `notice` code.) |
 | `error` | `{"code": "<code>"}` | Terminal failure. `code` is one of `busy`, `ai_unavailable`, `error`, `empty_reply`, `content_blocked`, `stopped`. |
-| `done` | `{"reply": "<full final reply>"}` | Terminal success. `reply` is the complete assembled assistant message, **including** any `## Tool:` sections. |
+| `done` | `{"reply": "<full final reply>"}` | Terminal success. `reply` is the complete assembled assistant message, **including** any `## Tool:` sections. **Never** includes reasoning. |
 
 ### Guarantees
 
 - A turn ends in **exactly one** terminal frame: `done` **or** `error`. Never
   both, never neither.
 - A `notice` frame, when present, is emitted **before** the terminal frame.
-- Zero or more `delta` frames and zero or more `status` frames precede the
-  terminal frame. No `delta`/`status` frame follows a terminal frame.
+- Zero or more `reasoning`, `delta`, and `status` frames precede the terminal
+  frame. No frame follows a terminal frame.
+- `reasoning` frames are **not** part of the reply: they never appear in
+  `done.reply` and never appear in `GET /api/conversations/{cid}` history.
+  They are a transient, live-only signal.
+
+### Reasoning / thinking
+
+Reasoning-capable models (e.g. DeepSeek-style endpoints) stream their
+chain-of-thought into a separate field **before** producing any visible answer.
+That phase can last **many seconds** — for a hard question far longer than for a
+trivial one — so without it a client shows a silent typing indicator and the
+answer appears to hang before the first character.
+
+Ordo forwards that thinking live as `reasoning` frames so the client can show a
+"Thinking…" panel while the model works, then reveal the answer. The reasoning
+text is a **transient UI signal only**:
+
+- It is emitted **only before** the visible `delta` frames of the same round
+  (a fresh reasoning phase can precede each round).
+- It is **never** folded into `delta`/`done.reply`, and **never** stored in the
+  conversation (`GET /api/conversations/{cid}` returns only the visible answer).
+- It is **never** evaluated by the content guard and **never** billed as reply
+  tokens.
+- Recommended rendering: a collapsed/expandable "Thinking" block above the
+  answer, updated as chunks arrive; keep the normal typing indicator until the
+  first `delta`, then let the answer section take over. When the turn ends,
+  the thinking panel may stay expandable or collapse — your choice. If the client
+  ignores `reasoning` entirely, it still works: the turn is unchanged from before
+  this event existed (just without a visible thinking panel).
+
+A provider that is not reasoning-capable emits **no** `reasoning` frames, so the
+client must treat them as optional.
 
 ### Tool rounds
 
@@ -538,6 +571,42 @@ the same content is stored in the conversation and returned by
 `GET /api/conversations/{cid}` (folded into assistant `content` in the identical
 `## Tool:` shape). This makes live streaming and history reload render
 identically. Tool sections are never evaluated by the system-prompt guard.
+
+### Live tool calls
+
+While the model writes a tool call's arguments (for `create_file`, the whole file
+body) the server emits `tool_call` frames carrying each fragment as it arrives,
+**before** the tool runs:
+
+```
+event: tool_call
+data: {"i":0,"name":"create_file","a":"{\"filename\":\"main.py\",\"content\":\"..."}
+```
+
+- `i` is the tool-call index within the round and is stable across the frames of
+  one call. `name` is the accumulated function name and may be `""` on the first
+  fragments. `a` is a raw fragment of the JSON arguments string; concatenate `a`
+  for a given `i` (in arrival order) to reconstruct the full arguments.
+- A `tool_call` is **never** part of the reply: it is not included in
+  `done.reply`, not stored in the conversation, not evaluated by the content
+  guard, and never billed. A client that ignores `tool_call` is unaffected.
+- Use it to render a live "creating <file>…" card as soon as the filename is
+  parseable from the partial arguments, instead of waiting for the whole file.
+  The existing `status` frame still arrives when the tool actually runs, followed
+  by the tool-section `delta` with the result.
+
+During silent phases — notably tool execution, where no `delta`/`tool_call`
+frames are produced — the server may send SSE **comment** frames:
+
+```
+: keep-alive
+
+```
+
+They carry no event and are ignored by clients (a parser that splits frames on
+blank lines already skips a chunk whose first line starts with `:`). They exist
+only so a proxy idle timeout cannot close a silent stream. The interval is
+`SSE_KEEPALIVE_SECONDS` (default 15).
 
 ### Literal example stream
 
@@ -578,6 +647,27 @@ data: {"reply":"Let me check. \n\n## Tool: web_search\n\nFound 3 results for \"o
 
 The `data:` line above is shown with a rendered `\n` only for readability — on
 the wire the JSON encoder escapes it, so the frame still contains no blank line.
+
+A reasoning-capable turn: the model thinks first (`reasoning` frames), then the
+answer streams as `delta` frames. Note `done.reply` contains **only** the answer:
+
+```
+event: reasoning
+data: {"t":"We need to find a number whose"}
+
+event: reasoning
+data: {"t":" square is two…"}
+
+event: delta
+data: {"t":"The answer is "}
+
+event: delta
+data: {"t":"√2."}
+
+event: done
+data: {"reply":"The answer is √2."}
+
+```
 
 A turn that ran the balance down to zero, then finished:
 
@@ -769,11 +859,13 @@ banned.
    - On other pre-chat `4xx`, route to the matching screen (`no_balance` →
      balance wall, `not_subscribed` → gate screen, `not_found` → refresh the
      conversation list).
-3. On `200`, consume the **SSE stream** (§5): append `delta.t`, show `status`,
-   and stop on `done` (render `reply`) or `error` (map `code`). A `delta.t`
-   containing a `## Tool: <name>` heading at a line start is a tool result
-   (§5 "Tool rounds"): its body runs until the `<!-- /tool -->` terminator and
-   may be rendered as a tool card rather than inline text.
+3. On `200`, consume the **SSE stream** (§5): render `reasoning.t` in a
+   separate "Thinking…" panel (never in the answer), append `delta.t` to the
+   visible answer, show `status`, and stop on `done` (render `reply`) or `error`
+   (map `code`). A `delta.t` containing a `## Tool: <name>` heading at a line
+   start is a tool result (§5 "Tool rounds"): its body runs until the
+   `<!-- /tool -->` terminator and may be rendered as a tool card rather than
+   inline text.
 
 ### (c) Stop
 

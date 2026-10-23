@@ -97,6 +97,12 @@ export type Balance = {
 
 // docs/miniapp-api.md §5 "SSE streaming" — the parsed event shapes produced by
 // the frame grammar. This mirrors the event table there:
+//   reasoning `{"t": "<thinking chunk>"}`
+//   tool_call `{"i": <int>, "name": "<tool>", "a": "<args fragment>"}` — a live
+//           fragment of a tool call's streamed arguments, emitted BEFORE the
+//           tool runs. Concatenate `a` per `i` to reconstruct the arguments.
+//           Transient UI only: never part of `done.reply` or history. See §5
+//           "Live tool calls".
 //   delta  `{"t": "<text chunk>"}`
 //   status `{"phase": "tools", "tools": [...]}` (`phase` is always `"tools"`,
 //           so only the tool names are carried)
@@ -104,7 +110,13 @@ export type Balance = {
 //   error  `{"code": "<code>"}` — one of busy, ai_unavailable, error,
 //           empty_reply, content_blocked, stopped (NOT ApiErrorCode values)
 //   done   `{"reply": "<full final reply>"}`
+//   reasoning `{"t": "<thinking chunk>"}` — the model's hidden chain-of-thought,
+//           streamed live BEFORE the visible answer. Transient UI only: it is
+//           never part of `done.reply` and never stored in history. Optional
+//           (non-reasoning providers emit none). See §5 "Reasoning / thinking".
 export type StreamEvent =
+  | { type: "reasoning"; t: string }
+  | { type: "tool_call"; i: number; name: string; a: string }
   | { type: "delta"; t: string }
   | { type: "status"; tools: string[] }
   | { type: "notice"; code: string }

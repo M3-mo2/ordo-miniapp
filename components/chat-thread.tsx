@@ -26,9 +26,12 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import { LiveToolCard } from "@/components/live-tool-card";
 import { MessageActions } from "@/components/message-actions";
 import { SessionTimeline } from "@/components/session-timeline";
+import { ThinkingPanel } from "@/components/thinking-panel";
 import { TypingIndicator } from "@/components/typing-indicator";
+import type { LiveTool } from "@/lib/live-tools";
 import { toTimelineBlocks } from "@/lib/tool-timeline";
 import type { ChatMessage } from "@/lib/types";
 import { detectTextDirection } from "@/lib/utils";
@@ -37,6 +40,19 @@ const LONG_PRESS_MS = 450;
 
 type ChatThreadProps = {
   messages: ChatMessage[];
+  /**
+   * The live turn's hidden reasoning text (docs §5 "Reasoning / thinking"), or
+   * "" when there is none. Rendered in a separate `ThinkingPanel` — never in the
+   * answer. Optional so existing callers keep working.
+   */
+  thinking?: string;
+  /**
+   * The live turn's in-flight tool calls (docs §5 "Live tool calls"), so a
+   * "creating <file>…" card shows while the arguments still stream. Transient
+   * UI only — never part of the settled message. Optional so existing callers
+   * keep working.
+   */
+  liveTools?: readonly LiveTool[];
   /** True while a stream is open (shows the typing indicator). */
   streaming: boolean;
   className?: string;
@@ -135,6 +151,8 @@ function AssistantReply({
  */
 export function ChatThread({
   messages,
+  thinking = "",
+  liveTools = [],
   streaming,
   className,
 }: ChatThreadProps) {
@@ -162,7 +180,8 @@ export function ChatThread({
             streaming &&
             !isUser &&
             message.content === "" &&
-            index === messages.length - 1;
+            index === messages.length - 1 &&
+            liveTools.length === 0;
           // Only the last assistant message can be live: earlier ones are
           // settled, so their timeline must not keep shimmering.
           const isLast = index === messages.length - 1;
@@ -187,6 +206,22 @@ export function ChatThread({
                 <UserMessage content={message.content} />
               ) : (
                 <MessageContent>
+                  {/* The live turn's reasoning, above the answer. Only the last
+                      assistant bubble can be live; the hook clears `thinking`
+                      when the turn ends, so this never persists into history. */}
+                  {isLast && thinking ? (
+                    <ThinkingPanel
+                      text={thinking}
+                      streaming={isMessageStreaming}
+                      className="mb-2"
+                    />
+                  ) : null}
+                  {/* Live tool cards: show the "creating <file>…" placeholder
+                      while a tool's arguments still stream, before its settled
+                      section lands in the reply. Only the live (last) bubble. */}
+                  {isLast && liveTools.length > 0 ? (
+                    <LiveToolCard tools={liveTools} className="mb-2" />
+                  ) : null}
                   {isLiveEmpty ? (
                     <TypingIndicator />
                   ) : (

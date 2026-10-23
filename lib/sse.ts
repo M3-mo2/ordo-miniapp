@@ -49,6 +49,15 @@ function toStreamEvent(
   const payload = data as Record<string, unknown>;
 
   switch (name) {
+    case "reasoning":
+      return { type: "reasoning", t: typeof payload.t === "string" ? payload.t : "" };
+    case "tool_call":
+      return {
+        type: "tool_call",
+        i: typeof payload.i === "number" ? payload.i : 0,
+        name: typeof payload.name === "string" ? payload.name : "",
+        a: typeof payload.a === "string" ? payload.a : "",
+      };
     case "delta":
       return { type: "delta", t: typeof payload.t === "string" ? payload.t : "" };
     case "status":

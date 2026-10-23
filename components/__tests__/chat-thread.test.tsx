@@ -60,6 +60,49 @@ describe("ChatThread", () => {
     expect(pre?.textContent).toContain("console.log(1)");
   });
 
+  it("shows the live thinking panel above the assistant answer", () => {
+    renderThread({
+      messages: [...THREAD, { role: "assistant", content: "" }],
+      thinking: "working it out",
+      streaming: true,
+    });
+
+    const panel = screen.getByTestId("thinking-panel");
+    expect(panel).toHaveTextContent("working it out");
+    // It lives in the last assistant bubble, not the settled one.
+    const bubbles = screen.getAllByTestId("message-assistant");
+    expect(bubbles.at(-1)).toContainElement(panel);
+  });
+
+  it("shows no thinking panel when there is no reasoning", () => {
+    renderThread({ streaming: true });
+
+    expect(screen.queryByTestId("thinking-panel")).not.toBeInTheDocument();
+  });
+
+  it("shows the live tool card above the answer while a tool call streams", () => {
+    renderThread({
+      messages: [...THREAD, { role: "assistant", content: "" }],
+      liveTools: [{ index: 0, name: "create_file", filename: "main.py" }],
+      streaming: true,
+    });
+
+    const card = screen.getByTestId("live-tool-card");
+    expect(card).toHaveTextContent("Creating");
+    expect(card).toHaveTextContent("main.py");
+    // It lives in the last assistant bubble, not the settled one.
+    const bubbles = screen.getAllByTestId("message-assistant");
+    expect(bubbles.at(-1)).toContainElement(card);
+    // The live card is itself the activity signal — no typing indicator.
+    expect(screen.queryByTestId("typing-indicator")).not.toBeInTheDocument();
+  });
+
+  it("shows no live tool card when there are none", () => {
+    renderThread({ streaming: true });
+
+    expect(screen.queryByTestId("live-tool-card")).not.toBeInTheDocument();
+  });
+
   it("shows the typing indicator only while streaming", () => {
     const { rerender } = renderThread({ streaming: false });
     expect(screen.queryByTestId("typing-indicator")).not.toBeInTheDocument();
