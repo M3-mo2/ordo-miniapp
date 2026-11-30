@@ -8,9 +8,12 @@
 //
 // Errors are the §3 `{ code }` envelope:
 //   - a missing cookie → 401 `{ code: "bad_session" }` **without** calling Ordo,
+//   - a malformed id → 404 `{ code: "not_found" }` **without** calling Ordo,
 //   - an `OrdoError` before the stream (busy/no_balance/not_subscribed/…) →
 //     Ordo's status + body verbatim,
 //   - any non-Ordo failure (network, missing env) → 502 `{ code: "error" }`.
+//
+// Order is session → id, matching the other `{cid}` routes.
 //
 // Next 16 dynamic params: the second handler arg is `{ params: Promise<...> }`
 // and must be awaited (matches the other [cid] routes, Task 5).
@@ -19,6 +22,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { OrdoError } from "@/lib/types";
 import { ordoStream } from "@/lib/ordo";
 import { readSession } from "@/lib/session";
+import { badSession } from "@/lib/route-helpers";
+import { encodeCid } from "@/lib/cid";
 
 /** The request body forwarded to Ordo (docs/miniapp-api.md §4). */
 type MessagesBody = {
@@ -32,10 +37,14 @@ export async function POST(
 ): Promise<Response> {
   const session = readSession(req);
   if (session === null) {
-    return NextResponse.json({ code: "bad_session" }, { status: 401 });
+    return badSession();
   }
 
   const { cid } = await params;
+  const safeCid = encodeCid(cid);
+  if (safeCid === null) {
+    return NextResponse.json({ code: "not_found" }, { status: 404 });
+  }
 
   // Forward only the two documented fields (`text`, `upload`); anything else in
   // the body is not part of the contract.
@@ -51,7 +60,7 @@ export async function POST(
 
   let upstream: ReadableStream<Uint8Array>;
   try {
-    upstream = await ordoStream(`/api/conversations/${cid}/messages`, {
+    upstream = await ordoStream(`/api/conversations/${safeCid}/messages`, {
       body,
       session,
     });
@@ -64,7 +73,7 @@ export async function POST(
       });
     }
     console.error(
-      `POST /api/conversations/${cid}/messages: Ordo stream call failed`,
+      `POST /api/conversations/${safeCid}/messages: Ordo stream call failed`,
       error,
     );
     return NextResponse.json({ code: "error" }, { status: 502 });

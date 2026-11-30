@@ -15,6 +15,13 @@ import { OrdoError } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
 import { readSession } from "@/lib/session";
 
+/**
+ * No response from a user-scoped proxy route may be cached: every one of them
+ * is either session-specific or a conversation that changes from turn to turn,
+ * and both a browser and a webview keep a shared cache.
+ */
+const NO_STORE = { "Cache-Control": "no-store" } as const;
+
 export type ProxyJsonOptions = {
   /** Ordo method; defaults to "GET". */
   method?: string;
@@ -34,6 +41,22 @@ export type ProxyJsonOptions = {
 };
 
 /**
+ * The one documented "no session" answer (docs/miniapp-api.md §3): `401
+ * { code: "bad_session" }`, uncacheable.
+ *
+ * Routes that take a `{cid}` call this **before** validating the id, so an
+ * unauthenticated caller always gets the 401 the contract promises. The client
+ * keys its single recovery attempt (re-exchange, then retry) on that code, so
+ * answering 404 for a malformed id first would strand it on a dead end.
+ */
+export function badSession(): NextResponse {
+  return NextResponse.json(
+    { code: "bad_session" },
+    { status: 401, headers: NO_STORE },
+  );
+}
+
+/**
  * Proxies a JSON Ordo route for the current session.
  *
  * Missing cookie → `401 { code: "bad_session" }` **without calling Ordo**
@@ -51,7 +74,7 @@ export async function proxyJson(
 ): Promise<NextResponse> {
   const session = readSession(req);
   if (session === null) {
-    return NextResponse.json({ code: "bad_session" }, { status: 401 });
+    return badSession();
   }
 
   try {
@@ -60,16 +83,20 @@ export async function proxyJson(
       body: options.body,
       session,
     });
-    return NextResponse.json(data ?? null, { status: options.successStatus ?? 200 });
+    return NextResponse.json(data ?? null, {
+      status: options.successStatus ?? 200,
+      headers: NO_STORE,
+    });
   } catch (error) {
     if (error instanceof OrdoError) {
       // Ordo's body already is the `{ code, ... }` envelope (§3); keep any
       // extra fields (e.g. `channels` on `not_subscribed`) as-is.
       return NextResponse.json(error.payload ?? { code: error.code }, {
         status: error.status,
+        headers: NO_STORE,
       });
     }
     console.error(`${options.method ?? "GET"} ${path}: Ordo proxy call failed`, error);
-    return NextResponse.json({ code: "error" }, { status: 502 });
+    return NextResponse.json({ code: "error" }, { status: 502, headers: NO_STORE });
   }
 }

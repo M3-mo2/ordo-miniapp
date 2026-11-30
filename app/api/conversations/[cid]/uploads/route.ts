@@ -12,10 +12,13 @@
 //
 // Errors are the §3 `{ code }` envelope:
 //   - a missing cookie → 401 `{ code: "bad_session" }` **without** calling Ordo,
+//   - a malformed id → 404 `{ code: "not_found" }` **without** calling Ordo,
 //   - an `OrdoError` (unsupported_file_type 400, file_too_large 413,
 //     no_file 400, not_subscribed/no_balance 403, not_found 404, …) → Ordo's
 //     status + body verbatim,
 //   - any non-Ordo failure (network, missing env) → 502 `{ code: "error" }`.
+//
+// Order is session → id, matching the other `{cid}` routes.
 //
 // Next 16 dynamic params: the second handler arg is `{ params: Promise<...> }`
 // and must be awaited (matches the other [cid] routes).
@@ -24,6 +27,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { OrdoError } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
 import { readSession } from "@/lib/session";
+import { badSession } from "@/lib/route-helpers";
+import { encodeCid } from "@/lib/cid";
 
 export async function POST(
   req: NextRequest,
@@ -31,10 +36,14 @@ export async function POST(
 ): Promise<Response> {
   const session = readSession(req);
   if (session === null) {
-    return NextResponse.json({ code: "bad_session" }, { status: 401 });
+    return badSession();
   }
 
   const { cid } = await params;
+  const safeCid = encodeCid(cid);
+  if (safeCid === null) {
+    return NextResponse.json({ code: "not_found" }, { status: 404 });
+  }
 
   // Parse the incoming multipart body and forward it unchanged. A body that is
   // not valid multipart cannot be forwarded; an empty form is sent instead so
@@ -49,7 +58,7 @@ export async function POST(
 
   let data: unknown;
   try {
-    data = await ordoFetch(`/api/conversations/${cid}/uploads`, {
+    data = await ordoFetch(`/api/conversations/${safeCid}/uploads`, {
       method: "POST",
       session,
       init: { body: form },
@@ -63,7 +72,7 @@ export async function POST(
       });
     }
     console.error(
-      `POST /api/conversations/${cid}/uploads: Ordo proxy call failed`,
+      `POST /api/conversations/${safeCid}/uploads: Ordo proxy call failed`,
       error,
     );
     return NextResponse.json({ code: "error" }, { status: 502 });
