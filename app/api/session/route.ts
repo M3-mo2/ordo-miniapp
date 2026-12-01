@@ -34,9 +34,18 @@ type OrdoSessionResponse = {
 };
 
 /**
- * Codes the browser can act on: re-read `initData` (`bad_request`,
- * `bad_initdata`) or show the "you are blocked" screen (`banned`). Everything
- * else is mapped to the generic `error`.
+ * Codes passed through to the browser instead of collapsing into the generic
+ * `error`, because each drives a different screen: a malformed body
+ * (`bad_request`, which clears the cookie so the next call needs a fresh
+ * exchange), `initData` that Telegram signed but that failed verification
+ * (`bad_initdata`), or a ban (`banned`). The oversize case never reaches here —
+ * it leaves through `payloadTooLarge()` as a 413 that deliberately keeps the
+ * cookie.
+ *
+ * None of these is retryable in place: `initData` is supplied by the SDK and
+ * this app only reads it (`waitForInitData`), so "re-read and retry" would send
+ * the same string. The screen asks the user to reopen the Mini App, which is
+ * what actually gets a fresh one (`lib/refusal.ts`).
  */
 const PASSTHROUGH_CODES: ReadonlySet<ApiErrorCode> = new Set([
   "bad_request",
