@@ -83,6 +83,33 @@ describe("GET /api/ready", () => {
     });
   });
 
+  it("requires APP_ORIGIN in production, so an unpinned deploy is not ready", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+
+    const res = await GET();
+
+    // Unset, the CSRF guard degrades to the request's Host header, which is
+    // attacker-controlled behind a proxy. The probe is the only control that
+    // can refuse to go live in that state.
+    expect(res.status).toBe(503);
+    await expect(res.json()).resolves.toEqual({ ready: false, missing: ["APP_ORIGIN"] });
+  });
+
+  it("accepts a production container with the origin pinned", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("APP_ORIGIN", "https://ordo.example.test");
+
+    expect((await GET()).status).toBe(200);
+  });
+
+  it("does not require the pin outside production", async () => {
+    // Dev and test callers arrive on http://localhost, and the guard's host
+    // fallback is what keeps that working.
+    vi.stubEnv("NODE_ENV", "test");
+
+    expect((await GET()).status).toBe(200);
+  });
+
   it("does not depend on optional variables", async () => {
     delete process.env.NEXT_PUBLIC_BOT_URL;
 

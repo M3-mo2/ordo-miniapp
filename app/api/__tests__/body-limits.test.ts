@@ -171,3 +171,75 @@ describe("JSON body cap", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("a declared oversize length is refused from the header alone", () => {
+  type NextRequestInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]>;
+
+  /**
+   * A body that counts every read and fails the test if one happens. A cap
+   * enforced from `Content-Length` must decide before the stream is touched;
+   * the existing cases only assert that by sending no body at all.
+   */
+  function unreadableBody(): { body: ReadableStream<Uint8Array>; reads: () => number } {
+    let reads = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        reads += 1;
+        controller.error(new Error("body read past a declared oversize length"));
+      },
+    });
+    return { body, reads: () => reads };
+  }
+
+  function oversizeRequest(
+    path: string,
+    length: number,
+    type: string,
+    body: ReadableStream<Uint8Array>,
+  ): NextRequest {
+    return new NextRequest(`http://localhost${path}`, {
+      method: "POST",
+      headers: {
+        cookie: `${SESSION_COOKIE}=${TOKEN}`,
+        "sec-fetch-site": "same-origin",
+        "content-type": type,
+        "content-length": String(length),
+      },
+      body,
+      duplex: "half",
+    } as unknown as NextRequestInit);
+  }
+
+  it("413s an oversize turn with zero reads of the body stream", async () => {
+    const { body, reads } = unreadableBody();
+
+    const res = await messagesPost(
+      oversizeRequest("/api/conversations/c1/messages", MAX_JSON_BYTES + 1, "application/json", body),
+      context("c1"),
+    );
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ code: "bad_request" });
+    expect(reads()).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("413s an oversize upload with zero reads of the body stream", async () => {
+    const { body, reads } = unreadableBody();
+
+    const res = await uploadsPost(
+      oversizeRequest(
+        "/api/conversations/c1/uploads",
+        MAX_UPLOAD_BYTES + 1024 * 1024,
+        "multipart/form-data; boundary=----ordo",
+        body,
+      ),
+      context("c1"),
+    );
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ code: "file_too_large" });
+    expect(reads()).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

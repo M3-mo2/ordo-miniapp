@@ -21,6 +21,7 @@ const GOOD_IMG = `![ok](${GOOD})`;
 const BAD_IMG = "![x](javascript:alert(1))";
 const DATA_IMG = "![x](data:image/svg+xml;base64,PHN2Zy8+)";
 const BAD_LINK = "[click](javascript:alert(1))";
+const GOOD_LINK = "https://example.test/docs";
 
 /** Any attribute anywhere in the tree that carries a script-bearing scheme. */
 function scriptBearingAttributes(container: HTMLElement): string[] {
@@ -75,6 +76,26 @@ describe("markdown links", () => {
 
     expect(container.querySelectorAll('a[href^="javascript:"]')).toHaveLength(0);
     expect(scriptBearingAttributes(container)).toEqual([]);
+  });
+});
+
+describe("link safety", () => {
+  it("renders an https link as a confirm button, never a live anchor", async () => {
+    // The canary for `linkSafety: { enabled: true }`. Nothing else here covers
+    // it: with the default off, sanitize still strips a javascript: scheme at
+    // the HAST layer, so the hostile-link case above passes either way and the
+    // barrier image renders regardless. This is the only assertion that goes
+    // red if a minor bump turns linkSafety off, which would make every reply
+    // link navigate on a single tap.
+    const { container } = await renderWithBarrier(`${GOOD_IMG}\n\n[ok](${GOOD_LINK})`);
+
+    const buttons = container.querySelectorAll('button[data-streamdown="link"]');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].textContent).toContain("ok");
+    // linkSafety off renders `<a href>` instead: the failure this test exists
+    // to catch.
+    expect(container.querySelector(`a[href="${GOOD_LINK}"]`)).toBeNull();
+    expect(container.querySelectorAll("a")).toHaveLength(0);
   });
 });
 

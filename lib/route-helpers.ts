@@ -123,22 +123,24 @@ export async function proxyJson(
 // primitive is a forced logout.
 //
 // The defence is the browser's own statement about who initiated the request:
-//   - `Sec-Fetch-Site: cross-site` → refuse (all modern browsers send it),
-//   - otherwise, if `Origin` is present it must name this app's host.
+//   - `Sec-Fetch-Site`, when present, must be `same-origin` or `none`. Anything
+//     else (`cross-site`, `same-site`, an unknown token) is refused: a sibling
+//     subdomain is not us.
+//   - `Origin`, when present, must be our own origin, and `Origin: null` never
+//     is. With `APP_ORIGIN` set the comparison is the *whole* origin
+//     (scheme + host + port) — behind the Cloudflare tunnel the process may
+//     believe `http` while the browser says `https`, which is why the pin is a
+//     deploy-time setting rather than a guess. Only when the variable is unset
+//     does the check fall back to comparing the hosts the request arrived on;
+//     an unset pin is a known deployment weakness, not a supported mode.
+//   - Neither header present: refuse when the request carries the session
+//     cookie. A cookie-less request has no ambient credential to forge with,
+//     and refusing those would refuse curl and server-to-server callers too.
+//     A browser-originated cross-site POST always carries `Origin`, so that
+//     carve-out does not open the guard.
 //
-// Two deliberate non-refusals:
-//   - neither header present → allow. Non-browser callers (curl, server-to-
-//     server) send no `Origin`, and Telegram's webview is not a browser we can
-//     interrogate. Refusing would break them and buy nothing: an attacker
-//     driven by a browser cannot suppress those headers.
-//   - `GET`/`HEAD` → allow. They are not state-changing, and a cross-origin
-//     reader cannot read the body anyway (no CORS headers on these routes).
-//
-// The `Origin` check compares **hosts**, not full origins: behind the
-// Cloudflare tunnel the browser's scheme is `https` while the Node process may
-// believe `http`, and a strict scheme comparison would 403 every real call.
-// Comparing the host is what makes "same site" meaningful, and an attacker
-// cannot name our host without controlling our DNS.
+// `GET`/`HEAD` are allowed on purpose: they are not state-changing, and a
+// cross-origin reader cannot read the body anyway (no CORS headers here).
 
 /** Methods that can change state, and are therefore guarded. */
 const MUTATING_METHODS: ReadonlySet<string> = new Set([
@@ -230,12 +232,13 @@ function isOwnOrigin(req: NextRequest, origin: string): boolean {
  *  2. `Origin`, when present, must be our own origin. `Origin: null` (a
  *     sandboxed iframe, a `data:` document) is never ours.
  *  3. Neither header present: the request cannot be attributed, so it is
- *     refused **only when it carries the session cookie**. A cookie-less
- *     request has no ambient credential to forge with, and refusing those would
- *     turn this guard into a launch failure for the legacy first login — the
- *     iOS <=15 webview that sends neither header on the POST to `/api/session`.
- *     That call stays covered: a browser-originated cross-site POST always
- *     carries `Origin`, which step 2 refuses.
+ *     refused **only when it carries the session cookie**. That condition is a
+ *     no-op for real clients — an engine that sends neither header here sends
+ *     neither on its next, cookie-bearing POST either, so it is refused then —
+ *     and it is kept because it cannot hurt: a cookie-less request has no
+ *     ambient credential to forge with, and refusing those would refuse curl
+ *     too. The attack on `/api/session` is step 2's, not this one's: a
+ *     browser-originated cross-site POST always carries `Origin`.
  *
  * Call it **first** in a mutating handler, before the session is read: it is a
  * pure header decision, so a refused request never reaches Ordo.
