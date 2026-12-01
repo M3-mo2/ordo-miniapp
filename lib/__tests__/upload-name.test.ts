@@ -6,7 +6,9 @@ import { isSafeUploadName, MAX_UPLOAD_NAME_BYTES } from "@/lib/route-helpers";
 // The name reaches Ordo as `{ upload: "<name>" }` (docs/miniapp-api.md §4),
 // carrying our service key. If Ordo joins it to a path, anything with a
 // separator or a `..` is an escape, so the check is "a single plain path
-// segment or nothing".
+// segment or nothing". The encoded forms are checked by decoding once: the
+// literal rule cannot see `%2e%2e%2f`, and one decode pass is what any decoder
+// downstream would do.
 
 describe("isSafeUploadName", () => {
   it.each([
@@ -15,6 +17,9 @@ describe("isSafeUploadName", () => {
     "a.b.c.jpg",
     "ünïcode-fïle.txt",
     "UPPER_CASE.PDF",
+    "50%-off.txt",
+    "a%20b.txt",
+    "a%2Etxt",
   ])("accepts %s", (name) => {
     expect(isSafeUploadName(name)).toBe(true);
   });
@@ -31,6 +36,11 @@ describe("isSafeUploadName", () => {
     ["a\tb", "tab"],
     ["a\nb", "newline"],
     ["", "empty"],
+    ["%2e%2e%2fetc%2fpasswd", "fully encoded traversal"],
+    ["%2E%2E%2Fetc%2Fpasswd", "fully encoded traversal, upper case"],
+    ["%2E%2E%5Cwindows%5Cwin.ini", "fully encoded windows traversal"],
+    ["a%00b", "encoded NUL"],
+    ["%2Fetc%2Fpasswd", "encoded absolute path"],
   ])("rejects %j (%s)", (name) => {
     expect(isSafeUploadName(name)).toBe(false);
   });

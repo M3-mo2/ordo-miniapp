@@ -90,7 +90,20 @@ describe("uploads: the multipart filename", () => {
     "a\0b",
     "../",
     "a".repeat(300),
+    "%2e%2e%2fetc%2fpasswd",
+    "%2E%2E%5Cwindows%5Cwin.ini",
   ];
+
+  // The complement, so the encoded rule cannot be satisfied by refusing every
+  // name with a `%` in it: a `%` that is not a traversal escape still uploads.
+  it("forwards a percent sign that decodes to nothing dangerous", async () => {
+    const res = await uploadsPost(uploadRequest("50%-off.txt"), context("c1"));
+
+    expect(res.status).toBe(200);
+    const uploaded = forwardedForm().get("file");
+    expect(uploaded).not.toBeNull();
+    expect((uploaded as File).name).toBe("50%-off.txt");
+  });
 
   for (const name of hostile) {
     it(`400s ${JSON.stringify(name)} without calling Ordo`, async () => {

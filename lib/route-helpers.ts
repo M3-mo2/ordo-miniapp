@@ -688,6 +688,21 @@ export const MAX_UPLOAD_NAME_BYTES = 255;
  * separators, no traversal, no NUL or other control characters, bounded length.
  */
 export function isSafeUploadName(name: string): boolean {
+  if (!isBareSegment(name)) return false;
+  // Percent-escapes hide the same hazards one decode away: a fully encoded
+  // `%2e%2e%2fetc%2fpasswd` contains no `.` and no `/` for the checks above to
+  // see, but it is a traversal the moment anything decodes it. Whether Ordo
+  // decodes a stored name is not our decision to depend on, so the decoded form
+  // is checked by the same rule. One pass is enough: `%252e` decodes to `%2e`,
+  // which is inert here and inert to a decoder that also runs once.
+  //
+  // The name forwarded to Ordo is always the original — this decides whether to
+  // refuse, it never rewrites.
+  return isBareSegment(decodePercentEscapesOnce(name));
+}
+
+/** The plain-segment rule, applied both to a name and to its decoded form. */
+function isBareSegment(name: string): boolean {
   if (name.length === 0 || name.length > MAX_UPLOAD_NAME_BYTES) return false;
   // `.` and `..` are directory references, and any `..` is traversal once Ordo
   // decides to normalise the path.
@@ -700,6 +715,16 @@ export function isSafeUploadName(name: string): boolean {
     if (code < 0x20 || code === 0x7f) return false;
   }
   return true;
+}
+
+/**
+ * One pass of percent-decoding; anything that is not a valid `%XX` escape is
+ * left exactly as it is, so the `%` in `50%-off.txt` survives untouched.
+ */
+function decodePercentEscapesOnce(value: string): string {
+  return value.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
 }
 
 /** `400 { code: "bad_upload" }` — docs/miniapp-api.md §3, §4. */

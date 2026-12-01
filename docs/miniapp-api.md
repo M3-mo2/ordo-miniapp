@@ -795,6 +795,16 @@ rule**: images sent to the Telegram bot directly are still accepted.
   rejects a name that is empty, `.`, `..`, starts with a dot, or exceeds **128**
   characters. An unusable upload name falls back to the literal name **`file`**
   (it does **not** 400 the request).
+- The Mini App route refuses, with **`400 bad_upload`**, a name that is not a
+  single plain segment: empty, `.`, containing `..`, any `/` or `\`, a C0
+  control character (NUL included), or longer than 255 characters. It **refuses
+  rather than rewrites** — the name Ordo receives is byte-for-byte the name the
+  client sent, so the name the user sees is the name that was stored.
+- Percent-escapes are decoded **once** for that check only: a name whose decoded
+  form is a traversal or a separator (`%2e%2e%2fetc%2fpasswd`, `%2Fetc%2Fpasswd`)
+  is refused, while an escape that decodes to something harmless (`%20`, the `%`
+  in `50%-off.txt`) passes through untouched. This route does not URL-decode the
+  name it forwards, and Ordo should not decode a stored name either.
 - The stored name may be **renamed to avoid collisions**: if `notes.txt` already
   exists in the workspace, the stored name becomes `notes-1.txt`, `notes-2.txt`,
   ... Always use the `filename` the upload route returned.
