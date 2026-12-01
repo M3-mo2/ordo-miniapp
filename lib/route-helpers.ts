@@ -11,7 +11,7 @@
 // tested by calling the route handlers directly.
 
 import { NextResponse, type NextRequest } from "next/server";
-import { OrdoError } from "@/lib/types";
+import { OrdoError, type ApiErrorCode, type GateChannel } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
 import { readSession } from "@/lib/session";
 
@@ -72,6 +72,16 @@ export async function proxyJson(
   req: NextRequest,
   options: ProxyJsonOptions = {},
 ): Promise<NextResponse> {
+  const denied = rejectCrossSite(req);
+  if (denied !== null) return denied;
+
+  // These routes read no body, but an unread body still has to be received;
+  // refuse an absurd one on the declared length alone (S-4).
+  if (isMutating(req)) {
+    const oversized = rejectOversizedBody(req, MAX_JSON_BYTES, "json");
+    if (oversized !== null) return oversized;
+  }
+
   const session = readSession(req);
   if (session === null) {
     return badSession();
@@ -89,9 +99,8 @@ export async function proxyJson(
     });
   } catch (error) {
     if (error instanceof OrdoError) {
-      // Ordo's body already is the `{ code, ... }` envelope (§3); keep any
-      // extra fields (e.g. `channels` on `not_subscribed`) as-is.
-      return NextResponse.json(error.payload ?? { code: error.code }, {
+      // S-10: re-emit the §3 envelope rather than Ordo's body verbatim.
+      return NextResponse.json(errorBody(error), {
         status: error.status,
         headers: NO_STORE,
       });
@@ -99,4 +108,432 @@ export async function proxyJson(
     console.error(`${options.method ?? "GET"} ${path}: Ordo proxy call failed`, error);
     return NextResponse.json({ code: "error" }, { status: 502, headers: NO_STORE });
   }
+}
+
+// ---------------------------------------------------------------------------
+// S-3 — cross-site request guard for every mutating route.
+//
+// The session cookie is `SameSite=None` (lib/session.ts) because Telegram
+// renders the Mini App in a cross-site iframe, so a browser WILL attach the
+// cookie to a request started by any third-party page. Several mutating routes
+// take no body at all (`POST /api/conversations`, `.../stop`, `/api/gate/check`
+// — docs/miniapp-api.md §4), so `fetch(..., {mode:"no-cors"})` or a plain
+// `<form method="post">` from evil.example is enough to act as the logged-in
+// user; `POST /api/session` even clears the cookie on a bad body, so the same
+// primitive is a forced logout.
+//
+// The defence is the browser's own statement about who initiated the request:
+//   - `Sec-Fetch-Site: cross-site` → refuse (all modern browsers send it),
+//   - otherwise, if `Origin` is present it must name this app's host.
+//
+// Two deliberate non-refusals:
+//   - neither header present → allow. Non-browser callers (curl, server-to-
+//     server) send no `Origin`, and Telegram's webview is not a browser we can
+//     interrogate. Refusing would break them and buy nothing: an attacker
+//     driven by a browser cannot suppress those headers.
+//   - `GET`/`HEAD` → allow. They are not state-changing, and a cross-origin
+//     reader cannot read the body anyway (no CORS headers on these routes).
+//
+// The `Origin` check compares **hosts**, not full origins: behind the
+// Cloudflare tunnel the browser's scheme is `https` while the Node process may
+// believe `http`, and a strict scheme comparison would 403 every real call.
+// Comparing the host is what makes "same site" meaningful, and an attacker
+// cannot name our host without controlling our DNS.
+
+/** Methods that can change state, and are therefore guarded. */
+const MUTATING_METHODS: ReadonlySet<string> = new Set([
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+]);
+
+/** True for methods that can change state (and are therefore guarded/capped). */
+export function isMutating(req: NextRequest): boolean {
+  return MUTATING_METHODS.has(req.method.toUpperCase());
+}
+
+/** The documented shape of a refused cross-site request. */
+export function forbidden(): NextResponse {
+  return NextResponse.json({ code: "forbidden" }, { status: 403, headers: NO_STORE });
+}
+
+/** `value`'s lowercased `host[:port]`, or `null` when it is not a URL. */
+function hostOf(value: string): string | null {
+  try {
+    return new URL(value).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every host this request may legitimately have arrived on: the `Host` the
+ * browser used, the tunnel's `X-Forwarded-Host`, the URL Next.js resolved, and
+ * an optional explicit `APP_ORIGIN` for deployments that need to pin one.
+ * `APP_ORIGIN` is optional on purpose — an unset variable must not 403 the app.
+ */
+function allowedHosts(req: NextRequest): Set<string> {
+  const hosts = new Set<string>();
+  const add = (value: string | null | undefined) => {
+    if (!value) return;
+    const first = value.split(",")[0].trim();
+    if (first.length === 0) return;
+    const host = first.includes("://") ? hostOf(first) : first.toLowerCase();
+    if (host !== null) hosts.add(host);
+  };
+  add(req.headers.get("host"));
+  add(req.headers.get("x-forwarded-host"));
+  add(req.nextUrl.host);
+  add(process.env.APP_ORIGIN);
+  return hosts;
+}
+
+/**
+ * Returns a `403 { code: "forbidden" }` when the browser says this mutating
+ * request came from another site, or `null` when it may proceed.
+ *
+ * Call it **first** in a mutating handler, before the session is read: it is a
+ * pure header decision, so a refused request never reaches Ordo.
+ *
+ * `forbidden` is not an Ordo code (docs/miniapp-api.md §3 lists fifteen, and
+ * this is a Mini-App-local refusal like the `502 error`); the status is what
+ * matters and the client's generic branch already covers an unknown code.
+ */
+export function rejectCrossSite(req: NextRequest): NextResponse | null {
+  if (!isMutating(req)) return null;
+
+  const site = req.headers.get("sec-fetch-site");
+  if (site !== null && site.trim().toLowerCase() === "cross-site") {
+    return forbidden();
+  }
+
+  const origin = req.headers.get("origin");
+  if (origin === null) return null;
+  // A sandboxed iframe or a `data:` document: "null" is not our origin.
+  if (origin.trim().toLowerCase() === "null") return forbidden();
+
+  const originHost = hostOf(origin);
+  if (originHost === null) return forbidden();
+
+  return allowedHosts(req).has(originHost) ? null : forbidden();
+}
+
+// ---------------------------------------------------------------------------
+// S-4 — request body caps.
+//
+// Next.js Route Handlers have **no** default body limit (unlike the Pages
+// Router's `bodyParser.sizeLimit`), and `req.formData()` / `req.json()` buffer
+// the entire body in memory before the handler sees it. docs/miniapp-api.md §6
+// caps uploads at 20 MB and §4 caps a turn at text length, but Ordo enforces
+// both *after* our process has already materialised the bytes — so one oversize
+// POST is enough to take the container down.
+//
+// The fix is a two-step check, because the declared length is a hint and not a
+// fact: refuse on `Content-Length` before touching the body, then re-check the
+// parsed value (a chunked request declares nothing, and a client may lie).
+//
+// `Content-Length` is the *encoded* length, so a multipart body is always a
+// little larger than the file it wraps; the pre-check allows a small slack and
+// the post-parse check applies the exact 20 MB limit to the parts.
+
+/** docs/miniapp-api.md §6: the upload size limit Ordo enforces. */
+export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+/** Boundary lines, part headers and the field name around the file. */
+export const MAX_MULTIPART_SLACK_BYTES = 64 * 1024;
+
+/** A turn's `{ text, upload }` or a session's `{ initData }` is far smaller. */
+export const MAX_JSON_BYTES = 64 * 1024;
+
+/** Telegram `initData` is a few KB; anything near this is not a real sign-in. */
+export const MAX_INIT_DATA_CHARS = 8 * 1024;
+
+/** The declared length, when the client sent a usable one. */
+function declaredLength(req: NextRequest): number | null {
+  const raw = req.headers.get("content-length");
+  if (raw === null) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** `413 { code: "file_too_large" }` — Ordo's own code for an oversize upload. */
+export function fileTooLarge(): NextResponse {
+  return NextResponse.json(
+    { code: "file_too_large" },
+    { status: 413, headers: NO_STORE },
+  );
+}
+
+/**
+ * `413` for an oversize JSON body. The *status* is HTTP-correct; the *code* is
+ * `bad_request`, the documented code for "the body is not acceptable"
+ * (docs/miniapp-api.md §3 pins `bad_request` to 400, so this one status/code
+ * pair is deliberately a Mini-App-local combination — see the patch notes).
+ */
+export function payloadTooLarge(): NextResponse {
+  return NextResponse.json(
+    { code: "bad_request" },
+    { status: 413, headers: NO_STORE },
+  );
+}
+
+/**
+ * Refuses, before the body is read, when the client declares more than `limit`.
+ * Returns `null` when the request may go on to parse its body.
+ */
+export function rejectOversizedBody(
+  req: NextRequest,
+  limit: number,
+  cap: "upload" | "json",
+): NextResponse | null {
+  const length = declaredLength(req);
+  if (length === null || length <= limit) return null;
+  return cap === "upload" ? fileTooLarge() : payloadTooLarge();
+}
+
+/** The total size of every part of a parsed form, in bytes. */
+export function uploadedBytes(form: FormData): number {
+  let total = 0;
+  for (const value of form.values()) {
+    total += typeof value === "string" ? value.length : value.size;
+  }
+  return total;
+}
+
+// ---------------------------------------------------------------------------
+// S-5 — the SSE pipe-through must be cancelled, not abandoned.
+//
+// docs/miniapp-api.md §5 streams a turn as server-sent events. The browser
+// aborts its fetch when the user leaves the screen or starts another turn
+// (hooks/use-chat-stream.ts aborts on unmount), but `NextRequest.signal` was
+// never forwarded to `ordoStream`, so our upstream fetch to Ordo kept running
+// to the end: Ordo kept generating (and billing) a turn that nobody was
+// reading, and the container held the connection open.
+//
+// Two things are forwarded now:
+//   - the client's abort, verbatim, so a closed tab stops the upstream call at
+//     once, and
+//   - an explicit maximum duration, so a *silent* client (mobile network that
+//     never delivers the FIN) cannot keep a turn alive forever.
+//
+// Whether Ordo actually stops generating when we drop the connection is Ordo's
+// side of the contract; what this patch guarantees is that we stop consuming
+// and stop holding the socket.
+
+/** Upper bound for one SSE turn when `ORDO_STREAM_MAX_MS` is unset (10 min). */
+export const STREAM_MAX_MS_FALLBACK = 10 * 60 * 1000;
+
+/** The configured turn deadline in milliseconds. */
+export function streamMaxMs(): number {
+  const raw = process.env.ORDO_STREAM_MAX_MS;
+  if (raw === undefined) return STREAM_MAX_MS_FALLBACK;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : STREAM_MAX_MS_FALLBACK;
+}
+
+export type StreamGuard = {
+  /** The signal to hand to the upstream `fetch`. */
+  signal: AbortSignal;
+  /** Releases the deadline timer and the client-signal listener. */
+  dispose: () => void;
+};
+
+/**
+ * Combines the client's abort signal with a maximum duration into one signal
+ * for the upstream call. `dispose()` must be called when the response body
+ * ends, or the timer stays armed for the rest of the deadline.
+ */
+export function streamGuard(
+  clientSignal: AbortSignal | undefined,
+  maxMs: number = streamMaxMs(),
+): StreamGuard {
+  const controller = new AbortController();
+  let disposed = false;
+
+  const onAbort = () => {
+    controller.abort();
+    dispose();
+  };
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    clearTimeout(timer);
+    if (clientSignal !== undefined) {
+      clientSignal.removeEventListener("abort", onAbort);
+    }
+  };
+
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, maxMs);
+  // `unref` exists in Node and does not exist in the browser; calling it keeps
+  // a pending deadline from holding the process open on the server.
+  const unrefable = timer as unknown as { unref?: () => void };
+  if (typeof unrefable.unref === "function") unrefable.unref();
+
+  if (clientSignal !== undefined) {
+    if (clientSignal.aborted) {
+      onAbort();
+    } else {
+      clientSignal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+
+  return { signal: controller.signal, dispose };
+}
+
+/**
+ * Wraps an upstream body so `dispose` runs exactly once when it ends, errors,
+ * or is cancelled by the response consumer.
+ */
+export function releaseOnClose(
+  source: ReadableStream<Uint8Array>,
+  dispose: () => void,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    dispose();
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          release();
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (error) {
+        release();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      release();
+      await reader.cancel(reason);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// S-7 — the upload filename is browser-supplied, and we were forwarding it
+// verbatim.
+//
+// `POST /api/conversations/{cid}/messages` takes `{ upload: "<filename>" }`
+// (docs/miniapp-api.md §4) naming a file uploaded through §6. The value comes
+// from the user's file picker, i.e. from whatever the browser (or an attacker
+// with the session) chose to send. If Ordo ever joins it to a storage path,
+// `../../etc/passwd` escapes the upload directory — and our route would have
+// carried it past the browser with a service key attached.
+//
+// The check is a shape allow-list, not a sanitiser: a name that fails it is
+// refused with Ordo's documented `bad_upload` (§3) instead of "cleaned up".
+// Cleaning would silently rename the user's file; refusing tells the client.
+//
+// `lib/upload.ts` is a `"use client"` module (it drives the browser's file
+// input), so the guard belongs here, on the server, next to the route that
+// forwards the value — not in that module.
+
+/** ISO-9660 + Windows: 255 bytes is the practical maximum for one path segment. */
+export const MAX_UPLOAD_NAME_BYTES = 255;
+
+/**
+ * True when `name` is safe to hand to Ordo as a single path segment: no
+ * separators, no traversal, no NUL or other control characters, bounded length.
+ */
+export function isSafeUploadName(name: string): boolean {
+  if (name.length === 0 || name.length > MAX_UPLOAD_NAME_BYTES) return false;
+  // `.` and `..` are directory references, and any `..` is traversal once Ordo
+  // decides to normalise the path.
+  if (name === "." || name.includes("..")) return false;
+  if (name.includes("/") || name.includes("\\")) return false;
+  for (const character of name) {
+    const code = character.codePointAt(0) ?? 0;
+    // C0 controls (including NUL) and DEL truncate or corrupt a path in every
+    // C-based API Ordo might use to open the file.
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+/** `400 { code: "bad_upload" }` — docs/miniapp-api.md §3, §4. */
+export function badUpload(): NextResponse {
+  return NextResponse.json(
+    { code: "bad_upload" },
+    { status: 400, headers: NO_STORE },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// S-10 — Ordo's error body was forwarded verbatim.
+//
+// `proxyJson` (and the two pipe-through routes) answered an `OrdoError` with
+// `error.payload ?? { code: error.code }`. Ordo's body is ours to trust, but
+// "verbatim" means a field Ordo adds tomorrow — or a payload echoed back from a
+// request we relayed — reaches the browser without anyone deciding it should.
+// docs/miniapp-api.md §3 documents exactly one shape: `{ code }`, plus
+// `channels` on `not_subscribed` for the gate screen. That is the allow-list.
+
+/** The only error body a user-scoped route may return (docs/miniapp-api.md §3). */
+export type ErrorBody = {
+  code: ApiErrorCode;
+  channels?: GateChannel[];
+};
+
+/** Caps for one gate channel; a channel name/link is never this long. */
+const MAX_CHANNEL_FIELD = 512;
+const MAX_CHANNELS = 20;
+
+/** One `channels[i]` entry, or `null` if it is not exactly the documented shape. */
+function sanitizeChannel(raw: unknown): GateChannel | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { target, title, url } = raw as Record<string, unknown>;
+  if (typeof target !== "string" || typeof title !== "string") return null;
+  if (typeof url !== "string") return null;
+  if (
+    target.length === 0 ||
+    target.length > MAX_CHANNEL_FIELD ||
+    title.length > MAX_CHANNEL_FIELD ||
+    url.length === 0 ||
+    url.length > MAX_CHANNEL_FIELD
+  ) {
+    return null;
+  }
+  // The gate screen renders these as links. Only schemes a Telegram channel
+  // invite can use are allowed through, so a `javascript:` URL never reaches a
+  // renderer. Relative paths are accepted for a same-origin channel page.
+  const scheme = url.toLowerCase();
+  const allowed =
+    scheme.startsWith("https://") ||
+    scheme.startsWith("http://") ||
+    scheme.startsWith("tg://") ||
+    scheme.startsWith("/");
+  if (!allowed) return null;
+  return { target, title, url };
+}
+
+/**
+ * The bounded body for an `OrdoError`: `{ code }` always, plus a re-validated
+ * `channels` list when (and only when) the code is `not_subscribed`.
+ */
+export function errorBody(error: OrdoError): ErrorBody {
+  if (error.code !== "not_subscribed") return { code: error.code };
+
+  const payload = error.payload;
+  if (typeof payload !== "object" || payload === null) return { code: error.code };
+  const rawChannels = (payload as { channels?: unknown }).channels;
+  if (!Array.isArray(rawChannels)) return { code: error.code };
+
+  const channels = rawChannels
+    .map(sanitizeChannel)
+    .filter((channel): channel is GateChannel => channel !== null)
+    .slice(0, MAX_CHANNELS);
+
+  return { code: error.code, channels };
 }

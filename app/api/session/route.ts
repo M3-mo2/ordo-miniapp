@@ -17,6 +17,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { OrdoError, type ApiErrorCode } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
+import {
+  MAX_INIT_DATA_CHARS,
+  MAX_JSON_BYTES,
+  rejectCrossSite,
+  rejectOversizedBody,
+} from "@/lib/route-helpers";
 import { clearSessionCookie, setSessionCookie } from "@/lib/session";
 
 /** Ordo's `POST /api/session` success body (docs/miniapp-api.md §4). */
@@ -52,10 +58,23 @@ async function readInitData(req: NextRequest): Promise<string | null> {
     return null;
   }
   const initData = (body as { initData?: unknown } | null)?.initData;
-  return typeof initData === "string" && initData.length > 0 ? initData : null;
+  if (typeof initData !== "string" || initData.length === 0) return null;
+  // S-4: real `initData` is a few KB. An unbounded string would be forwarded to
+  // Ordo to be signed and compared, at our cost.
+  return initData.length <= MAX_INIT_DATA_CHARS ? initData : null;
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  // A cross-site exchange would swap this user's session for one the attacker
+  // controlled, and a cross-site bad body currently logs the user OUT (the
+  // error path clears the cookie). Refuse before touching either.
+  const denied = rejectCrossSite(req);
+  if (denied !== null) return denied;
+
+  // S-4: refuse an oversize body before `req.json()` buffers it.
+  const oversized = rejectOversizedBody(req, MAX_JSON_BYTES, "json");
+  if (oversized !== null) return oversized;
+
   const initData = await readInitData(req);
   if (initData === null) {
     return errorResponse("bad_request", 400);

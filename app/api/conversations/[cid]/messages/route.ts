@@ -22,7 +22,17 @@ import { NextResponse, type NextRequest } from "next/server";
 import { OrdoError } from "@/lib/types";
 import { ordoStream } from "@/lib/ordo";
 import { readSession } from "@/lib/session";
-import { badSession } from "@/lib/route-helpers";
+import {
+  badSession,
+  badUpload,
+  errorBody,
+  isSafeUploadName,
+  MAX_JSON_BYTES,
+  releaseOnClose,
+  rejectCrossSite,
+  rejectOversizedBody,
+  streamGuard,
+} from "@/lib/route-helpers";
 import { encodeCid } from "@/lib/cid";
 
 /** The request body forwarded to Ordo (docs/miniapp-api.md §4). */
@@ -35,6 +45,9 @@ export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ cid: string }> },
 ): Promise<Response> {
+  const denied = rejectCrossSite(req);
+  if (denied !== null) return denied;
+
   const session = readSession(req);
   if (session === null) {
     return badSession();
@@ -46,6 +59,11 @@ export async function POST(
     return NextResponse.json({ code: "not_found" }, { status: 404 });
   }
 
+  // S-4: a turn body is `{ text, upload }` — a few KB at most. Refuse a huge
+  // one on its declared length before `req.json()` buffers it.
+  const oversized = rejectOversizedBody(req, MAX_JSON_BYTES, "json");
+  if (oversized !== null) return oversized;
+
   // Forward only the two documented fields (`text`, `upload`); anything else in
   // the body is not part of the contract.
   let incoming: MessagesBody = {};
@@ -56,19 +74,35 @@ export async function POST(
   }
   const body: MessagesBody = {};
   if (typeof incoming.text === "string") body.text = incoming.text;
-  if (typeof incoming.upload === "string") body.upload = incoming.upload;
+  if (typeof incoming.upload === "string") {
+    // S-7: the name comes from the user's file picker and we carry it to Ordo
+    // with the service key. Refuse anything that is not a single plain name.
+    if (!isSafeUploadName(incoming.upload)) return badUpload();
+    body.upload = incoming.upload;
+  }
+
+  // S-5: forward the client's abort (and a hard deadline) to the upstream call,
+  // so a closed screen stops the turn instead of leaving Ordo generating it.
+  const guard = streamGuard(req.signal);
 
   let upstream: ReadableStream<Uint8Array>;
   try {
     upstream = await ordoStream(`/api/conversations/${safeCid}/messages`, {
       body,
       session,
+      signal: guard.signal,
     });
   } catch (error) {
+    guard.dispose();
+    if (guard.signal.aborted) {
+      // The reader is gone (or the deadline passed) before the first frame:
+      // nobody is left to read an error envelope, and logging this as a failure
+      // would make every closed tab look like an outage.
+      return new Response(null, { status: 499 });
+    }
     if (error instanceof OrdoError) {
-      // Ordo's body already is the `{ code, ... }` envelope (§3); keep any
-      // extra fields (`channels` on `not_subscribed`) as-is.
-      return NextResponse.json(error.payload ?? { code: error.code }, {
+      // S-10: re-emit the §3 envelope, not Ordo's body verbatim.
+      return NextResponse.json(errorBody(error), {
         status: error.status,
       });
     }
@@ -79,7 +113,7 @@ export async function POST(
     return NextResponse.json({ code: "error" }, { status: 502 });
   }
 
-  return new Response(upstream, {
+  return new Response(releaseOnClose(upstream, guard.dispose), {
     status: 200,
     headers: {
       "Content-Type": "text/event-stream",

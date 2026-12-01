@@ -27,13 +27,25 @@ import { NextResponse, type NextRequest } from "next/server";
 import { OrdoError } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
 import { readSession } from "@/lib/session";
-import { badSession } from "@/lib/route-helpers";
+import {
+  badSession,
+  errorBody,
+  fileTooLarge,
+  MAX_MULTIPART_SLACK_BYTES,
+  MAX_UPLOAD_BYTES,
+  rejectCrossSite,
+  rejectOversizedBody,
+  uploadedBytes,
+} from "@/lib/route-helpers";
 import { encodeCid } from "@/lib/cid";
 
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ cid: string }> },
 ): Promise<Response> {
+  const denied = rejectCrossSite(req);
+  if (denied !== null) return denied;
+
   const session = readSession(req);
   if (session === null) {
     return badSession();
@@ -44,6 +56,16 @@ export async function POST(
   if (safeCid === null) {
     return NextResponse.json({ code: "not_found" }, { status: 404 });
   }
+
+  // S-4: refuse on the declared length before `formData()` buffers anything,
+  // then re-check the parsed parts — a chunked request declares no length, and
+  // a client can lie about one.
+  const oversized = rejectOversizedBody(
+    req,
+    MAX_UPLOAD_BYTES + MAX_MULTIPART_SLACK_BYTES,
+    "upload",
+  );
+  if (oversized !== null) return oversized;
 
   // Parse the incoming multipart body and forward it unchanged. A body that is
   // not valid multipart cannot be forwarded; an empty form is sent instead so
@@ -56,6 +78,12 @@ export async function POST(
     form = new FormData();
   }
 
+  if (uploadedBytes(form) > MAX_UPLOAD_BYTES) {
+    // Nothing is forwarded: Ordo would only repeat this answer after we had
+    // already paid for the upload twice.
+    return fileTooLarge();
+  }
+
   let data: unknown;
   try {
     data = await ordoFetch(`/api/conversations/${safeCid}/uploads`, {
@@ -65,9 +93,8 @@ export async function POST(
     });
   } catch (error) {
     if (error instanceof OrdoError) {
-      // Ordo's body already is the `{ code, ... }` envelope (§3); keep any
-      // extra fields (`channels` on `not_subscribed`) as-is.
-      return NextResponse.json(error.payload ?? { code: error.code }, {
+      // S-10: re-emit the §3 envelope, not Ordo's body verbatim.
+      return NextResponse.json(errorBody(error), {
         status: error.status,
       });
     }
