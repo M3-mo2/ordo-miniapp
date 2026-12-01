@@ -42,8 +42,8 @@ export type CspViolation = {
  * bytes, and a multi-byte body measured in `String.length` lets ~4x the cap in).
  * A real violation is well under 2 KB; anything past this is either a bug or
  * someone using the endpoint as a free log sink. Declared length is checked
- * first and the decoded UTF-8 length again, because a chunked request declares
- * nothing.
+ * first, and the body behind it is read through a bounded reader, because a
+ * chunked request declares nothing at all.
  */
 export const MAX_CSP_REPORT_BYTES = 16 * 1024;
 
@@ -79,7 +79,13 @@ const MAX_FIELD_CHARS = 64;
  * so no field is allowed to terminate its own line.
  */
 function stripControl(value: string): string {
-  return value.replace(/[\u0000-\u001f\u007f]/g, "");
+  // C0 + DEL is not the whole class. U+0085 (NEL), U+2028 (LS) and U+2029 (PS)
+  // end a line in `str.splitlines()`, in the ECMAScript `LineTerminator` set,
+  // and in Java/Ruby/Rust `lines()`; U+FEFF is a BOM those readers may strip,
+  // and the C1 range carries NEL/CSI. Review forged a canonical, tell-free
+  // violation line through `source-file` with U+2028 while only C0 was
+  // stripped, so the class covers C0/C1 plus the Unicode line separators.
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufeff]/g, "");
 }
 
 /** A bounded, control-free field: nothing here may break out of its line. */

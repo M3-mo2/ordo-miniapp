@@ -57,6 +57,52 @@ function legacyBody(overrides: Record<string, unknown> = {}): string {
   });
 }
 
+/** Exactly `bytes` UTF-8 bytes, so the cap is tested at its boundary. */
+function exactBody(bytes: number): string {
+  const build = (pad: string) =>
+    JSON.stringify({
+      "csp-report": {
+        "document-uri": "https://chat.example.com/c/7",
+        "blocked-uri": "https://cdn.example.net/a.png",
+        "effective-directive": "img-src",
+        disposition: "report",
+        pad,
+      },
+    });
+  const empty = build("");
+  const pad = bytes - new TextEncoder().encode(empty).length;
+  const body = build("x".repeat(pad));
+  if (new TextEncoder().encode(body).length !== bytes) throw new Error("exactBody drifted");
+  return body;
+}
+
+type Streamed = { req: NextRequest; pulled: () => number; cancelled: () => boolean };
+
+/** A chunked body: it declares no `Content-Length`, exactly like a real one. */
+function streamReport(chunks: Uint8Array[], options: { type?: string } = {}): Streamed {
+  let index = 0;
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index < chunks.length) controller.enqueue(chunks[index++]);
+      else controller.close();
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const req = new NextRequest("http://localhost/api/csp-report", {
+    method: "POST",
+    headers: {
+      "content-type": options.type ?? LEGACY,
+      "sec-fetch-site": "same-origin",
+    },
+    body: stream,
+    duplex: "half",
+  } as unknown as ConstructorParameters<typeof NextRequest>[1]);
+  return { req, pulled: () => index, cancelled: () => cancelled };
+}
+
 describe("POST /api/csp-report", () => {
   it("accepts the legacy report-uri shape and logs one redacted line", async () => {
     const res = await POST(report(legacyBody()));
@@ -136,6 +182,54 @@ describe("POST /api/csp-report", () => {
     const undeclared = await POST(report(huge));
     expect(undeclared.status).toBe(413);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("stops reading a chunked body at the cap instead of buffering it", async () => {
+    // Review's N14: `req.text()` read whatever the client sent, so one
+    // unauthenticated 256 MB chunked POST pushed RSS 253 → 531 MB and two
+    // 64 MB requests killed the process. The bound must stop the read.
+    const chunk = new Uint8Array(8 * 1024).fill(0x78);
+    const { req, pulled, cancelled } = streamReport(Array.from({ length: 64 }, () => chunk));
+
+    const res = await POST(req);
+
+    expect(res.status).toBe(413);
+    // 8 KB per chunk: two fit under 16 KB, the third crosses it and stops.
+    expect(pulled()).toBeLessThanOrEqual(4);
+    expect(cancelled()).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("measures a chunked body in bytes, at the boundary", async () => {
+    const encoder = new TextEncoder();
+
+    const at = await POST(streamReport([encoder.encode(exactBody(MAX_CSP_REPORT_BYTES))]).req);
+    expect(at.status).toBe(204);
+
+    const over = await POST(streamReport([encoder.encode(exactBody(MAX_CSP_REPORT_BYTES + 1))]).req);
+    expect(over.status).toBe(413);
+
+    // Split across chunks, the total is what counts, not the largest chunk.
+    const body = encoder.encode(exactBody(MAX_CSP_REPORT_BYTES + 1));
+    const split = await POST(streamReport([body.slice(0, 5000), body.slice(5000)]).req);
+    expect(split.status).toBe(413);
+  });
+
+  it("marks a truncated batch so the log is still a readable sample", async () => {
+    const long = (i: number) => `https://chat.example.com/${i}/${"a".repeat(300)}`;
+    const many = Array.from({ length: MAX_REPORTS_PER_REQUEST }, (_, i) => ({
+      type: "csp-violation",
+      body: { documentURL: long(i), blockedURL: long(i), effectiveDirective: "img-src" },
+    }));
+
+    const res = await POST(report(JSON.stringify(many), { type: REPORT_TO }));
+    expect(res.status).toBe(204);
+
+    const lines = (warn.mock.calls as unknown[][]).map((call) => String(call[0]));
+    const marker = lines[lines.length - 1];
+    expect(marker).toMatch(/^\[csp\] truncated \d+ of \d+$/);
+    const written = lines.reduce((sum, line) => sum + new TextEncoder().encode(line).length + 1, 0);
+    expect(written).toBeLessThanOrEqual(MAX_LOG_BYTES_PER_REQUEST);
   });
 
   it("refuses a media type that is not a CSP report", async () => {

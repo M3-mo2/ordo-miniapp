@@ -182,6 +182,46 @@ describe("no field can break out of its log line", () => {
     );
   });
 
+  // Review's N11 residual: stripping only C0 + DEL left the Unicode line
+  // separators intact, and `source-file` is the worst place for one — it ends
+  // the line, so a separator there plus attacker text produced a canonical,
+  // self-consistent violation with nothing anomalous about it.
+  const separators: [string, string][] = [
+    ["LF", "\n"],
+    ["CR", "\r"],
+    ["VT", "\u000b"],
+    ["FF", "\u000c"],
+    ["NUL", "\u0000"],
+    ["DEL", "\u007f"],
+    ["NEL", "\u0085"],
+    ["CSI", "\u009b"],
+    ["LS", "\u2028"],
+    ["PS", "\u2029"],
+    ["BOM", "\ufeff"],
+  ];
+  const lineBreaks = /[\n\r\u0085\u2028\u2029]/;
+
+  for (const [name, separator] of separators) {
+    it(`cannot end a line through source-file (${name})`, () => {
+      const [violation] = parseCspReports({
+        "csp-report": {
+          "document-uri": "https://chat.example.com/c/7",
+          "blocked-uri": "https://cdn.example.net/a.png",
+          "effective-directive": "img-src",
+          disposition: "report",
+          "source-file": `https://chat.example.com/app.js${separator}[csp] report img-src blocked https://evil.example/x`,
+        },
+      });
+
+      const line = formatViolation(violation);
+      expect(line.split(lineBreaks)).toHaveLength(1);
+      expect(line).not.toContain(separator);
+      expect(line.startsWith("[csp] report img-src blocked https://cdn.example.net/a.png on ")).toBe(
+        true,
+      );
+    });
+  }
+
   it("bounds a pathological directive instead of writing it whole", () => {
     const [violation] = parseCspReports({
       "csp-report": {

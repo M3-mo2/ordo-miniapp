@@ -245,14 +245,21 @@ Three things about that line:
   violation logs as `enforce`.
 - **Nothing here is authenticated.** The route never reads the session cookie:
   a boot failure is exactly when a violation is most interesting. It refuses
-  bodies over 16 KB (measured in bytes, the same unit as `Content-Length`),
-  more than 20 lines per request, more than 2 KB of log output per request, and
-  any `Sec-Fetch-Site` other than same-origin. Every field is stripped of control
-  characters, so one report cannot forge additional lines — the output has to be
-  readable as evidence or the sink is worthless. The residual risk is bounded
-  log spam from a script that omits that header (~2 KB per request, ~17 MB/day
-  at 10 req/s, no per-client limiter in this deployment) — acceptable for a log
-  line, which is why this endpoint must never be given state to change.
+  bodies over 16 KB measured in bytes, and the body is read through a bounded
+  reader that stops at that byte whether or not the request declared a length
+  (a chunked body declares none, and buffering it first is how one
+  unauthenticated request became an OOM). It also refuses more than 20 lines or
+  more than 2 KB of log output per request, and any `Sec-Fetch-Site` other than
+  same-origin. When the output budget cuts a batch short, the last line says
+  `[csp] truncated N of M`, so the log is not mistaken for a complete sample.
+  Every field is stripped of control characters *and* the Unicode line/paragraph
+  separators (U+0085, U+2028, U+2029, U+FEFF) — readers like Python's
+  `splitlines()` break on those, so stripping only C0 let a report forge a
+  canonical violation line. The output has to be readable as evidence or the
+  sink is worthless. The residual risk is bounded log spam from a script that
+  omits that header (~2 KB per request, ~17 MB/day at 10 req/s, no per-client
+  limiter in this deployment) — acceptable for a log line, which is why this
+  endpoint must never be given state to change.
 
 **To promote the policy** (drop the `-Report-Only` suffix in `next.config.ts`),
 you need evidence first: a real Telegram session — web, iOS, Android, desktop —
