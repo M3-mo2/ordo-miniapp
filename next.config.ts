@@ -31,16 +31,19 @@ const FRAME_ANCESTORS =
 const CSP_REPORT_ONLY = [
   "default-src 'self'",
   FRAME_ANCESTORS,
-  "base-uri 'self'",
+  "base-uri 'none'",
   "form-action 'self'",
   "object-src 'none'",
   "script-src 'self' 'unsafe-inline' https://telegram.org",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
-  "font-src 'self' data:",
+  "font-src 'self'",
   "connect-src 'self'",
+  "media-src 'self'",
   "worker-src 'self' blob:",
-  "frame-src 'self' https://*.telegram.org",
+  "manifest-src 'self'",
+  "frame-src 'none'",
+  "upgrade-insecure-requests",
 ].join("; ");
 
 /**

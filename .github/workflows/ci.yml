@@ -41,6 +41,18 @@ jobs:
             exit 1
           fi
           echo "ok: no secret-shaped NEXT_PUBLIC variables"
+      # cacheComponents: true rejects route-segment config outright, and every
+      # response here is per-user, so nothing may opt into caching. The build
+      # cannot enforce this on a route that already compiles, and turning
+      # cacheComponents off would make `revalidate = 60` legal on a per-user
+      # route. Guard the shape in CI instead.
+      - name: no route-segment caching config
+        run: |
+          if grep -rInE '^[[:space:]]*export const (dynamic|revalidate|fetchCache)' app; then
+            echo "::error::Route-segment config is rejected under cacheComponents; use await connection() from next/server."
+            exit 1
+          fi
+          echo "ok: no route-segment caching config"
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test
