@@ -354,10 +354,12 @@ export function fileTooLarge(): NextResponse {
 }
 
 /**
- * `413` for an oversize JSON body. The *status* is HTTP-correct; the *code* is
- * `bad_request`, the documented code for "the body is not acceptable"
- * (docs/miniapp-api.md §3 pins `bad_request` to 400, so this one status/code
- * pair is deliberately a Mini-App-local combination — see the patch notes).
+ * `413` for an oversize JSON body. The code stays `bad_request`, documented in
+ * docs/miniapp-api.md §3 as "400, or 413 when the body is over the cap": the
+ * Mini App already maps `bad_request` to "re-read `initData` and retry", which
+ * is the right recovery for an oversize sign-in, and a new code would fall to
+ * the generic branch instead. The status separates the two cases for anyone who
+ * needs to tell "malformed" from "too big".
  */
 export function payloadTooLarge(): NextResponse {
   return NextResponse.json(
