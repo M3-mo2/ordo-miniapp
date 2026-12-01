@@ -7,7 +7,8 @@ import { MessageResponse } from "@/components/ai-elements/message";
 // components/ai-elements/message.tsx:48. streamdown is pinned exact (2.7.1) and
 // dependabot now ignores its minor and major bumps on purpose: a minor release
 // from this library is a security change even when semver says otherwise, and
-// the 2.8.x bump (clobberPrefix restored, logical CSS properties) is a
+// the 2.8.x bump (it stops overriding clobberPrefix="", so hast-util-sanitize's
+// `user-content-` applies, plus logical CSS properties) is a
 // deliberate ticket with a render pass, not a drive-by.
 //
 // These tests pin the OUTCOME, not the library's internals: a reply that writes a
