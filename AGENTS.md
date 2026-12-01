@@ -46,6 +46,11 @@ ERESOLVE refuses the combination. Do not bump it casually — it will break
   prefixed `NEXT_PUBLIC_`. Only `NEXT_PUBLIC_BOT_URL` may reach the browser.
 - The browser never calls Ordo directly. Every call goes browser → Next.js
   route handler → Ordo, with `X-Api-Key` + the session bearer added server-side.
+- Route handlers admit requests only through `withRoute` / `withPublicRoute`
+  (`lib/route-pipeline.ts`) — never by calling the steps themselves. ESLint
+  fails a route that imports a pipeline step directly, and
+  `lib/__tests__/route-inventory.test.ts` fails one that skips the pipeline
+  without a written reason in its allow-list.
 - Never commit a real `.env`. Use `.env.example` as the template; `.env*` is
   gitignored.
 
