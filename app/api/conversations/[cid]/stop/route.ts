@@ -6,7 +6,8 @@
 // order is guard → session → id, and it is the pipeline's: this handler used to
 // read the session first, so a cross-site POST got 401 (no session) or 404
 // (foreign cid) while the same request to /messages got 403 — one rule, two
-// answers. There is now one implementation of that rule.
+// answers. 69810e5 fixed this file; the refactor deletes the copy so the next
+// route cannot answer a fourth way.
 
 import { proxyJsonForCid } from "@/lib/route-pipeline";
 

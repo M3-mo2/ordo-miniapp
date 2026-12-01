@@ -28,16 +28,18 @@
 // Every step returns its own documented refusal, so a handler only ever runs on
 // a request that is provably same-origin, authenticated, addressable and small.
 //
-// Two behaviour changes follow from choosing this order, and both are deliberate:
+// One behaviour change follows from choosing this order, and it is deliberate:
 //
-//   * a cross-site POST to `/api/conversations/{cid}/stop` answers `403`
-//     `forbidden`, where it used to answer `401 bad_session` or `404 not_found`
-//     for the same request. `/messages` already answered 403; the difference was
-//     the order written per file, so the answer is now uniform.
 //   * an anonymous POST that *declares* an oversized body answers `401`, not
 //     `413`: `proxyJson` checked the declared length before the session, so a
 //     caller with no session could learn the cap. The cap is now judged as soon
 //     as the request is authenticated and before any byte is read.
+//
+// The uniform `403 forbidden` on a cross-site POST is NOT a change made here:
+// `/stop` started answering 403 at 69810e5, and at the parent of this branch
+// every mutating route already agreed. This change removes the copies of that
+// order; it does not change any answer at that boundary. Said out loud because
+// a review of this file claimed otherwise and was believed for a day.
 
 import { NextResponse, type NextRequest } from "next/server";
 import {
