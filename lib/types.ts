@@ -30,6 +30,23 @@ export const API_ERROR_CODES = [
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
+// docs/miniapp-api.md §3 "Mini-App-local refusals" — the two codes this app's
+// own routes answer with that are *refusals*, not failures: the request was
+// refused either before it reached Ordo (`forbidden`, 403) or before its body
+// was parsed (`unsupported_media_type`, 415). They are deliberately absent from
+// `API_ERROR_CODES`, which mirrors Ordo's fifteen-code contract.
+//
+// Two consequences the UI must honour: a refusal is never "try again" (the same
+// request is refused again), and it never clears the session cookie, so it must
+// not look like a logout. `lib/refusal.ts` holds the only user-facing copy for
+// these codes.
+export const MINI_APP_REFUSAL_CODES = [
+  "forbidden",
+  "unsupported_media_type",
+] as const;
+
+export type MiniAppRefusalCode = (typeof MINI_APP_REFUSAL_CODES)[number];
+
 /**
  * A non-2xx response from the Ordo API, built from the `{ "code": ... }`
  * envelope (docs/miniapp-api.md §3).

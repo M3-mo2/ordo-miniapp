@@ -18,6 +18,7 @@
 // success, re-runs its own bootstrap. Only `components/balance-wall.tsx` and
 // its test are owned by Task 9.
 
+import { httpsUrl } from "@/lib/url";
 import { useState } from "react";
 import { ExternalLink, Loader2, RotateCcw, Wallet } from "lucide-react";
 import { cn } from "cn";
@@ -67,7 +68,7 @@ export function BalanceWall({
   className,
 }: BalanceWallProps) {
   const [pending, setPending] = useState(false);
-  const botUrl = readBotUrl();
+  const botUrl = httpsUrl(readBotUrl());
 
   async function handleRetry() {
     if (pending) return;

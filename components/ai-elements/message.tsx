@@ -11,10 +11,11 @@
 
 import type { ComponentProps, HTMLAttributes } from "react";
 import { memo } from "react";
-import { Streamdown } from "streamdown";
+import { Streamdown, type Components } from "streamdown";
 import { code } from "@streamdown/code";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import { httpsUrl } from "@/lib/url";
 
 /**
  * Shiki syntax highlighting for fenced code blocks, provided once at module
@@ -33,6 +34,40 @@ const CODE_PLUGINS = { code };
  * scheme a non-`.dark` context would use.
  */
 const CODE_THEMES = ["github-light", "github-dark"] as const;
+
+/**
+ * Second layer for markdown images. Streamdown's own `img` renderer loads every
+ * remote image the model writes (`![](https://…)`) on arrival — leaking the
+ * reader's IP and timing to a host the reply chose — and its failed-download
+ * fallback calls `window.open(url, "_blank")` with no features, handing that
+ * page `window.opener` (reverse tabnabbing). This override keeps normal
+ * images, pins them to absolute http(s), cuts the referrer, lazy-loads, and
+ * shows a label for anything else. It also removes the download control.
+ * hast-util-sanitize still runs first and is untouched.
+ */
+const SAFE_COMPONENTS: Components = {
+  img: ({ src, alt, title }) => {
+    const href = httpsUrl(src);
+    const label = (alt ?? "").trim() || "Image";
+    if (!href) {
+      return (
+        <span className="text-sm text-muted-foreground">[{label} blocked]</span>
+      );
+    }
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={href}
+        alt={alt ?? ""}
+        title={title}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        className="max-w-full rounded-lg"
+      />
+    );
+  },
+};
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: "user" | "assistant";
@@ -115,6 +150,7 @@ export const MessageResponse = memo(
       plugins={CODE_PLUGINS}
       shikiTheme={[CODE_THEMES[0], CODE_THEMES[1]]}
       {...props}
+      components={SAFE_COMPONENTS}
     />
   ),
   (prevProps, nextProps) => prevProps.children === nextProps.children,

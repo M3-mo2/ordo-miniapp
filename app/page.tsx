@@ -31,6 +31,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useChatStream } from "@/hooks/use-chat-stream";
 import { useConversations } from "@/hooks/use-conversations";
 import { useBootstrap, type BootstrapState } from "@/hooks/use-session";
+import {
+  BLOCKED_COPY,
+  bootstrapErrorCopy,
+  isBlockedCode,
+  refusalMessage,
+} from "@/lib/refusal";
 import { UploadError, uploadDocument } from "@/lib/upload";
 import type { ConversationDetail } from "@/lib/types";
 
@@ -50,20 +56,27 @@ function BootstrapLoading() {
   );
 }
 
-/** `error` — shows the machine-readable code from the §3 error envelope. */
+/**
+ * `error` — the copy comes from `bootstrapErrorCopy`, never from a local
+ * sentence, because two failures look identical in the code alone: `400` is a
+ * malformed body and `413` is an oversize sign-in, and only the status tells
+ * them apart (`state.errorStatus`). A refusal (`forbidden` from a wrong
+ * `APP_ORIGIN`) gets its own line instead of "try again". The machine-readable
+ * code stays visible underneath for support.
+ */
 function BootstrapError({ state }: { state: BootstrapState }) {
+  const { title, body } = bootstrapErrorCopy(state.error, state.errorStatus);
   return (
     <main
       data-testid="bootstrap-error"
       className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center"
     >
-      <h1 className="text-xl font-semibold text-foreground">
-        Something went wrong
-      </h1>
-      <p className="max-w-xs text-sm text-muted-foreground">
-        The app could not start. Reopen it from Telegram and try again.
-      </p>
-      <p className="font-mono text-xs text-muted-foreground">
+      <h1 className="text-xl font-semibold text-foreground">{title}</h1>
+      <p className="max-w-xs text-sm text-muted-foreground">{body}</p>
+      <p
+        data-testid="bootstrap-error-code"
+        className="font-mono text-xs text-muted-foreground"
+      >
         {state.error ?? "error"}
       </p>
     </main>
@@ -77,12 +90,41 @@ type ChatShellProps = {
 };
 
 /**
+ * docs/miniapp-api.md §3 `banned`: "Show a 'you are blocked' screen. Do not retry."
+ *
+ * A terminal screen, not an alert over a live composer: the shell returns this
+ * instead of its thread, so there is no control left that could re-send the
+ * refused request. Copy comes from `lib/refusal.ts` (`BLOCKED_COPY`), the same
+ * object the bootstrap screen gets for `banned`.
+ */
+function BlockedScreen() {
+  return (
+    <main
+      data-testid="blocked-screen"
+      className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center"
+    >
+      <h1 className="text-xl font-semibold text-foreground">
+        {BLOCKED_COPY.title}
+      </h1>
+      <p className="max-w-xs text-sm text-muted-foreground">
+        {BLOCKED_COPY.body}
+      </p>
+    </main>
+  );
+}
+
+/**
  * The `ready` chat shell (Ruling F2/F3): top bar, conversation sidebar, the
  * message thread, and the composer, all driven by `useConversations` +
  * `useChatStream`.
  */
 function ChatShell({ state, refresh }: ChatShellProps) {
-  const { conversations, create, refresh: refreshConversations } = useConversations();
+  const {
+    conversations,
+    create,
+    error: conversationsError,
+    refresh: refreshConversations,
+  } = useConversations();
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -101,7 +143,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   );
 
   const chat = useChatStream(currentId);
-  const { cancel, setMessages } = chat;
+  const { cancel, fail, setMessages } = chat;
 
   // Fix round 2: identity for the *selection* (the same-family race as I1).
   // Incremented whenever the current conversation changes; an async history
@@ -137,7 +179,30 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         });
         // A newer selection superseded this one: its response must not land.
         if (myGen !== selectionGenRef.current) return;
-        if (!res.ok) return;
+        if (!res.ok) {
+          // docs/miniapp-api.md §3: a refusal is checked on *every* user-scoped
+          // request, history included. Reading the code here is what keeps a
+          // refusal out of the "empty thread, try again" path — the shell takes
+          // over instead of leaving a live composer over an empty thread:
+          //   - `banned`       -> the blocked screen. No refresh(): /api/me
+          //                       would answer 200 and put the composer back.
+          //   - `bad_session`  -> one re-exchange (§3).
+          //   - `not_found`    -> the id is stale; drop it, refresh the list
+          //                       (§8(b)).
+          // Before N10 the last two left a silent empty thread behind a live
+          // composer, reachable from session expiry alone.
+          // `401 bad_api_key` is a server misconfiguration: nothing to escalate.
+          try {
+            const body = (await res.json()) as { code?: unknown };
+            const refusal = typeof body?.code === "string" ? body.code : null;
+            if (isBlockedCode(refusal)) fail("banned");
+            else if (refusal === "bad_session" || refusal === "not_found")
+              fail(refusal);
+          } catch {
+            // No envelope: nothing terminal to escalate.
+          }
+          return;
+        }
         const detail = (await res.json()) as ConversationDetail;
         if (myGen !== selectionGenRef.current) return;
         setMessages(detail.messages ?? []);
@@ -145,7 +210,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         // A failed history load leaves an empty thread; the next send refills.
       }
     },
-    [cancel, resetPendingUpload, setMessages],
+    [cancel, fail, resetPendingUpload, setMessages],
   );
 
   /**
@@ -171,9 +236,28 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         setCurrentId(cid);
         setMessages([]);
       }
-      return uploadDocument(cid, file);
+      try {
+        return await uploadDocument(cid, file);
+      } catch (err) {
+        // docs/miniapp-api.md §3 `banned`: the upload route passes Ordo's 403
+        // body through verbatim, so a ban can surface here — before any send.
+        // Escalate it to the shell's blocked screen: a toast over a live
+        // composer still offers a control that re-sends, and the next send
+        // would only discover the same ban again.
+        if (err instanceof UploadError) {
+          if (isBlockedCode(err.code)) {
+            fail("banned");
+          } else if (err.code === "bad_session" || err.code === "not_found") {
+            // N10: §6 lists both among the upload route's errors. Route them to
+            // the shell's recovery instead of leaving only a "try again" toast
+            // that cannot succeed against a dead cookie or a dropped id.
+            fail(err.code);
+          }
+        }
+        throw err;
+      }
     },
-    [create, currentId, setMessages],
+    [create, currentId, fail, setMessages],
   );
 
   /** Start a fresh conversation and switch to its empty thread (Ruling F3). */
@@ -230,6 +314,9 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   // A live pre-chat failure from a send routes to the matching screen. The
   // bootstrap re-evaluation resolves the exact next state (`no_balance` ->
   // balance wall, `not_subscribed` -> gate, `bad_session` -> one re-exchange).
+  // `banned` is not here on purpose: refresh() starts at /api/me, so it would
+  // answer `ready` again for a banned user and put the composer back. The shell
+  // renders the blocked screen instead (below).
   // `refresh` only writes state after its awaits, so this effect is not a
   // synchronous-setState effect.
   useEffect(() => {
@@ -247,6 +334,17 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       void refreshConversations();
     }
   }, [chat.error, dropStaleConversation, refresh, refreshConversations]);
+
+  // The same rule, for the list and the create: `useConversations` leaves the
+  // §3 code on `error` for both, and a ban is terminal there too. Without this
+  // the sidebar simply sits empty with no toast and no screen — a decision the
+  // user was never told about. No `refresh()`: /api/me does not know about the
+  // ban and answers 200, which would put the composer back.
+  useEffect(() => {
+    if (isBlockedCode(conversationsError)) fail("banned");
+  }, [conversationsError, fail]);
+
+  if (chat.error === "banned") return <BlockedScreen />;
 
   return (
     <main
@@ -281,7 +379,8 @@ function ChatShell({ state, refresh }: ChatShellProps) {
             ? "That reply was blocked."
             : chat.error === "stopped"
               ? "Stopped."
-              : "Something went wrong. Try again."}
+              : (refusalMessage(chat.error) ??
+                "Something went wrong. Try again.")}
         </p>
       ) : null}
 

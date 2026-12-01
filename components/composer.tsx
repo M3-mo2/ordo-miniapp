@@ -40,6 +40,7 @@ import {
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
 import { cn } from "cn";
+import { BLOCKED_COPY, isBlockedCode, refusalMessage } from "@/lib/refusal";
 import { UploadError } from "@/lib/upload";
 
 /**
@@ -70,13 +71,30 @@ type ComposerProps = {
 };
 
 /** The human-readable message for a failed upload (docs/miniapp-api.md §3/§6). */
-function uploadErrorMessage(error: unknown): string {
+export function uploadErrorMessage(error: unknown): string {
   if (error instanceof UploadError) {
+    // A Mini App refusal (`forbidden` from a wrong APP_ORIGIN,
+    // `unsupported_media_type` from a bad request body) is not retryable: the
+    // route answered before it looked at the file, so the same pick is refused
+    // again. Say what is actually wrong instead of "try again".
+    // A ban is Ordo's decision about the account, not a bad file: no retry line
+    // for it either (docs §3 asks for the blocked screen; the shell renders it
+    // from `chat.error`, and this copy is what a toast can say meanwhile).
+    if (isBlockedCode(error.code)) return BLOCKED_COPY.body;
+    const refusal = refusalMessage(error.code);
+    if (refusal !== null) return refusal;
     switch (error.code) {
       case "unsupported_file_type":
         return "Images aren't supported";
       case "file_too_large":
         return "That file is over the 20 MB limit";
+      // N10: the session is being re-exchanged, or the conversation was
+      // dropped, in the background. That is not a bad file, and the generic
+      // line blames the upload for something the upload did nothing wrong.
+      case "bad_session":
+        return "Your session expired. The file wasn't uploaded.";
+      case "not_found":
+        return "That conversation is gone. The file wasn't uploaded.";
       default:
         return "Couldn't upload that file. Try again.";
     }

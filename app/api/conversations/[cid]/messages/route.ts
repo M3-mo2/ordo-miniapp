@@ -3,27 +3,28 @@
 // docs/miniapp-api.md §5: the browser cannot call Ordo's streaming route
 // directly (no CORS, and the service key is server-only). This route reads the
 // session cookie, calls Ordo server-to-server via `ordoStream`, and returns the
-// upstream `text/event-stream` body unchanged so the client can consume it with
-// a reader (EventSource cannot `POST`, §5).
+// upstream `text/event-stream` body unchanged so the client sees frames as they
+// arrive rather than after the turn ends.
 //
-// Errors are the §3 `{ code }` envelope:
-//   - a missing cookie → 401 `{ code: "bad_session" }` **without** calling Ordo,
-//   - a malformed id → 404 `{ code: "not_found" }` **without** calling Ordo,
-//   - an `OrdoError` before the stream (busy/no_balance/not_subscribed/…) →
-//     Ordo's status + body verbatim,
-//   - any non-Ordo failure (network, missing env) → 502 `{ code: "error" }`.
-//
-// Order is session → id, matching the other `{cid}` routes.
-//
-// Next 16 dynamic params: the second handler arg is `{ params: Promise<...> }`
-// and must be awaited (matches the other [cid] routes, Task 5).
+// The guard → session → id → media type → capped body order is the pipeline's
+// (`withRoute`), not this file's. It was hand-written here once, and it drifted
+// twice in that copy: the cross-site guard arrived in b0975c5 and the capped
+// read in bd73673, both ancestors of the parent of this branch, so the parent
+// was already correct — what this change removes is the copy, not a defect in
+// this file. A route that cannot write the order cannot answer a fourth way.
 
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse } from "next/server";
 import { OrdoError } from "@/lib/types";
 import { ordoStream } from "@/lib/ordo";
-import { readSession } from "@/lib/session";
-import { badSession } from "@/lib/route-helpers";
-import { encodeCid } from "@/lib/cid";
+import {
+  NO_STORE,
+  badUpload,
+  errorBody,
+  isSafeUploadName,
+  releaseOnClose,
+  streamGuard,
+} from "@/lib/route-helpers";
+import { withRoute } from "@/lib/route-pipeline";
 
 /** The request body forwarded to Ordo (docs/miniapp-api.md §4). */
 type MessagesBody = {
@@ -31,60 +32,80 @@ type MessagesBody = {
   upload?: string;
 };
 
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ cid: string }> },
-): Promise<Response> {
-  const session = readSession(req);
-  if (session === null) {
-    return badSession();
-  }
-
-  const { cid } = await params;
-  const safeCid = encodeCid(cid);
-  if (safeCid === null) {
-    return NextResponse.json({ code: "not_found" }, { status: 404 });
-  }
-
-  // Forward only the two documented fields (`text`, `upload`); anything else in
-  // the body is not part of the contract.
-  let incoming: MessagesBody = {};
-  try {
-    incoming = (await req.json()) as MessagesBody;
-  } catch {
-    // An absent/unparsable body forwards as `{}`; Ordo answers `empty_text`.
-  }
-  const body: MessagesBody = {};
-  if (typeof incoming.text === "string") body.text = incoming.text;
-  if (typeof incoming.upload === "string") body.upload = incoming.upload;
-
-  let upstream: ReadableStream<Uint8Array>;
-  try {
-    upstream = await ordoStream(`/api/conversations/${safeCid}/messages`, {
-      body,
-      session,
-    });
-  } catch (error) {
-    if (error instanceof OrdoError) {
-      // Ordo's body already is the `{ code, ... }` envelope (§3); keep any
-      // extra fields (`channels` on `not_subscribed`) as-is.
-      return NextResponse.json(error.payload ?? { code: error.code }, {
-        status: error.status,
-      });
+export const POST = withRoute(
+  { cid: true, body: { kind: "json" } },
+  async ({ req, session, cid, body: parsedValue }) => {
+    // Forward only the two documented fields (`text`, `upload`); anything else
+    // in the body is not part of the contract. An absent, unparsable or
+    // non-object body forwards as `{}`; Ordo answers `empty_text`.
+    const incoming = (
+      typeof parsedValue === "object" && parsedValue !== null ? parsedValue : {}
+    ) as MessagesBody;
+    const body: MessagesBody = {};
+    if (typeof incoming.text === "string") body.text = incoming.text;
+    if (typeof incoming.upload === "string") {
+      // S-7: the name comes from the user's file picker and we carry it to Ordo
+      // with the service key. Refuse anything that is not a single plain name.
+      if (!isSafeUploadName(incoming.upload)) return badUpload();
+      body.upload = incoming.upload;
     }
-    console.error(
-      `POST /api/conversations/${safeCid}/messages: Ordo stream call failed`,
-      error,
-    );
-    return NextResponse.json({ code: "error" }, { status: 502 });
-  }
 
-  return new Response(upstream, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/event-stream",
-      // SSE must not be buffered or transformed by an intermediary.
-      "Cache-Control": "no-cache, no-transform",
-    },
-  });
-}
+    // S-5: forward the client's abort (and a hard deadline) to the upstream
+    // call, so a closed screen stops the turn instead of leaving Ordo
+    // generating it.
+    const guard = streamGuard(req.signal);
+
+    let upstream: ReadableStream<Uint8Array>;
+    try {
+      upstream = await ordoStream(`/api/conversations/${cid}/messages`, {
+        body,
+        session,
+        signal: guard.signal,
+      });
+    } catch (error) {
+      guard.dispose();
+      if (guard.timedOut()) {
+        // Our own deadline ended the turn before the first frame. 499 would say
+        // the client left, which it did not: name the cut, and let the client
+        // offer a retry instead of treating the turn as abandoned.
+        console.warn(
+          `POST /api/conversations/${cid}/messages: turn exceeded ORDO_STREAM_MAX_MS before the first frame`,
+        );
+        return NextResponse.json(
+          { code: "error" },
+          { status: 504, headers: NO_STORE },
+        );
+      }
+      if (guard.signal.aborted) {
+        // The reader is gone (or the deadline passed) before the first frame:
+        // nobody is left to read an error envelope, and logging this as a
+        // failure would make every closed tab look like an outage.
+        return new Response(null, { status: 499 });
+      }
+      if (error instanceof OrdoError) {
+        // S-10: re-emit the §3 envelope, not Ordo's body verbatim.
+        return NextResponse.json(errorBody(error), {
+          status: error.status,
+          headers: NO_STORE,
+        });
+      }
+      console.error(
+        `POST /api/conversations/${cid}/messages: Ordo stream call failed`,
+        error,
+      );
+      return NextResponse.json(
+        { code: "error" },
+        { status: 502, headers: NO_STORE },
+      );
+    }
+
+    return new Response(releaseOnClose(upstream, guard.dispose), {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream",
+        // SSE must not be buffered or transformed by an intermediary.
+        "Cache-Control": "no-cache, no-transform",
+      },
+    });
+  },
+);

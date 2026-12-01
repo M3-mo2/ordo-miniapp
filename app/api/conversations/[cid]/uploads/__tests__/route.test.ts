@@ -69,11 +69,61 @@ function uploadRequest(
       method: "POST",
       headers: {
         "content-type": `multipart/form-data; boundary=${boundary}`,
-        ...(withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}` } : {}),
+        ...(withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}`, "sec-fetch-site": "same-origin" } : {}),
       },
       body,
     },
   );
+}
+
+type NextRequestInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]>;
+
+/** Node's `Request` wants `duplex` for a stream body; a runtime may reject both. */
+const STREAM_BODY_SUPPORTED = (() => {
+  try {
+    new Request("http://localhost/probe", {
+      method: "POST",
+      body: new ReadableStream<Uint8Array>({ start: (c) => c.close() }),
+      duplex: "half",
+    } as RequestInit);
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+/**
+ * The same multipart body as `uploadRequest`, sent as a chunked stream with no
+ * `Content-Length` — the shape `req.formData()` would buffer unbounded and
+ * `readFormDataCapped` has to parse from the bytes it pulled itself.
+ */
+function streamUpload(cid: string): NextRequest {
+  const boundary = "----ordoUploadBoundary";
+  const text =
+    `--${boundary}\r\n` +
+    `Content-Disposition: form-data; name="file"; filename="notes.txt"\r\n` +
+    `Content-Type: text/plain\r\n\r\n` +
+    `hello\r\n` +
+    `--${boundary}--\r\n`;
+  const bytes = new TextEncoder().encode(text);
+  const half = Math.ceil(bytes.byteLength / 2);
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, half));
+      controller.enqueue(bytes.slice(half));
+      controller.close();
+    },
+  });
+  return new NextRequest(`http://localhost/api/conversations/${cid}/uploads`, {
+    method: "POST",
+    headers: {
+      "content-type": `multipart/form-data; boundary=${boundary}`,
+      cookie: `${SESSION_COOKIE}=${TOKEN}`,
+      "sec-fetch-site": "same-origin",
+    },
+    body,
+    duplex: "half",
+  } as unknown as NextRequestInit);
 }
 
 /** Next 16 dynamic route context: `params` is a Promise of the route params. */
@@ -122,6 +172,8 @@ describe("POST /api/conversations/[cid]/uploads", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ filename: "notes.txt" });
+    // Upload metadata is per-session, like every other proxied body.
+    expect(res.headers.get("cache-control")).toBe("no-store");
 
     const [url, init] = fetchMock.mock.calls.at(-1) ?? [];
     expect(String(url)).toBe(`${ORDO_URL}/api/conversations/c_9f2a1b/uploads`);
@@ -163,7 +215,25 @@ describe("POST /api/conversations/[cid]/uploads", () => {
 
     expect(res.status).toBe(413);
     expect(await res.json()).toEqual({ code: "file_too_large" });
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
+
+  it.skipIf(!STREAM_BODY_SUPPORTED)(
+    "parses and forwards an upload that declares no length",
+    async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ filename: "notes.txt" }));
+
+      const res = await uploadsPost(streamUpload("c1"), context("c1"));
+
+      expect(res.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const body = (fetchMock.mock.calls.at(-1)?.[1]?.body ?? {}) as FormData;
+      const sent = body.get("file");
+      expect(sent).toBeInstanceOf(File);
+      expect((sent as File).name).toBe("notes.txt");
+      expect(await (sent as File).text()).toBe("hello");
+    },
+  );
 
   it("maps a non-Ordo failure to 502 error without leaking internals", async () => {
     fetchMock.mockRejectedValueOnce(new Error("connect ECONNREFUSED 127.0.0.1:8080"));
@@ -172,5 +242,6 @@ describe("POST /api/conversations/[cid]/uploads", () => {
 
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ code: "error" });
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 });

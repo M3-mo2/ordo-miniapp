@@ -21,6 +21,7 @@
 import { useState } from "react";
 import { CheckCircle2, ExternalLink, Loader2, Send } from "lucide-react";
 import { cn } from "cn";
+import { httpsUrl } from "@/lib/url";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -104,26 +105,38 @@ export function GateScreen({ gate, onRecheck, className }: GateScreenProps) {
               No channels to join — tap continue to re-check your membership.
             </p>
           ) : (
-            gate.channels.map((channel, index) => (
-              <div key={channel.target} className="flex flex-col gap-3">
-                {index > 0 ? <Separator /> : null}
-                <div className="flex items-center justify-between gap-3">
-                  <span className="min-w-0 truncate text-sm font-medium text-foreground">
-                    {channel.title}
-                  </span>
-                  <Button asChild variant="outline" size="sm">
-                    <a
-                      href={channel.url}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                    >
-                      Join
-                      <ExternalLink aria-hidden="true" />
-                    </a>
-                  </Button>
+            gate.channels.map((channel, index) => {
+              // `channel.url` comes from Ordo's channel record, not from us:
+              // a `javascript:`/`data:` value would land in our own origin's
+              // href with the session cookie live. httpsUrl() drops it and the
+              // row degrades to a label instead of a link.
+              const href = httpsUrl(channel.url);
+              return (
+                <div key={channel.target} className="flex flex-col gap-3">
+                  {index > 0 ? <Separator /> : null}
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                      {channel.title}
+                    </span>
+                    {href ? (
+                      <Button asChild variant="outline" size="sm">
+                        <a href={href} target="_blank" rel="noreferrer noopener">
+                          Join
+                          <ExternalLink aria-hidden="true" />
+                        </a>
+                      </Button>
+                    ) : (
+                      <span
+                        data-testid="gate-channel-unavailable"
+                        className="shrink-0 text-xs text-muted-foreground"
+                      >
+                        Link unavailable
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </CardContent>
       </Card>

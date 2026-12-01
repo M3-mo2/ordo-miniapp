@@ -146,10 +146,11 @@ client can render the gate screen without a second request:
 | `code` | HTTP status | When it occurs | What the client should do |
 |---|---|---|---|
 | `bad_api_key` | 401 | `X-Api-Key` is missing or does not match the server's key. Fires before any other check. | Fix the backend config. Never surfaces to the end user. |
-| `bad_request` | 400 | `POST /api/session` body is not JSON, not an object, or `initData` is missing/empty. | Re-read `initData` and retry the exchange. |
-| `bad_initdata` | 401 | `initData` failed HMAC validation or freshness, or its `user.id` is not an integer. | Re-read `initData` from the webview and retry. Do not loop. |
+| `bad_request` | 400 | `POST /api/session` or `POST .../messages` body is not parseable JSON, is not an object, or `initData` is missing/empty. | Fix the request — it will not succeed unchanged. `POST /api/session` answers this **after clearing the session cookie**, so the next call needs a fresh exchange. |
+| `bad_request` | 413 | The body is over the size cap: 64 KB for a JSON body, or `initData` over 8 KB. | Mini App: close it and reopen it from Telegram. `initData` is Telegram-supplied and cannot be shrunk, so re-reading it and retrying sends the same string past the same cap and fails identically. A 413 does **not** clear the session cookie. |
+| `bad_initdata` | 401 | `initData` failed HMAC validation or freshness, or its `user.id` is not an integer. | Reopen the Mini App from Telegram: a fresh launch issues fresh `initData`. Re-reading it in the same webview returns the same string (the 413 row above is the same trap). If a reopen does not fix it, the backend's validation secret and this app's `initData` disagree — fix the config; do not retry in place. |
 | `bad_session` | 401 | Missing/malformed/forged/expired bearer token, or the user row no longer exists. | Re-exchange via `POST /api/session`, then retry once. |
-| `banned` | 403 | The user is banned (and is not an admin). Checked at session exchange and on every user-scoped request. | Show a "you are blocked" screen. Do not retry. |
+| `banned` | 403 | The user is banned (and is not an admin). Checked at session exchange and on every user-scoped request. | Show a "you are blocked" screen. Do not retry: a decision does not expire on a retry, so no screen may offer one. The Mini App renders that screen when the exchange answers `banned`, and a `banned` on a later user-scoped request — a send, an upload, the conversation list, a create, a history load, or a stop — replaces the chat shell with it (`lib/refusal.ts` `BLOCKED_COPY`). No path may answer it with a retry or with silence. |
 | `not_subscribed` | 403 | The user has not joined a required channel/group. Includes `channels`. | Render the gate screen and call `POST /api/gate/check` after the user joins. |
 | `no_balance` | 403 | The wallet balance is `<= 0`. | Show the balance wall; deep-link the user back to the bot to top up. |
 | `busy` | 409 | The user's shared single-turn slot is already held (e.g. a turn is running in the bot, or another Mini App turn). | Tell the user a response is already in progress; retry shortly. |
@@ -160,6 +161,25 @@ client can render the gate screen without a second request:
 | `unsupported_file_type` | 400 | `POST .../uploads` received an **image** (detected by content magic bytes, not the filename). The Mini App takes documents only. | Reject images client-side before uploading and tell the user only documents are supported — do not retry the same file. |
 | `bad_upload` | 400 | `POST .../messages` carried an `upload` name that is not a bare, sanitized filename present in this conversation's workspace. | Only send filenames the uploads route just returned. |
 | `error` | 500 | Unexpected server failure (e.g. `POST /api/conversations` could not read back the row it just created; a non-404 error under `/api`). | Retry once; if it persists, surface a generic error. |
+
+**Mini-App-local refusals.** Two codes come from this app's own routes, not from
+Ordo, and are deliberately not rows in the table above (which mirrors Ordo's
+contract): `forbidden` (403) — a mutating request the proxy could not prove
+same-origin, so it never reached Ordo; do not retry the same request. The
+browser sets the headers this checks, so a client that sees it is either on a
+page served from another origin or talking to a misconfigured `APP_ORIGIN`.
+`unsupported_media_type` (415) — a body whose
+`Content-Type` was not `application/json` (or `multipart/form-data` on
+`.../uploads`), refused before parsing. Neither clears the session cookie: a
+refusal is not a logout.
+
+The reverse holds for `POST /api/session`'s own failures: `400 bad_request`,
+`401 bad_initdata`, `403 banned` and `502 error` **do** clear the session cookie
+— a rejected exchange must not leave a stale token in the browser — and so does
+the `401 bad_session` that a dead cookie produces. A client that sees one of
+those is signed out, not looking at a hiccup: the next call has to go through a
+fresh exchange. A `413 bad_request` is the exception above: the exchange never
+ran, so the cookie is left alone.
 
 `POST /api/conversations` can also return a `500 {"code": "error"}` in the
 unexpected case where the newly created conversation cannot be read back.
@@ -477,6 +497,16 @@ Interrupt the in-flight turn for this user (the Stop button).
 - **Notes:** Ownership is enforced (`404` for a foreign conversation). A stop
   does **not** require the busy slot. It sets the user's shared stop signal; the
   streaming `messages` response then ends with `error {"code": "stopped"}` (§5).
+  The client reads this response body: `403 banned` ends the session — the
+  partial text stays and the blocked screen replaces the shell (§3 `banned`) —
+  and `401 bad_session` or `404 not_found` on the current turn go to the same
+  recovery a send gets (one re-exchange; drop the stale id), instead of a local
+  stop that leaves a dead shell. Those two codes are read only while the stopped
+  turn is still the current one: a stop answered after the turn ended on its own
+  still carries them to the recovery, but a stop answered after a **newer** turn
+  started leaves that turn alone (it meets the same refusal itself). Every other
+  non-2xx, `401 bad_api_key` included, is a best-effort stop: the turn ends
+  locally as stopped.
 
 ---
 
@@ -784,6 +814,16 @@ rule**: images sent to the Telegram bot directly are still accepted.
   rejects a name that is empty, `.`, `..`, starts with a dot, or exceeds **128**
   characters. An unusable upload name falls back to the literal name **`file`**
   (it does **not** 400 the request).
+- The Mini App route refuses, with **`400 bad_upload`**, a name that is not a
+  single plain segment: empty, `.`, containing `..`, any `/` or `\`, a C0
+  control character (NUL included), or longer than 255 characters. It **refuses
+  rather than rewrites** — the name Ordo receives is byte-for-byte the name the
+  client sent, so the name the user sees is the name that was stored.
+- Percent-escapes are decoded **once** for that check only: a name whose decoded
+  form is a traversal or a separator (`%2e%2e%2fetc%2fpasswd`, `%2Fetc%2Fpasswd`)
+  is refused, while an escape that decodes to something harmless (`%20`, the `%`
+  in `50%-off.txt`) passes through untouched. This route does not URL-decode the
+  name it forwards, and Ordo should not decode a stored name either.
 - The stored name may be **renamed to avoid collisions**: if `notes.txt` already
   exists in the workspace, the stored name becomes `notes-1.txt`, `notes-2.txt`,
   ... Always use the `filename` the upload route returned.
@@ -858,7 +898,8 @@ banned.
      retry shortly — do not open a second stream.
    - On other pre-chat `4xx`, route to the matching screen (`no_balance` →
      balance wall, `not_subscribed` → gate screen, `not_found` → refresh the
-     conversation list).
+     conversation list, `bad_session` → one re-exchange (§3), `banned` → the
+     blocked screen).
 3. On `200`, consume the **SSE stream** (§5): render `reasoning.t` in a
    separate "Thinking…" panel (never in the answer), append `delta.t` to the
    visible answer, show `status`, and stop on `done` (render `reply`) or `error`
@@ -880,6 +921,13 @@ stopped answer.
 2. `POST /api/conversations/{cid}/messages` with
    `{"upload": "<filename>", "text": "<optional>"}`; consume the SSE stream as in
    (b).
+
+The upload route answers the same account/session refusals as every other
+user-scoped route (§6). `401 bad_session` and `404 not_found` there are not a bad
+file: recover (one re-exchange; drop the stale id) and say the file was not
+uploaded — do not tell the user to try the same upload again against a dead
+cookie. `403 banned` renders the blocked screen; `401 bad_api_key` is a server
+misconfiguration and is not actionable.
 
 ---
 

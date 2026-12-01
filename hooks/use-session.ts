@@ -41,9 +41,17 @@ export type BootstrapState = {
   gate?: GateState;
   /**
    * Machine-readable error code (docs/miniapp-api.md §3) for the `error`
-   * state — e.g. `bad_session`, `bad_initdata`, `banned`, `error`.
+   * state — e.g. `bad_session`, `bad_initdata`, `banned`, `forbidden`, `error`.
    */
   error?: string;
+  /**
+   * HTTP status behind `error`, when the failing call got a response.
+   *
+   * The status is load-bearing for `bad_request`: `400` means the body was
+   * malformed, `413` means it was over the cap (a sign-in whose `initData` is
+   * over 8 KB), and the two need different advice. See `bootstrapErrorCopy`.
+   */
+  errorStatus?: number | null;
 };
 
 export type UseBootstrapResult = BootstrapState & {
@@ -58,7 +66,17 @@ export type UseBootstrapResult = BootstrapState & {
 /** A JSON response, or a non-2xx mapped to its `{ code }` envelope. */
 type FetchResult<T> =
   | { ok: true; data: T }
-  | { ok: false; code: string };
+  | {
+      ok: false;
+      code: string;
+      /**
+       * HTTP status of the failed response, or `null` when the call never got
+       * one (network failure). Always read from `res.status`, never inferred
+       * from the body: `400 bad_request` and `413 bad_request` share a code, and
+       * a 413 may carry no `{ code }` envelope at all.
+       */
+      status: number | null;
+    };
 
 /** Fallback code for a call that never produced an envelope (network/parse). */
 const GENERIC_ERROR = "error";
@@ -87,14 +105,14 @@ async function fetchJson<T>(url: string): Promise<FetchResult<T>> {
     // but the explicit flag documents the intent.
     res = await fetch(url, { credentials: "include" });
   } catch {
-    return { ok: false, code: GENERIC_ERROR };
+    return { ok: false, code: GENERIC_ERROR, status: null };
   }
 
   if (res.ok) {
     try {
       return { ok: true, data: (await res.json()) as T };
     } catch {
-      return { ok: false, code: GENERIC_ERROR };
+      return { ok: false, code: GENERIC_ERROR, status: res.status };
     }
   }
 
@@ -105,7 +123,7 @@ async function fetchJson<T>(url: string): Promise<FetchResult<T>> {
   } catch {
     // No JSON envelope — keep the generic code.
   }
-  return { ok: false, code };
+  return { ok: false, code, status: res.status };
 }
 
 /**
@@ -125,7 +143,7 @@ async function exchangeSession(
       credentials: "include",
     });
   } catch {
-    return { ok: false, code: GENERIC_ERROR };
+    return { ok: false, code: GENERIC_ERROR, status: null };
   }
 
   if (res.ok) {
@@ -133,7 +151,7 @@ async function exchangeSession(
       const data = (await res.json()) as { user?: unknown };
       return { ok: true, data };
     } catch {
-      return { ok: false, code: GENERIC_ERROR };
+      return { ok: false, code: GENERIC_ERROR, status: res.status };
     }
   }
 
@@ -142,9 +160,10 @@ async function exchangeSession(
     const body = (await res.json()) as { code?: unknown };
     if (typeof body?.code === "string") code = body.code;
   } catch {
-    // Keep the generic code.
+    // Keep the generic code. The status is still real: a 413 whose envelope did
+    // not parse is a 413, and the screen must say so.
   }
-  return { ok: false, code };
+  return { ok: false, code, status: res.status };
 }
 
 /**
@@ -240,14 +259,24 @@ export function useBootstrap(): UseBootstrapResult {
         if (deadSession && !reExchangedRef.current) {
           reExchangedRef.current = true;
           const session = await exchangeSession(initData);
-          if (!session.ok) return { status: "error", error: session.code };
+          if (!session.ok) {
+            return {
+              status: "error",
+              error: session.code,
+              errorStatus: session.status,
+            };
+          }
           currentUser = session.data.user;
           continue;
         }
 
         const failure = results.find((r) => !r.ok);
         if (failure && !failure.ok) {
-          return { status: "error", error: failure.code };
+          return {
+            status: "error",
+            error: failure.code,
+            errorStatus: failure.status,
+          };
         }
 
         const balance = (me as { ok: true; data: Balance }).data;
@@ -269,7 +298,7 @@ export function useBootstrap(): UseBootstrapResult {
         return { status: "ready", user: currentUser, balance, gate: gateState };
       }
       // Unreachable: the `reExchangedRef` guard bounds the loop to one retry.
-      return { status: "error", error: GENERIC_ERROR };
+      return { status: "error", error: GENERIC_ERROR, errorStatus: null };
     },
     [],
   );
@@ -283,10 +312,19 @@ export function useBootstrap(): UseBootstrapResult {
     }
     initDataRef.current = initData;
 
-    // Rule 2 — exchange initData for a session cookie.
+    // Rule 2 — exchange initData for a session cookie. A failure here is
+    // final: an oversize sign-in (413 `bad_request`) is *not* retried, because
+    // `initData` is Telegram-supplied — `waitForInitData` above only reads it —
+    // so a second exchange sends the same string past the same cap and fails
+    // identically. The error screen asks the user to reopen the Mini App
+    // instead (`bootstrapErrorCopy`), which is the only way to get a fresh one.
     const session = await exchangeSession(initData);
     if (!session.ok) {
-      return publish({ status: "error", error: session.code });
+      return publish({
+        status: "error",
+        error: session.code,
+        errorStatus: session.status,
+      });
     }
     userRef.current = session.data.user;
 

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Home from "@/app/page";
@@ -76,13 +76,50 @@ function mockReadyFetch(
   return fn;
 }
 
+// A test that blows its timeout is not cancelled: vitest only rejects the
+// test's own promise, and its body keeps running (`await`-ed work still
+// completes). Every test here renders into the same document, so a stale
+// body's next `user.click` lands in whatever tree is mounted *now* — and a
+// click on "+ new" bumps the selection generation in `app/page.tsx`, which
+// discards the running test's in-flight history load. That is the "Unable to
+// find [data-testid=\"message-user\"]" failure seen on a loaded box, and it is
+// a leak from a *timed-out* test, not a race in the shell: test 4 passes alone
+// and after a green sibling, and only fails behind a timed-out one. Late
+// rejections from such a body are already swallowed by vitest, so the one
+// channel left to cut is this DOM interaction: a click or type from a finished
+// test parks forever instead of acting.
+let runId = 0;
+
+/** `userEvent.setup()` that stops acting as soon as its test has ended. */
+function makeUser() {
+  const mine = runId;
+  const base = userEvent.setup();
+  const park = () => new Promise<void>(() => {});
+  return {
+    click: (element: Element) =>
+      runId === mine ? base.click(element) : park(),
+    type: (element: Element, text: string) =>
+      runId === mine ? base.type(element, text) : park(),
+  };
+}
+
+beforeEach(() => {
+  runId += 1;
+});
+
 afterEach(() => {
+  // The test just finished (or timed out): its user object is inert from here.
+  runId += 1;
   cleanup();
   vi.restoreAllMocks();
   delete window.Telegram;
 });
 
-describe("ready chat shell", () => {
+// 15s per test, not vitest's 5s: under full-suite + concurrent-run load these
+// tests took up to 1.8s here (4-way CPU contention) and up to 4.4x their own
+// baseline, and a swapped-out box stalls them for seconds. Each assertion keeps
+// its own bound (findBy/waitFor), so this only bounds a genuinely hung test.
+describe("ready chat shell", { timeout: 15_000 }, () => {
   it("renders the top bar, thread and composer", async () => {
     setTelegram("auth_date=1&hash=abc");
     mockReadyFetch(() => undefined);
@@ -96,7 +133,7 @@ describe("ready chat shell", () => {
   });
 
   it("loads a conversation's history when it is selected", async () => {
-    const user = userEvent.setup();
+    const user = makeUser();
     setTelegram("auth_date=1&hash=abc");
     mockReadyFetch((url) => {
       if (url === "/api/conversations/c_old") {
@@ -126,7 +163,7 @@ describe("ready chat shell", () => {
   });
 
   it("creates a conversation, switches to it, and clears the thread on new chat", async () => {
-    const user = userEvent.setup();
+    const user = makeUser();
     setTelegram("auth_date=1&hash=abc");
     const created: Conversation = {
       id: "c_fresh",
@@ -180,7 +217,7 @@ describe("ready chat shell", () => {
   // Fix round 2: a slow history load for a no-longer-selected conversation must
   // not overwrite the thread of the conversation selected after it.
   it("drops a stale history response when conversations are switched quickly", async () => {
-    const user = userEvent.setup();
+    const user = makeUser();
     setTelegram("auth_date=1&hash=abc");
 
     const slowBeta = deferred<Response>();
@@ -244,7 +281,7 @@ describe("ready chat shell", () => {
   // Fix round 2 (M2): a `404 not_found` from a send drops the stale id per
   // §8(b) — no generic failure alert — and the thread is cleared.
   it("drops a stale conversation on not_found without a generic alert", async () => {
-    const user = userEvent.setup();
+    const user = makeUser();
     setTelegram("auth_date=1&hash=abc");
 
     let listVersion = 0;
@@ -300,7 +337,7 @@ describe("ready chat shell", () => {
   // Fix round 1 (review I1): switching conversations mid-stream must not let a
   // late frame from the old conversation commit into the new thread.
   it("ignores a late delta from the previous conversation after switching", async () => {
-    const user = userEvent.setup();
+    const user = makeUser();
     setTelegram("auth_date=1&hash=abc");
 
     // A hand-driven Beta stream, so a frame can arrive after the switch.

@@ -7,7 +7,11 @@
 // healthcheck goes green while every request 500s.
 //
 // Contract (READY-ROUTE-SPEC.md):
-// - 200 only when every required variable is present and non-empty.
+// - 200 only when every required variable is present and non-empty. In
+//   production that includes `APP_ORIGIN`: unset, the CSRF guard (`isOwnOrigin`
+//   in lib/route-helpers.ts) silently degrades to the request's `Host`, which is
+//   attacker-controlled behind a proxy, so a container must not be declared
+//   ready while the pin is off. Dev and test stay unpinned on purpose.
 // - 503 otherwise, naming the missing variables and never their values.
 // - `Cache-Control: no-store` on every branch, so a stale snapshot can never
 //   report a readiness that is no longer true.
@@ -34,6 +38,13 @@ import { connection, NextResponse } from "next/server";
  */
 const REQUIRED_ENV = ["ORDO_API_URL", "ORDO_API_KEY"] as const;
 
+/**
+ * Required only when `NODE_ENV === "production"`. Read at call time, not at
+ * module load: a module-level decision would freeze whatever the build machine
+ * had, and the healthcheck runs in the deployed container.
+ */
+const REQUIRED_ENV_IN_PRODUCTION = ["APP_ORIGIN"] as const;
+
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 export async function GET() {
@@ -41,7 +52,11 @@ export async function GET() {
   // is constructed.
   await connection();
 
-  const missing = REQUIRED_ENV.filter((name) => !process.env[name]?.trim());
+  const required =
+    process.env.NODE_ENV === "production"
+      ? [...REQUIRED_ENV, ...REQUIRED_ENV_IN_PRODUCTION]
+      : REQUIRED_ENV;
+  const missing = required.filter((name) => !process.env[name]?.trim());
 
   if (missing.length > 0) {
     return NextResponse.json({ ready: false, missing }, { status: 503, headers: NO_STORE });

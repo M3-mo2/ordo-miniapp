@@ -480,6 +480,244 @@ describe("useChatStream", () => {
     controller.close();
   });
 
+  it("escalates a 403 banned from /stop instead of ending as stopped", async () => {
+    // docs/miniapp-api.md 4 lists `403 banned` among the stop route's errors,
+    // and 3 `banned` says no path may answer it with a retry or with silence.
+    // The stop fetch used to ignore its response, so a ban arriving here left
+    // the shell live over a "Stopped." turn and only the next send showed the
+    // blocked screen.
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
+      },
+    });
+    setFetch((url) => {
+      if (url.includes("/stop")) return jsonResponse({ code: "banned" }, 403);
+      if (url.includes("/messages"))
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "d0 ",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    // The ban wins over "stopped": the shell must be able to unmount, and the
+    // partial text stays where it was rather than being rewritten.
+    expect(result.current.error).toBe("banned");
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "d0 ",
+    });
+
+    controller.close();
+  });
+
+  it("escalates a 404 not_found from /stop so the shell drops the stale id", async () => {
+    // 4 pins this route's 404 to "ownership is enforced (404 for a foreign
+    // conversation)": the id is not usable, which is exactly the send path's
+    // 8(b) case. Ending as "Stopped." kept a dead conversation on screen; the
+    // error now carries the code so the shell runs the same drop.
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
+      },
+    });
+    setFetch((url) => {
+      if (url.includes("/stop")) return jsonResponse({ code: "not_found" }, 404);
+      if (url.includes("/messages"))
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "d0 ",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(result.current.error).toBe("not_found");
+    expect(result.current.streaming).toBe(false);
+    // The partial answer stays: the shell, not the hook, owns the drop.
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "d0 ",
+    });
+
+    controller.close();
+  });
+
+  it("escalates a 401 bad_session from /stop for the one re-exchange", async () => {
+    // 3 `bad_session`: "Re-exchange via POST /api/session, then retry once."
+    // A send routes this code to refresh(); a stop that answered "Stopped."
+    // left the dead cookie in place until the next interaction.
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
+      },
+    });
+    setFetch((url) => {
+      if (url.includes("/stop"))
+        return jsonResponse({ code: "bad_session" }, 401);
+      if (url.includes("/messages"))
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "d0 ",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(result.current.error).toBe("bad_session");
+    expect(result.current.streaming).toBe(false);
+
+    controller.close();
+  });
+
+  it("a stop 401 bad_api_key stays a best-effort stop", async () => {
+    // 3 says `bad_api_key` is a server misconfiguration: there is nothing the
+    // user can act on. Escalating every readable code would surface it.
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
+      },
+    });
+    setFetch((url) => {
+      if (url.includes("/stop"))
+        return jsonResponse({ code: "bad_api_key" }, 401);
+      if (url.includes("/messages"))
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "d0 ",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(result.current.error).toBe("stopped");
+    expect(result.current.streaming).toBe(false);
+
+    controller.close();
+  });
+
+  it("a stop 403 without a readable code is not treated as a ban", async () => {
+    // A bare 403 cannot separate `banned` from `forbidden`; guessing a ban from
+    // the status alone would mislabel a config refusal as a blocked account.
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
+      },
+    });
+    setFetch((url) => {
+      if (url.includes("/stop"))
+        return new Response("<html>nope</html>", {
+          status: 403,
+          headers: { "content-type": "text/html" },
+        });
+      if (url.includes("/messages"))
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "d0 ",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(result.current.error).toBe("stopped");
+    expect(result.current.streaming).toBe(false);
+
+    controller.close();
+  });
+
   it("ignores a done after an error (single terminal frame)", async () => {
     setFetch((url) => {
       if (url.includes("/messages")) {
@@ -886,5 +1124,134 @@ describe("useChatStream — stale turn isolation (Fix round 1)", () => {
     expect(result.current.streaming).toBe(false);
     expect(callsTo(fetchMock, "/messages")).toHaveLength(2);
     first.close();
+  });
+});
+
+describe("a stop answered after the turn ended on its own", () => {
+  it("still carries a bad_session to the shell's recovery (N9)", async () => {
+    // N9: the stop answer lands *after* the turn's own `done` frame. The old
+    // guard returned on `terminalRef.current`, so the code was dropped and the
+    // shell kept a dead session behind a finished answer — it looked like
+    // success, and the swallowed next send showed nothing.
+    //
+    // The narrow rule: a superseded turn stays untouched (the test below), but
+    // this turn's own stale session is still stale after it ended.
+    const turn = manualSse();
+    let resolveStop!: (r: Response) => void;
+    const stopGate = new Promise<Response>((resolve) => {
+      resolveStop = resolve;
+    });
+
+    setFetch((url) => {
+      if (url.includes("/stop")) return stopGate as unknown as Response;
+      if (url.includes("/messages")) return turn.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+
+    act(() => {
+      turn.push('event: delta\ndata: {"t":"d0 "}\n\n');
+      turn.push('event: done\ndata: {"reply":"final answer"}\n\n');
+    });
+
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "final answer",
+      }),
+    );
+    // The turn is over: no streaming flag, no error yet.
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.error).toBeUndefined();
+
+    // The answer shows up now, after the turn already ended.
+    await act(async () => {
+      const stopping = result.current.stop();
+      resolveStop(jsonResponse({ code: "bad_session" }, 401));
+      await stopping;
+    });
+
+    expect(result.current.error).toBe("bad_session");
+    expect(result.current.streaming).toBe(false);
+    // The finished answer is not rewritten by the late stop.
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "final answer",
+    });
+
+    // The hook aborted the reader, which cancelled the stream: nothing to
+    // close here (closing twice throws).
+  });
+
+  it("leaves a newer turn alone when the stop answers late", async () => {
+    // The guard that must survive the narrow fix: a stop from a turn the user
+    // already left cannot re-enter recovery under the turn that replaced it.
+    const first = manualSse();
+    const second = manualSse();
+    let messages = 0;
+    let resolveStop!: (r: Response) => void;
+    const stopGate = new Promise<Response>((resolve) => {
+      resolveStop = resolve;
+    });
+
+    const fetchMock = setFetch((url) => {
+      if (url.includes("/stop")) return stopGate as unknown as Response;
+      if (url.includes("/messages")) {
+        messages += 1;
+        return messages === 1 ? first.response : second.response;
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("one");
+    });
+    act(() => {
+      first.push('event: delta\ndata: {"t":"one "}\n\n');
+      first.push('event: done\ndata: {"reply":"one reply"}\n\n');
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "one reply",
+      }),
+    );
+
+    // The stop is still in flight while the next turn starts.
+    let stopping!: Promise<void>;
+    act(() => {
+      stopping = result.current.stop();
+    });
+    await act(async () => {
+      void result.current.send("two");
+    });
+    expect(callsTo(fetchMock, "/messages")).toHaveLength(2);
+
+    await act(async () => {
+      resolveStop(jsonResponse({ code: "bad_session" }, 401));
+      await stopping;
+    });
+
+    // The stale answer must not touch the live turn.
+    expect(result.current.error).toBeUndefined();
+    expect(result.current.streaming).toBe(true);
+
+    await act(async () => {
+      second.push('event: done\ndata: {"reply":"two reply"}\n\n');
+    });
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "two reply",
+    });
+
+    // Both readers are done: the hook aborted the first and the second ended
+    // on its own `done` frame.
   });
 });

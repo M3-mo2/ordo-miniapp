@@ -76,6 +76,13 @@ export type UseChatStreamResult = {
    * late frame inert. The page calls this before clearing the thread.
    */
   cancel: () => void;
+  /**
+   * Ends the in-flight turn with a terminal code that came from outside the
+   * stream — an upload's 403 `banned`, say — so the shell renders the matching
+   * screen instead of leaving a live composer over a decision a retry cannot
+   * change.
+   */
+  fail: (code: string) => void;
   /** Replaces the thread (the page loads history on conversation switch). */
   setMessages: (messages: ChatMessage[]) => void;
 };
@@ -172,6 +179,14 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     // Cancelling is not a user-visible failure.
     if (mountedRef.current) setError(undefined);
   }, [abandonTurn]);
+
+  const fail = useCallback(
+    (code: string) => {
+      abandonTurn();
+      if (mountedRef.current) setError(code);
+    },
+    [abandonTurn],
+  );
 
   const send = useCallback(
     async (
@@ -401,22 +416,71 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     if (!cid) return;
     const myGen = generationRef.current;
 
+    // The stop answer is normally best-effort: a failed stop still ends the
+    // turn locally, because the user asked to stop. A refusal the client can
+    // understand is not a transport error, and 4 lists these among the route's
+    // errors:
+    //   - `403 banned` is a decision (3 `banned`: "No path may answer it with
+    //     a retry or with silence"), so it escalates even when the turn has
+    //     already ended: the shell must go.
+    //   - `401 bad_session` and `404 not_found` are a stale session and a stale
+    //     conversation id. A send routes both to recovery (3 `bad_session`:
+    //     one re-exchange; 8(b): drop the id); stop answering "Stopped." left
+    //     a dead shell until the next interaction. The shell already owns those
+    //     effects, so the error only has to carry the code.
+    // The route forwards Ordo's envelope verbatim, so the code is readable here.
+    let code: string | undefined;
     try {
-      await fetch(`/api/conversations/${cid}/stop`, {
+      const res = await fetch(`/api/conversations/${cid}/stop`, {
         method: "POST",
         credentials: "include",
       });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as {
+          code?: string;
+        } | null;
+        code = body?.code;
+      }
     } catch {
       // A failed stop request still ends the turn locally; the user asked to
       // stop and the server stop signal is best-effort.
     }
 
-    // The turn was already ended or the conversation changed while the stop
-    // request was in flight: leave the newer state alone.
-    if (myGen !== generationRef.current || terminalRef.current) return;
+    // A ban terminates the session, not just this turn, so it escalates even
+    // if the turn has already ended: the shell must go. `fail` aborts the
+    // reader and clears the streaming flag before setting the code, so nothing
+    // keeps running behind the blocked screen. No refresh(): /api/me does not
+    // know about the ban, answers 200, and would put the composer back.
+    if (code === "banned") {
+      fail("banned");
+      return;
+    }
 
-    // End the turn as stopped, keeping the partial text visible (docs §5(c)),
-    // and abort the reader so its remaining frames are inert.
+    // A newer turn superseded this one while the stop was in flight: its state
+    // is not ours to touch.
+    if (myGen !== generationRef.current) return;
+
+    // This turn ended on its own before the stop answer arrived (a final `done`
+    // frame, or the user's stop landing second). `banned` already escalated
+    // above because it ends the session, not the turn; a stale session or a
+    // stale conversation id is still stale after the turn ends, so carry the
+    // code to the shell's recovery instead of swallowing it (N9). Anything
+    // else is the ended turn's own state and stays untouched.
+    if (terminalRef.current) {
+      if (
+        mountedRef.current &&
+        (code === "bad_session" || code === "not_found")
+      ) {
+        setError(code);
+      }
+      return;
+    }
+
+    // End the turn locally, keeping the partial text visible (docs §5(c)), and
+    // abort the reader so its remaining frames are inert. The error carries the
+    // recovery for a stale session or conversation; anything else — including
+    // `401 bad_api_key`, a server misconfiguration the user cannot act on — is
+    // an ordinary best-effort stop.
     abortRef.current?.abort();
     abortRef.current = null;
     generationRef.current += 1;
@@ -427,9 +491,22 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     commitLiveTools([]);
     if (mountedRef.current) {
       setStreaming(false);
-      setError("stopped");
+      setError(
+        code === "bad_session" || code === "not_found" ? code : "stopped",
+      );
     }
-  }, [cid, commitThinking, commitLiveTools]);
+  }, [cid, commitThinking, commitLiveTools, fail]);
 
-  return { messages, thinking, liveTools, streaming, error, send, stop, cancel, setMessages };
+  return {
+    messages,
+    thinking,
+    liveTools,
+    streaming,
+    error,
+    send,
+    stop,
+    cancel,
+    fail,
+    setMessages,
+  };
 }

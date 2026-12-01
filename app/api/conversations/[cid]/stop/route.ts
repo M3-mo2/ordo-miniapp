@@ -2,24 +2,13 @@
 // (docs/miniapp-api.md §4 "POST /api/conversations/{cid}/stop").
 // Request body: none. Ownership is enforced by Ordo (404 for a foreign id).
 //
-// The `cid` is validated before it reaches the outbound path (lib/cid.ts).
-// Order is session → id, matching the other `{cid}` routes: §3's 401 first.
+// The `cid` is validated before it reaches the outbound path (lib/cid.ts). The
+// order is guard → session → id, and it is the pipeline's: this handler used to
+// read the session first, so a cross-site POST got 401 (no session) or 404
+// (foreign cid) while the same request to /messages got 403 — one rule, two
+// answers. 69810e5 fixed this file; the refactor deletes the copy so the next
+// route cannot answer a fourth way.
 
-import { NextResponse, type NextRequest } from "next/server";
-import { badSession, proxyJson } from "@/lib/route-helpers";
-import { readSession } from "@/lib/session";
-import { encodeCid } from "@/lib/cid";
+import { proxyJsonForCid } from "@/lib/route-pipeline";
 
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ cid: string }> },
-) {
-  if (readSession(req) === null) return badSession();
-
-  const { cid } = await params;
-  const safeCid = encodeCid(cid);
-  if (safeCid === null) {
-    return NextResponse.json({ code: "not_found" }, { status: 404 });
-  }
-  return proxyJson(`/api/conversations/${safeCid}/stop`, req, { method: "POST" });
-}
+export const POST = proxyJsonForCid("/stop", { method: "POST" });

@@ -3,80 +3,94 @@
 // docs/miniapp-api.md §6: the browser cannot call Ordo's uploads route directly
 // (no CORS, and the service key is server-only). This route reads the session
 // cookie, parses the incoming `multipart/form-data` (field `file`), and forwards
-// it to Ordo `POST /api/conversations/{cid}/uploads` server-to-server via
-// `ordoFetch`'s `init` passthrough.
+// it to Ordo `POST /api/conversations/{cid}/uploads` with the service key.
 //
-// The `Content-Type` header is deliberately **not** set: `fetch` derives the
-// multipart boundary from the `FormData` body, and pinning the header would
-// corrupt the request (Ruling F7).
-//
-// Errors are the §3 `{ code }` envelope:
-//   - a missing cookie → 401 `{ code: "bad_session" }` **without** calling Ordo,
-//   - a malformed id → 404 `{ code: "not_found" }` **without** calling Ordo,
-//   - an `OrdoError` (unsupported_file_type 400, file_too_large 413,
-//     no_file 400, not_subscribed/no_balance 403, not_found 404, …) → Ordo's
-//     status + body verbatim,
-//   - any non-Ordo failure (network, missing env) → 502 `{ code: "error" }`.
-//
-// Order is session → id, matching the other `{cid}` routes.
-//
-// Next 16 dynamic params: the second handler arg is `{ params: Promise<...> }`
-// and must be awaited (matches the other [cid] routes).
+// The guard → session → id → media type → capped body order is the pipeline's
+// (`withRoute`), including the answer to "a chunked body declares no length":
+// the form is parsed *through* the cap, never buffered by `req.formData()` and
+// checked afterwards.
 
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse } from "next/server";
 import { OrdoError } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
-import { readSession } from "@/lib/session";
-import { badSession } from "@/lib/route-helpers";
-import { encodeCid } from "@/lib/cid";
+import {
+  badUpload,
+  errorBody,
+  fileTooLarge,
+  isSafeUploadName,
+  MAX_MULTIPART_SLACK_BYTES,
+  MAX_UPLOAD_BYTES,
+  NO_STORE,
+  uploadedBytes,
+} from "@/lib/route-helpers";
+import { withRoute } from "@/lib/route-pipeline";
 
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ cid: string }> },
-): Promise<Response> {
-  const session = readSession(req);
-  if (session === null) {
-    return badSession();
-  }
-
-  const { cid } = await params;
-  const safeCid = encodeCid(cid);
-  if (safeCid === null) {
-    return NextResponse.json({ code: "not_found" }, { status: 404 });
-  }
-
-  // Parse the incoming multipart body and forward it unchanged. A body that is
-  // not valid multipart cannot be forwarded; an empty form is sent instead so
-  // Ordo answers its documented `400 no_file` rather than this route inventing
-  // a different failure.
-  let form: FormData;
-  try {
-    form = await req.formData();
-  } catch {
-    form = new FormData();
-  }
-
-  let data: unknown;
-  try {
-    data = await ordoFetch(`/api/conversations/${safeCid}/uploads`, {
-      method: "POST",
-      session,
-      init: { body: form },
-    });
-  } catch (error) {
-    if (error instanceof OrdoError) {
-      // Ordo's body already is the `{ code, ... }` envelope (§3); keep any
-      // extra fields (`channels` on `not_subscribed`) as-is.
-      return NextResponse.json(error.payload ?? { code: error.code }, {
-        status: error.status,
-      });
+export const POST = withRoute(
+  {
+    cid: true,
+    body: { kind: "multipart", limit: MAX_UPLOAD_BYTES + MAX_MULTIPART_SLACK_BYTES },
+  },
+  async ({ session, cid, body: form }) => {
+    // A body that is not valid multipart cannot be forwarded; an empty form is
+    // sent instead so Ordo answers its documented `400 no_file` rather than this
+    // route inventing a different failure.
+    if (uploadedBytes(form) > MAX_UPLOAD_BYTES) {
+      // Nothing is forwarded: Ordo would only repeat this answer after we had
+      // already paid for the upload twice.
+      return fileTooLarge();
     }
-    console.error(
-      `POST /api/conversations/${safeCid}/uploads: Ordo proxy call failed`,
-      error,
-    );
-    return NextResponse.json({ code: "error" }, { status: 502 });
-  }
 
-  return NextResponse.json(data ?? null, { status: 200 });
-}
+    // S-7: every file part's name is forwarded to Ordo with the service key, so
+    // every one of them is checked — not just the part named `file`. A body can
+    // carry further file parts, and they used to travel unchanged: `file2;
+    // filename="../../etc/passwd"` reached Ordo even when `file` itself was
+    // clean.
+    //
+    // An unsafe name is rejected, never renamed: a silent rename would make the
+    // name the user sees differ from the name Ordo stores. A second upload part
+    // is refused rather than dropped — the client sends exactly one `file`, so
+    // an extra one is a body we cannot vouch for, and dropping it silently would
+    // hide that from whoever has to debug the upload.
+    //
+    // Refusing keeps the body forwarded unchanged (`init: { body: form }`), so
+    // the invariant is simple: what reaches Ordo is exactly what a client sent,
+    // and it carries no file part this route did not look at.
+    let uploadParts = 0;
+    for (const [name, value] of form.entries()) {
+      if (typeof value === "string") continue;
+      if (!isSafeUploadName(value.name)) return badUpload();
+      uploadParts += 1;
+      if (name !== "file" || uploadParts > 1) return badUpload();
+    }
+
+    let data: unknown;
+    try {
+      data = await ordoFetch(`/api/conversations/${cid}/uploads`, {
+        method: "POST",
+        session,
+        init: { body: form },
+      });
+    } catch (error) {
+      if (error instanceof OrdoError) {
+        // S-10: re-emit the §3 envelope, not Ordo's body verbatim.
+        return NextResponse.json(errorBody(error), {
+          status: error.status,
+          headers: NO_STORE,
+        });
+      }
+      console.error(
+        `POST /api/conversations/${cid}/uploads: Ordo proxy call failed`,
+        error,
+      );
+      return NextResponse.json(
+        { code: "error" },
+        { status: 502, headers: NO_STORE },
+      );
+    }
+
+    return NextResponse.json(data ?? null, {
+      status: 200,
+      headers: NO_STORE,
+    });
+  },
+);

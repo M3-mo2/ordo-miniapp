@@ -147,6 +147,54 @@ describe("Composer document upload", () => {
     expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
   });
 
+  it("names a 403 forbidden as a misconfiguration, not a retry", async () => {
+    const user = userEvent.setup();
+    const onUploadFile = vi.fn(async () => {
+      throw new UploadError("forbidden", 403);
+    });
+    const { onSend } = renderComposer({ onUploadFile });
+
+    await user.upload(fileInput(), makeFile("hello"));
+
+    // The route refused before it looked at the file (wrong APP_ORIGIN, §3), so
+    // the pick cannot succeed on a second try — say what is actually wrong.
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "This app is misconfigured — the request was refused before it was sent. Reopen it from Telegram.",
+      ),
+    );
+    expect(toast.error).not.toHaveBeenCalledWith(
+      expect.stringMatching(/try again|couldn't upload/i),
+    );
+    expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("answers a 403 banned with the blocked copy, never a retry", async () => {
+    const user = userEvent.setup();
+    const onUploadFile = vi.fn(async () => {
+      throw new UploadError("banned", 403);
+    });
+    const { onSend } = renderComposer({ onUploadFile });
+
+    await user.upload(fileInput(), makeFile("hello"));
+
+    // docs §3 `banned`: a decision about the account, not about this file. The
+    // shell replaces itself with the blocked screen (lib/refusal.ts BLOCKED_COPY);
+    // this toast is what the composer can say meanwhile, and a retry line here
+    // would promise a second attempt the server will refuse again.
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "This account's access to the bot was removed. Retrying will not help — contact the bot's operator.",
+      ),
+    );
+    expect(toast.error).not.toHaveBeenCalledWith(
+      expect.stringMatching(/try again|couldn't upload/i),
+    );
+    expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("limits the picker to documents (no image/*)", () => {
     renderComposer();
 

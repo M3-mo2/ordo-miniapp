@@ -27,7 +27,7 @@ function request(
   const { method = "GET", withSession = true } = options;
   return new NextRequest(`http://localhost${path}`, {
     method,
-    headers: withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}` } : {},
+    headers: withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}`, "sec-fetch-site": "same-origin" } : {},
   });
 }
 
