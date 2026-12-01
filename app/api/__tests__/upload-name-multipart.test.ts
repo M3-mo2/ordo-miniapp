@@ -79,9 +79,15 @@ describe("uploads: the multipart filename", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  // QA's five, verbatim: the encoded-traversal and NUL names are the ones their
+  // file added, and the unit test only reached them indirectly (the encoded form
+  // fails on `..`, the NUL on the C0 check), so both are pinned here, at the
+  // route that forwards the name.
   const hostile = [
     "../../etc/passwd",
+    "..%2F..%2Fapi%2Fme",
     "..\\..\\windows\\win.ini",
+    "a\0b",
     "../",
     "a".repeat(300),
   ];
