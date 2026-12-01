@@ -7,11 +7,11 @@
 // arrive rather than after the turn ends.
 //
 // The guard → session → id → media type → capped body order is the pipeline's
-// (`withRoute`), not this file's. It was written by hand here once, and both of
-// the Highs QA found in this route lived in that hand-written copy: the session
-// was read before the cross-site guard (so one rule answered 401 where /stop
-// answered 403), and the body was read through `req.json()` after a declared
-// length that a chunked request never sends.
+// (`withRoute`), not this file's. It was hand-written here once, and it drifted
+// twice in that copy: the cross-site guard arrived in b0975c5 and the capped
+// read in bd73673, both ancestors of the parent of this branch, so the parent
+// was already correct — what this change removes is the copy, not a defect in
+// this file. A route that cannot write the order cannot answer a fourth way.
 
 import { NextResponse } from "next/server";
 import { OrdoError } from "@/lib/types";

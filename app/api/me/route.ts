@@ -3,7 +3,7 @@
 // Thin authenticated proxy: only the balance is returned. The cookie check, the
 // cross-site guard and Ordo's error mapping are the pipeline's
 // (`lib/route-pipeline.ts`), so the route is one line and cannot drift from the
-// other five.
+// other six.
 
 import { proxyJson } from "@/lib/route-pipeline";
 

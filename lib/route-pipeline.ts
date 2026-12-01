@@ -333,7 +333,7 @@ export async function forwardJson(
  * `proxyJson(path, req)` used to be a function the route called; the route's
  * own export is now the pipeline's output, so this returns that export. Every
  * `GET`/`POST` that forwards without a body is one of these (now 7 exports
- * across 5 route files), and none of them can get the order wrong.
+ * across 6 route files), and none of them can get the order wrong.
  */
 export function proxyJson(
   path: string,
