@@ -521,7 +521,9 @@ export async function readFormDataCapped(
     return { ok: true, form: new FormData() };
   }
   try {
-    const form = await new Response(body.bytes, {
+    // `Response` wants a `BodyInit`; the array owns its whole buffer, and the
+    // DOM lib types `Uint8Array.buffer` as `ArrayBufferLike`, so say so.
+    const form = await new Response(body.bytes.buffer as ArrayBuffer, {
       headers: { "content-type": contentType },
     }).formData();
     return { ok: true, form };
