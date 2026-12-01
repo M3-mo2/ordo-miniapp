@@ -1,5 +1,5 @@
-import { render, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import { MessageResponse } from "@/components/ai-elements/message";
 
 // The markdown security story rests on Streamdown's DEFAULTS (hast-util-sanitize
@@ -17,6 +17,12 @@ import { MessageResponse } from "@/components/ai-elements/message";
 // Every document pairs the hostile value with a safe https image on purpose: the
 // safe image is the render barrier, so "no <img> for the hostile one" cannot pass
 // just because nothing rendered yet.
+
+// vitest.config.ts does not set `globals: true`, so @testing-library/react
+// never registers its automatic cleanup (it only self-installs when a global
+// afterEach exists). Every rendered tree would otherwise stay attached to
+// document.body for the rest of this file.
+afterEach(() => cleanup());
 
 const GOOD = "https://cdn.example.test/a.png";
 const GOOD_IMG = `![ok](${GOOD})`;
