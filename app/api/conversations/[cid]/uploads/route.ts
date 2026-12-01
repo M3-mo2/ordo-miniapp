@@ -37,7 +37,7 @@ import {
   MAX_UPLOAD_BYTES,
   rejectCrossSite,
   rejectNonMultipartBody,
-  rejectOversizedBody,
+  readFormDataCapped,
   uploadedBytes,
 } from "@/lib/route-helpers";
 import { encodeCid } from "@/lib/cid";
@@ -66,26 +66,21 @@ export async function POST(
   const wrongType = rejectNonMultipartBody(req);
   if (wrongType !== null) return wrongType;
 
-  // S-4: refuse on the declared length before `formData()` buffers anything,
-  // then re-check the parsed parts — a chunked request declares no length, and
-  // a client can lie about one.
-  const oversized = rejectOversizedBody(
+  // S-4: refuse on the declared length before anything is buffered, and read
+  // the stream through the same cap — a chunked request declares no length, and
+  // a client can lie about one. `req.formData()` alone would buffer an
+  // unbounded body before the handler could stop it.
+  const parsedForm = await readFormDataCapped(
     req,
     MAX_UPLOAD_BYTES + MAX_MULTIPART_SLACK_BYTES,
-    "upload",
   );
-  if (oversized !== null) return oversized;
+  if (!parsedForm.ok) return parsedForm.response;
 
-  // Parse the incoming multipart body and forward it unchanged. A body that is
-  // not valid multipart cannot be forwarded; an empty form is sent instead so
-  // Ordo answers its documented `400 no_file` rather than this route inventing
-  // a different failure.
-  let form: FormData;
-  try {
-    form = await req.formData();
-  } catch {
-    form = new FormData();
-  }
+  // The incoming multipart body, forwarded unchanged. A body that is not valid
+  // multipart cannot be forwarded; an empty form is sent instead so Ordo
+  // answers its documented `400 no_file` rather than this route inventing a
+  // different failure.
+  const form = parsedForm.form;
 
   // S-7: the file part's own name is forwarded to Ordo with the service key.
   // Reject an unsafe one — never rename it: a silent rename would make the name

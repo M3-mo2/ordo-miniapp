@@ -21,9 +21,9 @@ import {
   MAX_INIT_DATA_CHARS,
   MAX_JSON_BYTES,
   payloadTooLarge,
+  readJsonCapped,
   rejectCrossSite,
   rejectNonJsonBody,
-  rejectOversizedBody,
 } from "@/lib/route-helpers";
 import { clearSessionCookie, setSessionCookie } from "@/lib/session";
 
@@ -57,12 +57,11 @@ type InitDataResult =
 
 /** Validates the body shape, and the size of the `initData` string. */
 async function readInitData(req: NextRequest): Promise<InitDataResult> {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return { ok: false, oversized: false };
-  }
+  // S-4: `req.json()` would buffer a chunked body of any size before the
+  // `initData` length check could run, so the body is read through the cap.
+  const capped = await readJsonCapped(req, MAX_JSON_BYTES);
+  if (!capped.ok) return { ok: false, oversized: true };
+  const body = capped.value;
   const initData = (body as { initData?: unknown } | null)?.initData;
   if (typeof initData !== "string" || initData.length === 0) {
     return { ok: false, oversized: false };
@@ -89,10 +88,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const wrongType = rejectNonJsonBody(req);
   if (wrongType !== null) return wrongType;
 
-  // S-4: refuse an oversize body before `req.json()` buffers it.
-  const oversized = rejectOversizedBody(req, MAX_JSON_BYTES, "json");
-  if (oversized !== null) return oversized;
-
+  // S-4: the body is read through the cap inside `readInitData`.
   const parsed = await readInitData(req);
   if (!parsed.ok) {
     // A 413 must NOT clear the cookie: signing the user out for sending an

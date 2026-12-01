@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST as messagesPost } from "@/app/api/conversations/[cid]/messages/route";
 import { SESSION_COOKIE } from "@/lib/session";
-import { MAX_JSON_BYTES } from "@/lib/route-helpers";
+import {
+  MAX_JSON_BYTES,
+  MAX_MULTIPART_SLACK_BYTES,
+  MAX_UPLOAD_BYTES,
+} from "@/lib/route-helpers";
+import { POST as sessionPost } from "@/app/api/session/route";
+import { POST as uploadsPost } from "@/app/api/conversations/[cid]/uploads/route";
 
 // S-4, the residual case — a body that declares no length.
 //
@@ -71,6 +77,25 @@ function turnRequest(body: ReadableStream<Uint8Array>): NextRequest {
   } as unknown as NextRequestInit);
 }
 
+/** A chunked POST with no `Content-Length`, which is the case under test. */
+function streamRequest(
+  path: string,
+  contentType: string,
+  body: ReadableStream<Uint8Array>,
+  cookie?: string,
+): NextRequest {
+  return new NextRequest(`http://localhost${path}`, {
+    method: "POST",
+    headers: {
+      "content-type": contentType,
+      "sec-fetch-site": "same-origin",
+      ...(cookie === undefined ? {} : { cookie }),
+    },
+    body,
+    duplex: "half",
+  } as unknown as NextRequestInit);
+}
+
 beforeEach(() => {
   vi.stubEnv("ORDO_API_URL", ORDO_URL);
   vi.stubEnv("ORDO_API_KEY", API_KEY);
@@ -109,6 +134,59 @@ describe("JSON body cap: a body that declares no length", () => {
 
       expect(res.status).toBe(200);
       expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
+describe("multipart body cap: a body that declares no length", () => {
+  const CAP = MAX_UPLOAD_BYTES + MAX_MULTIPART_SLACK_BYTES;
+
+  function uploadStream(): ReadableStream<Uint8Array> {
+    const boundary = "----ordoUndeclaredBoundary";
+    const body =
+      `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="file"; filename="big.txt"\r\n` +
+      `Content-Type: text/plain\r\n\r\n` +
+      `${"a".repeat(CAP + 1024)}\r\n` +
+      `--${boundary}--\r\n`;
+    return chunked(body);
+  }
+
+  it.skipIf(!STREAM_BODY_SUPPORTED)(
+    "413s a chunked upload past the cap, without calling Ordo",
+    async () => {
+      const res = await uploadsPost(
+        streamRequest(
+          "/api/conversations/c1/uploads",
+          "multipart/form-data; boundary=----ordoUndeclaredBoundary",
+          uploadStream(),
+          `${SESSION_COOKIE}=${TOKEN}`,
+        ),
+        context("c1"),
+      );
+
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ code: "file_too_large" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("session body cap: a body that declares no length", () => {
+  it.skipIf(!STREAM_BODY_SUPPORTED)(
+    "413s a chunked sign-in body past the cap, without calling Ordo",
+    async () => {
+      const res = await sessionPost(
+        streamRequest(
+          "/api/session",
+          "application/json",
+          chunked(JSON.stringify({ initData: "a".repeat(MAX_JSON_BYTES) })),
+        ),
+      );
+
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ code: "bad_request" });
+      expect(fetchMock).not.toHaveBeenCalled();
     },
   );
 });

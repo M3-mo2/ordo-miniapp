@@ -387,6 +387,70 @@ export type CappedJson =
   | { ok: true; value: unknown }
   | { ok: false; response: NextResponse };
 
+/** The body's bytes, bounded by `limit`, or the 413 that refuses it. */
+type CappedBytes =
+  | { ok: true; bytes: Uint8Array | null }
+  | { ok: false; response: NextResponse };
+
+/**
+ * Pulls `req.body` through `limit` bytes, refusing the moment it crosses.
+ *
+ * `rejectOversizedBody` only reads `Content-Length`, which a chunked request
+ * does not send — and `req.json()`/`req.formData()` would then buffer the whole
+ * body before the handler could look at it. This reads the stream itself,
+ * counts, and cancels at the cap, so the memory one request can claim is
+ * bounded by `limit` however it declared itself.
+ *
+ * `bytes: null` means there was no body at all, or the stream broke off; both
+ * are forwarded as an empty body so Ordo answers with its documented refusal
+ * rather than this side inventing one.
+ */
+async function readBodyCapped(
+  req: NextRequest,
+  limit: number,
+  cap: "upload" | "json",
+): Promise<CappedBytes> {
+  const declared = rejectOversizedBody(req, limit, cap);
+  if (declared !== null) return { ok: false, response: declared };
+
+  const stream = req.body;
+  if (stream === null) return { ok: true, bytes: null };
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    let step = await reader.read();
+    while (!step.done) {
+      const chunk = step.value;
+      if (chunk !== undefined) {
+        total += chunk.byteLength;
+        if (total > limit) {
+          void reader.cancel().catch(() => {});
+          return {
+            ok: false,
+            response: cap === "upload" ? fileTooLarge() : payloadTooLarge(),
+          };
+        }
+        chunks.push(chunk);
+      }
+      step = await reader.read();
+    }
+  } catch {
+    return { ok: true, bytes: null };
+  }
+
+  if (total === 0) return { ok: true, bytes: null };
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes };
+}
+
 /**
  * Reads a JSON body through `limit` bytes, refusing it the moment it crosses.
  *
@@ -403,43 +467,15 @@ export async function readJsonCapped(
   req: NextRequest,
   limit: number,
 ): Promise<CappedJson> {
-  const declared = rejectOversizedBody(req, limit, "json");
-  if (declared !== null) return { ok: false, response: declared };
+  const body = await readBodyCapped(req, limit, "json");
+  if (!body.ok) return { ok: false, response: body.response };
+  if (body.bytes === null) return { ok: true, value: {} };
 
-  const stream = req.body;
-  if (stream === null) return { ok: true, value: {} };
-
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
   try {
-    let step = await reader.read();
-    while (!step.done) {
-      const chunk = step.value;
-      if (chunk !== undefined) {
-        total += chunk.byteLength;
-        if (total > limit) {
-          void reader.cancel().catch(() => {});
-          return { ok: false, response: payloadTooLarge() };
-        }
-        chunks.push(chunk);
-      }
-      step = await reader.read();
-    }
-  } catch {
-    return { ok: true, value: {} };
-  }
-
-  if (total === 0) return { ok: true, value: {} };
-
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes)) as unknown };
+    return {
+      ok: true,
+      value: JSON.parse(new TextDecoder().decode(body.bytes)) as unknown,
+    };
   } catch {
     return { ok: true, value: {} };
   }
@@ -452,6 +488,46 @@ export function uploadedBytes(form: FormData): number {
     total += typeof value === "string" ? value.length : value.size;
   }
   return total;
+}
+
+/** A parsed multipart form, or the 413 that refuses it. */
+export type CappedForm =
+  | { ok: true; form: FormData }
+  | { ok: false; response: NextResponse };
+
+/**
+ * Reads a multipart body through `limit` bytes, refusing it the moment it
+ * crosses.
+ *
+ * `req.formData()` buffers the whole body before the handler can look at it,
+ * and a chunked upload declares no `Content-Length`, so the declared-length
+ * check cannot see it: one oversize POST would materialise unbounded bytes.
+ * The bytes come from `readBodyCapped`; only then is the form parsed from them.
+ *
+ * A body that does not parse comes back as an empty form: the caller forwards
+ * it so Ordo answers its documented `no_file`, which is the behaviour this
+ * replaced.
+ */
+export async function readFormDataCapped(
+  req: NextRequest,
+  limit: number,
+): Promise<CappedForm> {
+  // Read the type before the body: parsing needs its boundary.
+  const contentType = req.headers.get("content-type");
+  const body = await readBodyCapped(req, limit, "upload");
+  if (!body.ok) return { ok: false, response: body.response };
+
+  if (body.bytes === null || contentType === null) {
+    return { ok: true, form: new FormData() };
+  }
+  try {
+    const form = await new Response(body.bytes, {
+      headers: { "content-type": contentType },
+    }).formData();
+    return { ok: true, form };
+  } catch {
+    return { ok: true, form: new FormData() };
+  }
 }
 
 // ---------------------------------------------------------------------------
