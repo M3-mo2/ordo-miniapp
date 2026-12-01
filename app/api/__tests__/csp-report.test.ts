@@ -140,6 +140,23 @@ describe("POST /api/csp-report", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("accepts a charset parameter on either report media type", async () => {
+    // Engines differ on whether they append one; a 415 here would silently
+    // drop every report from that engine, which is the exact failure mode this
+    // endpoint exists to remove.
+    expect(
+      (await POST(report(legacyBody(), { type: "application/csp-report; charset=utf-8" })))
+        .status,
+    ).toBe(204);
+    expect(
+      (
+        await POST(
+          report("[]", { type: "application/reports+json; charset=UTF-8" }),
+        )
+      ).status,
+    ).toBe(204);
+  });
+
   it("refuses a cross-site initiator", async () => {
     const res = await POST(report(legacyBody(), { site: "cross-site" }));
     expect(res.status).toBe(403);
