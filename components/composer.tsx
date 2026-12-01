@@ -40,7 +40,7 @@ import {
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
 import { cn } from "cn";
-import { refusalMessage } from "@/lib/refusal";
+import { BLOCKED_COPY, isBlockedCode, refusalMessage } from "@/lib/refusal";
 import { UploadError } from "@/lib/upload";
 
 /**
@@ -77,6 +77,10 @@ function uploadErrorMessage(error: unknown): string {
     // `unsupported_media_type` from a bad request body) is not retryable: the
     // route answered before it looked at the file, so the same pick is refused
     // again. Say what is actually wrong instead of "try again".
+    // A ban is Ordo's decision about the account, not a bad file: no retry line
+    // for it either (docs §3 asks for the blocked screen; the shell renders it
+    // from `chat.error`, and this copy is what a toast can say meanwhile).
+    if (isBlockedCode(error.code)) return BLOCKED_COPY.body;
     const refusal = refusalMessage(error.code);
     if (refusal !== null) return refusal;
     switch (error.code) {

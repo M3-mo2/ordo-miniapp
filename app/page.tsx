@@ -31,7 +31,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useChatStream } from "@/hooks/use-chat-stream";
 import { useConversations } from "@/hooks/use-conversations";
 import { useBootstrap, type BootstrapState } from "@/hooks/use-session";
-import { BLOCKED_COPY, bootstrapErrorCopy, refusalMessage } from "@/lib/refusal";
+import {
+  BLOCKED_COPY,
+  bootstrapErrorCopy,
+  isBlockedCode,
+  refusalMessage,
+} from "@/lib/refusal";
 import { UploadError, uploadDocument } from "@/lib/upload";
 import type { ConversationDetail } from "@/lib/types";
 
@@ -133,7 +138,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   );
 
   const chat = useChatStream(currentId);
-  const { cancel, setMessages } = chat;
+  const { cancel, fail, setMessages } = chat;
 
   // Fix round 2: identity for the *selection* (the same-family race as I1).
   // Incremented whenever the current conversation changes; an async history
@@ -203,9 +208,21 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         setCurrentId(cid);
         setMessages([]);
       }
-      return uploadDocument(cid, file);
+      try {
+        return await uploadDocument(cid, file);
+      } catch (err) {
+        // docs/miniapp-api.md §3 `banned`: the upload route passes Ordo's 403
+        // body through verbatim, so a ban can surface here — before any send.
+        // Escalate it to the shell's blocked screen: a toast over a live
+        // composer still offers a control that re-sends, and the next send
+        // would only discover the same ban again.
+        if (err instanceof UploadError && isBlockedCode(err.code)) {
+          fail("banned");
+        }
+        throw err;
+      }
     },
-    [create, currentId, setMessages],
+    [create, currentId, fail, setMessages],
   );
 
   /** Start a fresh conversation and switch to its empty thread (Ruling F3). */

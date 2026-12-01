@@ -170,6 +170,31 @@ describe("Composer document upload", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("answers a 403 banned with the blocked copy, never a retry", async () => {
+    const user = userEvent.setup();
+    const onUploadFile = vi.fn(async () => {
+      throw new UploadError("banned", 403);
+    });
+    const { onSend } = renderComposer({ onUploadFile });
+
+    await user.upload(fileInput(), makeFile("hello"));
+
+    // docs §3 `banned`: a decision about the account, not about this file. The
+    // shell replaces itself with the blocked screen (lib/refusal.ts BLOCKED_COPY);
+    // this toast is what the composer can say meanwhile, and a retry line here
+    // would promise a second attempt the server will refuse again.
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "This account's access to the bot was removed. Retrying will not help — contact the bot's operator.",
+      ),
+    );
+    expect(toast.error).not.toHaveBeenCalledWith(
+      expect.stringMatching(/try again|couldn't upload/i),
+    );
+    expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("limits the picker to documents (no image/*)", () => {
     renderComposer();
 

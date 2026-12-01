@@ -76,6 +76,13 @@ export type UseChatStreamResult = {
    * late frame inert. The page calls this before clearing the thread.
    */
   cancel: () => void;
+  /**
+   * Ends the in-flight turn with a terminal code that came from outside the
+   * stream — an upload's 403 `banned`, say — so the shell renders the matching
+   * screen instead of leaving a live composer over a decision a retry cannot
+   * change.
+   */
+  fail: (code: string) => void;
   /** Replaces the thread (the page loads history on conversation switch). */
   setMessages: (messages: ChatMessage[]) => void;
 };
@@ -172,6 +179,14 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     // Cancelling is not a user-visible failure.
     if (mountedRef.current) setError(undefined);
   }, [abandonTurn]);
+
+  const fail = useCallback(
+    (code: string) => {
+      abandonTurn();
+      if (mountedRef.current) setError(code);
+    },
+    [abandonTurn],
+  );
 
   const send = useCallback(
     async (
@@ -431,5 +446,16 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     }
   }, [cid, commitThinking, commitLiveTools]);
 
-  return { messages, thinking, liveTools, streaming, error, send, stop, cancel, setMessages };
+  return {
+    messages,
+    thinking,
+    liveTools,
+    streaming,
+    error,
+    send,
+    stop,
+    cancel,
+    fail,
+    setMessages,
+  };
 }
