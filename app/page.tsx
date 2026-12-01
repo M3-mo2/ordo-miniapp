@@ -119,7 +119,12 @@ function BlockedScreen() {
  * `useChatStream`.
  */
 function ChatShell({ state, refresh }: ChatShellProps) {
-  const { conversations, create, refresh: refreshConversations } = useConversations();
+  const {
+    conversations,
+    create,
+    error: conversationsError,
+    refresh: refreshConversations,
+  } = useConversations();
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -174,7 +179,19 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         });
         // A newer selection superseded this one: its response must not land.
         if (myGen !== selectionGenRef.current) return;
-        if (!res.ok) return;
+        if (!res.ok) {
+          // docs/miniapp-api.md §3 `banned` is checked on *every* user-scoped
+          // request, history included. Reading the code here is what keeps a
+          // refusal out of the "empty thread, try again" path: the shell takes
+          // over instead of leaving a live composer over an empty thread.
+          try {
+            const body = (await res.json()) as { code?: unknown };
+            if (isBlockedCode(body?.code)) fail("banned");
+          } catch {
+            // No envelope: nothing terminal to escalate.
+          }
+          return;
+        }
         const detail = (await res.json()) as ConversationDetail;
         if (myGen !== selectionGenRef.current) return;
         setMessages(detail.messages ?? []);
@@ -182,7 +199,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         // A failed history load leaves an empty thread; the next send refills.
       }
     },
-    [cancel, resetPendingUpload, setMessages],
+    [cancel, fail, resetPendingUpload, setMessages],
   );
 
   /**
@@ -299,6 +316,15 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       void refreshConversations();
     }
   }, [chat.error, dropStaleConversation, refresh, refreshConversations]);
+
+  // The same rule, for the list and the create: `useConversations` leaves the
+  // §3 code on `error` for both, and a ban is terminal there too. Without this
+  // the sidebar simply sits empty with no toast and no screen — a decision the
+  // user was never told about. No `refresh()`: /api/me does not know about the
+  // ban and answers 200, which would put the composer back.
+  useEffect(() => {
+    if (isBlockedCode(conversationsError)) fail("banned");
+  }, [conversationsError, fail]);
 
   if (chat.error === "banned") return <BlockedScreen />;
 
