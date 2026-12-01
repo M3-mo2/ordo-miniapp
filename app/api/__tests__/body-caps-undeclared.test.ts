@@ -249,6 +249,30 @@ describe("the read stops at the cap, it does not buffer the whole body", () => {
       expect(counter.pulled()).toBeLessThan(offered);
     },
   );
+
+  it.skipIf(!STREAM_BODY_SUPPORTED)(
+    "messages: pulls at most the JSON cap plus one chunk of an offered 8x",
+    async () => {
+      const chunk = 8 * 1024;
+      const offered = MAX_JSON_BYTES * 8;
+      const counter = countedStream(offered, chunk);
+
+      const res = await messagesPost(
+        turnRequest(counter.stream),
+        context("c1"),
+      );
+
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ code: "bad_request" });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      expect(counter.pulled()).toBeLessThanOrEqual(MAX_JSON_BYTES + chunk * 2);
+      expect(
+        counter.pulled(),
+        "a buffering read would pull all of it",
+      ).toBeLessThan(offered);
+    },
+  );
 });
 
 describe("session body cap: a body that declares no length", () => {
