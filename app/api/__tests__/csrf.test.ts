@@ -84,6 +84,25 @@ describe("cross-site request guard", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("403s a cross-site /stop with no session: the guard runs before the 401", async () => {
+    const res = await stopPost(
+      new NextRequest("http://localhost/api/conversations/c1/stop", {
+        method: "POST",
+        headers: {
+          "sec-fetch-site": "cross-site",
+          origin: "https://evil.example",
+        },
+      }),
+      context("c1"),
+    );
+
+    // Without the guard first this is a 401, which tells the caller a session
+    // is absent — the one thing a cross-site probe must not learn.
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ code: "forbidden" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("403s a foreign Origin even without Sec-Fetch-Site", async () => {
     const res = await conversationsPost(
       request("/api/conversations", { origin: "https://evil.example" }),
