@@ -24,6 +24,23 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # Advisory gate: this is the class of bug that shipped as "next 16.4.6
+      # clears 7 advisories". It needs the registry, and it is meant to go red
+      # on a high advisory with no fix — the escape hatch is an advisory id in
+      # the PR, never a silent continue-on-error.
+      - name: npm audit (production dependencies, high+)
+        run: npm audit --omit=dev --audit-level=high
+      # Nothing stops a future NEXT_PUBLIC_ORDO_API_KEY from inlining the service
+      # key into the browser bundle: one rename, no warning. Fail the build on
+      # the name shape instead of trusting review.
+      - name: no secret-shaped NEXT_PUBLIC variables
+        run: |
+          if grep -rInE 'NEXT_PUBLIC_[A-Z0-9_]*(KEY|TOKEN|SECRET|PASS|CRED)' \
+               app components hooks lib; then
+            echo "::error::A NEXT_PUBLIC_ variable with a secret-shaped name is inlined into the browser bundle."
+            exit 1
+          fi
+          echo "ok: no secret-shaped NEXT_PUBLIC variables"
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test
