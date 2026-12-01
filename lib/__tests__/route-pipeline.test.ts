@@ -45,11 +45,23 @@ function context(cid: string): { params: Promise<{ cid: string }> } {
 
 const JSON_HEADERS = { "content-type": "application/json" };
 
+/**
+ * A spy handler. The context is typed explicitly because `next typegen` makes
+ * the implicit `vi.fn(async () => …)` a zero-argument tuple, and `mock.calls`
+ * then has no index [0] — the typecheck that runs in CI sees that, a bare `tsc`
+ * does not.
+ */
+function spyHandler() {
+  return vi.fn<
+    (ctx: Record<string, unknown>) => Promise<Response>
+  >(async () => new Response("ok"));
+}
+
 describe("withRoute — the order is the pipeline's", () => {
   it("refuses a cross-site request before it looks at the session", async () => {
     // No cookie AND an attacker origin: the guard answers, so a probe cannot
     // learn from 401-vs-403 whether a session exists.
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withRoute({ cid: true }, handler);
 
     const res = await route(
@@ -63,7 +75,7 @@ describe("withRoute — the order is the pipeline's", () => {
   });
 
   it("refuses a cross-site request before it judges the cid", async () => {
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withRoute({ cid: true }, handler);
 
     const res = await route(
@@ -77,7 +89,7 @@ describe("withRoute — the order is the pipeline's", () => {
   });
 
   it("answers 401 bad_session when the cookie is missing", async () => {
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withRoute({}, handler);
 
     const res = await route(
@@ -93,7 +105,7 @@ describe("withRoute — the order is the pipeline's", () => {
   });
 
   it("answers 404 for an inadmissible cid and never calls the handler", async () => {
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withRoute({ cid: true }, handler);
 
     const res = await route(request(), context("..%2F..%2Fapi%2Fme"));
@@ -104,7 +116,7 @@ describe("withRoute — the order is the pipeline's", () => {
   });
 
   it("answers 415 for a body that is not the declared media type", async () => {
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withRoute({ body: { kind: "json" } }, handler);
 
     const res = await route(
@@ -120,7 +132,7 @@ describe("withRoute — the order is the pipeline's", () => {
   });
 
   it("refuses a declared length over the cap without reading the body", async () => {
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withRoute({ body: { kind: "json" } }, handler);
 
     const res = await route(
@@ -138,7 +150,7 @@ describe("withRoute — the order is the pipeline's", () => {
   });
 
   it("hands an admitted request the session, the encoded cid and the body", async () => {
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withRoute({ cid: true, body: { kind: "json" } }, handler);
 
     const res = await route(
@@ -148,33 +160,26 @@ describe("withRoute — the order is the pipeline's", () => {
 
     expect(res.status).toBe(200);
     expect(handler).toHaveBeenCalledTimes(1);
-    const ctx = handler.mock.calls[0][0] as unknown as {
-      session: string;
-      cid: string;
-      body: unknown;
-    };
+    const ctx = handler.mock.calls[0][0];
     expect(ctx.session).toBe(TOKEN);
     expect(typeof ctx.cid).toBe("string");
-    expect(ctx.cid.length).toBeGreaterThan(0);
+    expect(String(ctx.cid).length).toBeGreaterThan(0);
     expect(ctx.body).toEqual({ text: "hi" });
   });
 
   it("gives a spec without `cid` a null cid, and never reads a body it did not ask for", async () => {
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withRoute({}, handler);
 
     await route(request({ headers: JSON_HEADERS, body: '{"ignored":true}' }));
 
-    const ctx = handler.mock.calls[0][0] as unknown as {
-      cid: unknown;
-      body: unknown;
-    };
+    const ctx = handler.mock.calls[0][0];
     expect(ctx.cid).toBeNull();
     expect(ctx.body).toBeNull();
   });
 
   it("does not guard GET: it cannot change state", async () => {
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withRoute({}, handler);
 
     const res = await route(
@@ -187,7 +192,7 @@ describe("withRoute — the order is the pipeline's", () => {
 
 describe("withPublicRoute — same order, no session", () => {
   it("still refuses a cross-site request first", async () => {
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withPublicRoute({}, handler);
 
     const res = await route(
@@ -202,7 +207,7 @@ describe("withPublicRoute — same order, no session", () => {
   });
 
   it("runs the handler without a session and passes the parsed body", async () => {
-    const handler = vi.fn(async () => new Response("ok"));
+    const handler = spyHandler();
     const route = withPublicRoute({ body: { kind: "json" } }, handler);
 
     const res = await route(
@@ -214,7 +219,7 @@ describe("withPublicRoute — same order, no session", () => {
     );
 
     expect(res.status).toBe(200);
-    const ctx = handler.mock.calls[0][0] as unknown as Record<string, unknown>;
+    const ctx = handler.mock.calls[0][0];
     expect(ctx.body).toEqual({ initData: "abc" });
     expect("session" in ctx).toBe(false);
   });
