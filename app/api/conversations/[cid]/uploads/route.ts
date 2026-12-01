@@ -29,8 +29,10 @@ import { ordoFetch } from "@/lib/ordo";
 import { readSession } from "@/lib/session";
 import {
   badSession,
+  badUpload,
   errorBody,
   fileTooLarge,
+  isSafeUploadName,
   MAX_MULTIPART_SLACK_BYTES,
   MAX_UPLOAD_BYTES,
   rejectCrossSite,
@@ -76,6 +78,14 @@ export async function POST(
     form = await req.formData();
   } catch {
     form = new FormData();
+  }
+
+  // S-7: the file part's own name is forwarded to Ordo with the service key.
+  // Reject an unsafe one — never rename it: a silent rename would make the name
+  // the user sees differ from the name Ordo stores.
+  const file = form.get("file");
+  if (file !== null && typeof file !== "string" && !isSafeUploadName(file.name)) {
+    return badUpload();
   }
 
   if (uploadedBytes(form) > MAX_UPLOAD_BYTES) {

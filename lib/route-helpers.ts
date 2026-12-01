@@ -334,6 +334,69 @@ export function rejectOversizedBody(
   return cap === "upload" ? fileTooLarge() : payloadTooLarge();
 }
 
+/** A parsed JSON body, or the 413 that refuses it. */
+export type CappedJson =
+  | { ok: true; value: unknown }
+  | { ok: false; response: NextResponse };
+
+/**
+ * Reads a JSON body through `limit` bytes, refusing it the moment it crosses.
+ *
+ * `rejectOversizedBody` only reads `Content-Length`, which a chunked request
+ * does not send — and `req.json()` would then buffer the whole body before the
+ * handler could look at it. This pulls the stream itself, counts bytes, and
+ * cancels the moment the cap is crossed, so the memory one request can claim is
+ * bounded by `limit` however it declared itself.
+ *
+ * An unreadable or non-JSON body comes back as `{}`: the caller forwards it and
+ * Ordo answers `empty_text`, which is the behaviour this replaced.
+ */
+export async function readJsonCapped(
+  req: NextRequest,
+  limit: number,
+): Promise<CappedJson> {
+  const declared = rejectOversizedBody(req, limit, "json");
+  if (declared !== null) return { ok: false, response: declared };
+
+  const stream = req.body;
+  if (stream === null) return { ok: true, value: {} };
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    let step = await reader.read();
+    while (!step.done) {
+      const chunk = step.value;
+      if (chunk !== undefined) {
+        total += chunk.byteLength;
+        if (total > limit) {
+          void reader.cancel().catch(() => {});
+          return { ok: false, response: payloadTooLarge() };
+        }
+        chunks.push(chunk);
+      }
+      step = await reader.read();
+    }
+  } catch {
+    return { ok: true, value: {} };
+  }
+
+  if (total === 0) return { ok: true, value: {} };
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes)) as unknown };
+  } catch {
+    return { ok: true, value: {} };
+  }
+}
+
 /** The total size of every part of a parsed form, in bytes. */
 export function uploadedBytes(form: FormData): number {
   let total = 0;

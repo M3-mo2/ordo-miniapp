@@ -28,9 +28,9 @@ import {
   errorBody,
   isSafeUploadName,
   MAX_JSON_BYTES,
+  readJsonCapped,
   releaseOnClose,
   rejectCrossSite,
-  rejectOversizedBody,
   streamGuard,
 } from "@/lib/route-helpers";
 import { encodeCid } from "@/lib/cid";
@@ -59,19 +59,18 @@ export async function POST(
     return NextResponse.json({ code: "not_found" }, { status: 404 });
   }
 
-  // S-4: a turn body is `{ text, upload }` — a few KB at most. Refuse a huge
-  // one on its declared length before `req.json()` buffers it.
-  const oversized = rejectOversizedBody(req, MAX_JSON_BYTES, "json");
-  if (oversized !== null) return oversized;
+  // S-4: a turn body is `{ text, upload }` — a few KB at most. A declared
+  // `Content-Length` is only a hint (a chunked request sends none), so the body
+  // is read *through* the cap instead of being buffered by `req.json()`.
+  const parsed = await readJsonCapped(req, MAX_JSON_BYTES);
+  if (!parsed.ok) return parsed.response;
 
   // Forward only the two documented fields (`text`, `upload`); anything else in
-  // the body is not part of the contract.
-  let incoming: MessagesBody = {};
-  try {
-    incoming = (await req.json()) as MessagesBody;
-  } catch {
-    // An absent/unparsable body forwards as `{}`; Ordo answers `empty_text`.
-  }
+  // the body is not part of the contract. An absent, unparsable or non-object
+  // body forwards as `{}`; Ordo answers `empty_text`.
+  const incoming = (
+    typeof parsed.value === "object" && parsed.value !== null ? parsed.value : {}
+  ) as MessagesBody;
   const body: MessagesBody = {};
   if (typeof incoming.text === "string") body.text = incoming.text;
   if (typeof incoming.upload === "string") {
