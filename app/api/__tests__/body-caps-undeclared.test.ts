@@ -231,6 +231,39 @@ describe("the read stops at the cap, it does not buffer the whole body", () => {
     },
   );
 
+  // The 1 MiB slice is the coarsest a real client uses (undici reads 64 KiB,
+  // a proxy in front of us may hand us more). The cushion is per-chunk, so this
+  // case pins the widest honest bound rather than the tightest one.
+  it.skipIf(!STREAM_BODY_SUPPORTED)(
+    "upload: still bounded when the client sends 1 MiB slices of the same 24 MB",
+    async () => {
+      const cap = MAX_UPLOAD_BYTES + MAX_MULTIPART_SLACK_BYTES;
+      const chunk = 1024 * 1024;
+      const offered = 24 * 1024 * 1024;
+      const counter = countedStream(offered, chunk);
+
+      const res = await uploadsPost(
+        streamRequest(
+          "/api/conversations/c1/uploads",
+          "multipart/form-data; boundary=----ordoUndeclaredBoundary",
+          counter.stream,
+          `${SESSION_COOKIE}=${TOKEN}`,
+        ),
+        context("c1"),
+      );
+
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ code: "file_too_large" });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      expect(counter.pulled()).toBeLessThanOrEqual(cap + chunk * 2);
+      expect(
+        counter.pulled(),
+        "a buffering read would pull all 24 MiB",
+      ).toBeLessThan(offered);
+    },
+  );
+
   it.skipIf(!STREAM_BODY_SUPPORTED)(
     "session: pulls at most the JSON cap plus one chunk of an offered 8x",
     async () => {
