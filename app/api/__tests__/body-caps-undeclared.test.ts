@@ -42,6 +42,8 @@ function chunked(body: string): ReadableStream<Uint8Array> {
   });
 }
 
+type NextRequestInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]>;
+
 /** Node's `Request` wants `duplex` for a stream body; a runtime may reject both. */
 const STREAM_BODY_SUPPORTED = (() => {
   try {
@@ -66,7 +68,7 @@ function turnRequest(body: ReadableStream<Uint8Array>): NextRequest {
     },
     body,
     duplex: "half",
-  } as RequestInit);
+  } as unknown as NextRequestInit);
 }
 
 beforeEach(() => {
