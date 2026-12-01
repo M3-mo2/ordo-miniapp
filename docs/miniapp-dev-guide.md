@@ -221,6 +221,42 @@ and the service key.
   show the balance wall and **send the user back to the bot** to top up. There is
   no top-up flow in the Mini App.
 
+## 7. Watching Content-Security-Policy violations
+
+The policy in `next.config.ts` ships as **`Content-Security-Policy-Report-Only`**:
+it refuses nothing, it only reports. That is deliberate — the policy has to
+survive Telegram's webview (`frame-ancestors`, the `web.telegram.org` frame, the
+Gloss buttons), and a broken CSP there is a blank Mini App for every user.
+
+Reports land at `POST /api/csp-report` (`app/api/csp-report/route.ts`). To watch
+them, read the deploy log and grep the prefix:
+
+```bash
+railway logs | grep '\[csp\]'
+# [csp] report img-src blocked https://cdn.example.net/a.png on https://chat.example.com/c/12 app.js:4
+```
+
+Three things about that line:
+
+- **It is already redacted.** Every URL is reduced to origin + path before it is
+  logged (query and fragment dropped — a document URL can carry a token there),
+  and every field is length-bounded. `lib/csp.ts` holds the rules.
+- **`report` means the policy is not enforced yet.** Once promoted, the same
+  violation logs as `enforce`.
+- **Nothing here is authenticated.** The route never reads the session cookie:
+  a boot failure is exactly when a violation is most interesting. It refuses
+  over-16 KB bodies, more than 20 lines per request, and any `Sec-Fetch-Site`
+  other than same-origin. The residual risk is bounded log spam from a script
+  that omits that header — acceptable for a log line, which is why this endpoint
+  must never be given state to change.
+
+**To promote the policy** (drop the `-Report-Only` suffix in `next.config.ts`),
+you need evidence first: a real Telegram session — web, iOS, Android, desktop —
+with no `[csp]` lines, in particular no `img-src` violations. If `img-src`
+violations appear for third-party image hosts, the decision is whether those
+images are worth `img-src 'self' https:`; the log is what turns that from a guess
+into a measurement.
+
 ---
 
 Verified against commit `0acbb55`.

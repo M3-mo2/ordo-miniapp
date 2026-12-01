@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import nextConfig from "@/next.config";
 
 /**
@@ -122,5 +122,55 @@ describe("security headers", () => {
     expect(maxAge).not.toBeNull();
     expect(Number(maxAge![1])).toBeLessThanOrEqual(86400);
     expect(hsts).not.toContain("includeSubDomains");
+  });
+});
+
+/**
+ * The reporting half of S-2.
+ *
+ * A `Content-Security-Policy-Report-Only` header with no `report-uri`/`report-to`
+ * is inert in both directions: it blocks nothing (by design) and reports nothing
+ * (for want of a destination). That is how this policy spent its first hours —
+ * "promote once QA confirms no violation" with nowhere for a violation to land.
+ * These tests keep the destination wired, and keep the two ways of naming it
+ * from drifting apart.
+ */
+describe("CSP reporting destination", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("always names a report-uri, relative so it needs no deploy config", async () => {
+    const csp = byKey(await headerList(), "Content-Security-Policy-Report-Only")!;
+    const directives = csp.split(";").map((d) => d.trim());
+
+    expect(directives).toContain("report-uri /api/csp-report");
+  });
+
+  it("keeps report-to and Reporting-Endpoints paired or absent together", async () => {
+    const list = await headerList();
+    const csp = byKey(list, "Content-Security-Policy-Report-Only")!;
+    const endpoints = byKey(list, "Reporting-Endpoints");
+    const hasReportTo = csp.split(";").map((d) => d.trim()).includes("report-to csp-endpoint");
+
+    // A `report-to` naming an endpoint that no header defines silently drops the
+    // report; an endpoint nothing names is dead weight. Neither may ship alone.
+    expect(hasReportTo).toBe(endpoints !== undefined);
+  });
+
+  it("emits both shapes once the public origin is pinned", async () => {
+    vi.resetModules();
+    vi.stubEnv("APP_ORIGIN", "https://chat.example.com/");
+    const { default: config } = await import("@/next.config");
+    const list = (await config.headers?.())![0].headers;
+    const csp = byKey(list, "Content-Security-Policy-Report-Only")!;
+
+    expect(csp.split(";").map((d) => d.trim())).toContain("report-to csp-endpoint");
+    expect(csp).toContain("report-uri /api/csp-report");
+    // Trailing slash on the pin must not become a double slash in the endpoint.
+    expect(byKey(list, "Reporting-Endpoints")).toBe(
+      'csp-endpoint="https://chat.example.com/api/csp-report"',
+    );
   });
 });

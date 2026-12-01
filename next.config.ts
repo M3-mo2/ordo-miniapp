@@ -33,6 +33,43 @@ const FRAME_ANCESTORS =
  * - `connect-src 'self'` holds because every backend call goes through this
  *   BFF; there is no direct browser -> Ordo traffic by design.
  */
+/**
+ * Where a Report-Only violation goes.
+ *
+ * A Report-Only policy with no destination is inert twice over: it blocks
+ * nothing (by design) and reports nothing (for want of an address). Its own
+ * promotion criterion — "QA confirms no violation in a real Telegram session" —
+ * was therefore unmeasurable, and the open product question behind it (whether
+ * `img-src 'self'` may stay) could only be answered by opening devtools inside
+ * a webview. `app/api/csp-report/route.ts` is the sink; these are the two ways
+ * of naming it.
+ *
+ * - `report-uri` is deprecated but every engine we ship to still honours it,
+ *   and it accepts a document-relative path: no deploy-time configuration.
+ * - `report-to` is where the Reporting API moved, but a Reporting-Endpoints
+ *   value must be an absolute URL, so it can only be emitted once the public
+ *   origin is known. `APP_ORIGIN` is already the deploy-time pin that
+ *   `lib/route-helpers.ts` uses for the cross-site check, so it is the same
+ *   single source of truth here rather than a second knob.
+ *
+ * Without `APP_ORIGIN` the policy carries `report-uri` only and loses nothing:
+ * Chromium in Telegram Web/WebView and WebKit both send violations that way.
+ */
+const CSP_REPORT_PATH = "/api/csp-report";
+
+const PINNED_ORIGIN = (process.env.APP_ORIGIN ?? "").trim().replace(/\/+$/, "");
+
+/** Absolute report URL, or `null` when the deployment has not pinned its origin. */
+const CSP_REPORT_URL = /^https?:\/\//i.test(PINNED_ORIGIN)
+  ? `${PINNED_ORIGIN}${CSP_REPORT_PATH}`
+  : null;
+
+/** `report-uri`, plus `report-to` once the origin is pinned. */
+const REPORT_DIRECTIVES = [
+  `report-uri ${CSP_REPORT_PATH}`,
+  ...(CSP_REPORT_URL === null ? [] : ["report-to csp-endpoint"]),
+];
+
 const CSP_REPORT_ONLY = [
   "default-src 'self'",
   FRAME_ANCESTORS,
@@ -49,6 +86,7 @@ const CSP_REPORT_ONLY = [
   "manifest-src 'self'",
   "frame-src 'none'",
   "upgrade-insecure-requests",
+  ...REPORT_DIRECTIVES,
 ].join("; ");
 
 /**
@@ -60,6 +98,10 @@ const CSP_REPORT_ONLY = [
  */
 const SECURITY_HEADERS = [
   { key: "Content-Security-Policy-Report-Only", value: CSP_REPORT_ONLY },
+  // Names the `report-to` target above. Only meaningful with an absolute URL.
+  ...(CSP_REPORT_URL === null
+    ? []
+    : [{ key: "Reporting-Endpoints", value: `csp-endpoint="${CSP_REPORT_URL}"` }]),
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   {
