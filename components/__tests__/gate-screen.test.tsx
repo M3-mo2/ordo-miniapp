@@ -141,4 +141,36 @@ describe("GateScreen", () => {
       }),
     ).toBeInTheDocument();
   });
+
+  it("never renders a non-http(s) channel url as a link (S-13 / F1)", () => {
+    // `channel.url` is a verbatim proxy of Ordo's channel record (lib/types.ts),
+    // and react-dom does not filter href schemes. A `javascript:` value would
+    // run in our origin with the session cookie live, so the row must degrade
+    // to a label instead — without losing the title or the recheck button.
+    render(
+      <GateScreen
+        gate={gateState({
+          channels: [
+            { target: "@evil", title: "Evil", url: "javascript:alert(1)" },
+            {
+              target: "@evil2",
+              title: "Data URL",
+              url: "data:text/html,<script>alert(1)</script>",
+            },
+          ],
+        })}
+        onRecheck={vi.fn(async () => false)}
+      />,
+    );
+
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
+    expect(screen.getByText("Evil")).toBeInTheDocument();
+    expect(screen.getByText("Data URL")).toBeInTheDocument();
+    expect(screen.getAllByTestId("gate-channel-unavailable")).toHaveLength(2);
+    // The escape hatch still works, so a poisoned payload cannot trap the user.
+    expect(
+      screen.getByRole("button", { name: /i've joined/i }),
+    ).toBeInTheDocument();
+  });
 });
+
