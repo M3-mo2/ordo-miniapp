@@ -90,6 +90,15 @@ describe("bootstrapErrorCopy", () => {
     );
   });
 
+  it("does not share the generic heading for a 415", () => {
+    // N3: 415 and GENERIC both read "Something went wrong" — the body was the
+    // only difference, so a user (and a heading-based test) could not tell a
+    // refusal from a crash.
+    const copy = bootstrapErrorCopy("unsupported_media_type", 415);
+    expect(copy.title).not.toBe(bootstrapErrorCopy("error", 400).title);
+    expect(copy.title).toBe("The app sent a bad request");
+  });
+
   it("names a wrong APP_ORIGIN instead of blaming the user", () => {
     const copy = bootstrapErrorCopy("forbidden", 403);
     expect(copy.title).toBe("This app is misconfigured");

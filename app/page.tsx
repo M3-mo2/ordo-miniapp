@@ -31,7 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useChatStream } from "@/hooks/use-chat-stream";
 import { useConversations } from "@/hooks/use-conversations";
 import { useBootstrap, type BootstrapState } from "@/hooks/use-session";
-import { bootstrapErrorCopy } from "@/lib/refusal";
+import { bootstrapErrorCopy, refusalMessage } from "@/lib/refusal";
 import { UploadError, uploadDocument } from "@/lib/upload";
 import type { ConversationDetail } from "@/lib/types";
 
@@ -289,7 +289,8 @@ function ChatShell({ state, refresh }: ChatShellProps) {
             ? "That reply was blocked."
             : chat.error === "stopped"
               ? "Stopped."
-              : "Something went wrong. Try again."}
+              : (refusalMessage(chat.error) ??
+                "Something went wrong. Try again.")}
         </p>
       ) : null}
 

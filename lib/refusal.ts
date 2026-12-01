@@ -83,8 +83,8 @@ export function bootstrapErrorCopy(
           body: "It is being opened from an address that is not registered for it. Reopen it from Telegram; if this keeps happening, tell the bot's operator.",
         }
       : {
-          title: "Something went wrong",
-          body: "The app sent a request it could not complete. Close it and reopen it from Telegram.",
+          title: "The app sent a bad request",
+          body: "It could not complete the request. Close it and reopen it from Telegram.",
         };
   }
   return GENERIC;
