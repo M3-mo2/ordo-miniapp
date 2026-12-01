@@ -4,13 +4,15 @@ import { MessageResponse } from "@/components/ai-elements/message";
 
 // The markdown security story rests on Streamdown's DEFAULTS (hast-util-sanitize
 // for `src`/`href`, linkSafety on) plus our own `components` override in
-// components/ai-elements/message.tsx:48. package.json pins streamdown with a
-// caret while next/react are exact, so a minor bump can change a default without
-// touching our code — and CI would stay green.
+// components/ai-elements/message.tsx:48. streamdown is pinned exact (2.7.1) and
+// dependabot now ignores its minor and major bumps on purpose: a minor release
+// from this library is a security change even when semver says otherwise, and
+// the 2.8.x bump (clobberPrefix restored, logical CSS properties) is a
+// deliberate ticket with a render pass, not a drive-by.
 //
 // These tests pin the OUTCOME, not the library's internals: a reply that writes a
 // javascript:/data: image or link must produce no <img>, no anchor with that
-// href, and nothing that executes. If 2.8.0 flips a default, this goes red.
+// href, and nothing that executes. If a bump flips a default, this goes red.
 //
 // Every document pairs the hostile value with a safe https image on purpose: the
 // safe image is the render barrier, so "no <img> for the hostile one" cannot pass
