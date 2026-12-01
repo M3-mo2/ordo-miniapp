@@ -41,8 +41,15 @@ function request(signal?: AbortSignal): NextRequest {
   });
 }
 
-/** The `RequestInit` of the (single) upstream fetch. */
+/**
+ * The `RequestInit` of the (single) upstream fetch.
+ *
+ * The assertion is the point: this route makes exactly one `ordoStream` call, so
+ * a second call means something new landed here, and reading index 0 would then
+ * quietly test the wrong request. Fail loudly instead of picking one.
+ */
 function upstreamInit(): RequestInit {
+  expect(fetchMock, "one turn, one upstream call").toHaveBeenCalledTimes(1);
   return fetchMock.mock.calls[0][1] as RequestInit;
 }
 
