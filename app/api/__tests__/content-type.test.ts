@@ -175,6 +175,23 @@ describe("POST /api/conversations/[cid]/messages — media type", () => {
     expect(forwarded.status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("404s a malformed cid before it ever looks at the media type", async () => {
+    // The 404 is about the path, not the body. Checking the body first would
+    // answer `unsupported_media_type` for a route that was never reached, and
+    // send the client off to fix a Content-Type that was not the problem.
+    const res = await messagesPost(
+      post("/api/conversations/..%2fadmin/messages", {
+        headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ text: "hi" }),
+      }),
+      context("../admin"),
+    );
+
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ code: "not_found" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("POST /api/conversations/[cid]/uploads — media type", () => {

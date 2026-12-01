@@ -147,6 +147,29 @@ describe("Composer document upload", () => {
     expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
   });
 
+  it("names a 403 forbidden as a misconfiguration, not a retry", async () => {
+    const user = userEvent.setup();
+    const onUploadFile = vi.fn(async () => {
+      throw new UploadError("forbidden", 403);
+    });
+    const { onSend } = renderComposer({ onUploadFile });
+
+    await user.upload(fileInput(), makeFile("hello"));
+
+    // The route refused before it looked at the file (wrong APP_ORIGIN, §3), so
+    // the pick cannot succeed on a second try — say what is actually wrong.
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "This app is misconfigured — the request was refused before it was sent. Reopen it from Telegram.",
+      ),
+    );
+    expect(toast.error).not.toHaveBeenCalledWith(
+      expect.stringMatching(/try again|couldn't upload/i),
+    );
+    expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("limits the picker to documents (no image/*)", () => {
     renderComposer();
 

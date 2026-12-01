@@ -31,6 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useChatStream } from "@/hooks/use-chat-stream";
 import { useConversations } from "@/hooks/use-conversations";
 import { useBootstrap, type BootstrapState } from "@/hooks/use-session";
+import { bootstrapErrorCopy } from "@/lib/refusal";
 import { UploadError, uploadDocument } from "@/lib/upload";
 import type { ConversationDetail } from "@/lib/types";
 
@@ -50,20 +51,27 @@ function BootstrapLoading() {
   );
 }
 
-/** `error` — shows the machine-readable code from the §3 error envelope. */
+/**
+ * `error` — the copy comes from `bootstrapErrorCopy`, never from a local
+ * sentence, because two failures look identical in the code alone: `400` is a
+ * malformed body and `413` is an oversize sign-in, and only the status tells
+ * them apart (`state.errorStatus`). A refusal (`forbidden` from a wrong
+ * `APP_ORIGIN`) gets its own line instead of "try again". The machine-readable
+ * code stays visible underneath for support.
+ */
 function BootstrapError({ state }: { state: BootstrapState }) {
+  const { title, body } = bootstrapErrorCopy(state.error, state.errorStatus);
   return (
     <main
       data-testid="bootstrap-error"
       className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center"
     >
-      <h1 className="text-xl font-semibold text-foreground">
-        Something went wrong
-      </h1>
-      <p className="max-w-xs text-sm text-muted-foreground">
-        The app could not start. Reopen it from Telegram and try again.
-      </p>
-      <p className="font-mono text-xs text-muted-foreground">
+      <h1 className="text-xl font-semibold text-foreground">{title}</h1>
+      <p className="max-w-xs text-sm text-muted-foreground">{body}</p>
+      <p
+        data-testid="bootstrap-error-code"
+        className="font-mono text-xs text-muted-foreground"
+      >
         {state.error ?? "error"}
       </p>
     </main>

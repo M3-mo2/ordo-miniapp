@@ -15,13 +15,6 @@ const TOKEN = "payload.signature";
 
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-}
-
 function context(cid: string): { params: Promise<{ cid: string }> } {
   return { params: Promise.resolve({ cid }) };
 }

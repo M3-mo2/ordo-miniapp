@@ -146,7 +146,8 @@ client can render the gate screen without a second request:
 | `code` | HTTP status | When it occurs | What the client should do |
 |---|---|---|---|
 | `bad_api_key` | 401 | `X-Api-Key` is missing or does not match the server's key. Fires before any other check. | Fix the backend config. Never surfaces to the end user. |
-| `bad_request` | 400, or 413 when the body is over the size cap | `POST /api/session` or `POST .../messages` body is not JSON, not an object, `initData` is missing/empty, or the body exceeds the 64 KB cap (413) or `initData` exceeds 8 KB (413). | Re-read `initData` and retry the exchange; for a 413, send a smaller body. |
+| `bad_request` | 400 | `POST /api/session` or `POST .../messages` body is not parseable JSON, is not an object, or `initData` is missing/empty. | Fix the request — it will not succeed unchanged. `POST /api/session` answers this **after clearing the session cookie**, so the next call needs a fresh exchange. |
+| `bad_request` | 413 | The body is over the size cap: 64 KB for a JSON body, or `initData` over 8 KB. | Mini App: close it and reopen it from Telegram. `initData` is Telegram-supplied and cannot be shrunk, so re-reading it and retrying sends the same string past the same cap and fails identically. A 413 does **not** clear the session cookie. |
 | `bad_initdata` | 401 | `initData` failed HMAC validation or freshness, or its `user.id` is not an integer. | Re-read `initData` from the webview and retry. Do not loop. |
 | `bad_session` | 401 | Missing/malformed/forged/expired bearer token, or the user row no longer exists. | Re-exchange via `POST /api/session`, then retry once. |
 | `banned` | 403 | The user is banned (and is not an admin). Checked at session exchange and on every user-scoped request. | Show a "you are blocked" screen. Do not retry. |
@@ -171,6 +172,14 @@ page served from another origin or talking to a misconfigured `APP_ORIGIN`.
 `Content-Type` was not `application/json` (or `multipart/form-data` on
 `.../uploads`), refused before parsing. Neither clears the session cookie: a
 refusal is not a logout.
+
+The reverse holds for `POST /api/session`'s own failures: `400 bad_request`,
+`401 bad_initdata`, `403 banned` and `502 error` **do** clear the session cookie
+— a rejected exchange must not leave a stale token in the browser — and so does
+the `401 bad_session` that a dead cookie produces. A client that sees one of
+those is signed out, not looking at a hiccup: the next call has to go through a
+fresh exchange. A `413 bad_request` is the exception above: the exchange never
+ran, so the cookie is left alone.
 
 `POST /api/conversations` can also return a `500 {"code": "error"}` in the
 unexpected case where the newly created conversation cannot be read back.

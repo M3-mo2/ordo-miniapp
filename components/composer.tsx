@@ -40,6 +40,7 @@ import {
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
 import { cn } from "cn";
+import { refusalMessage } from "@/lib/refusal";
 import { UploadError } from "@/lib/upload";
 
 /**
@@ -72,6 +73,12 @@ type ComposerProps = {
 /** The human-readable message for a failed upload (docs/miniapp-api.md §3/§6). */
 function uploadErrorMessage(error: unknown): string {
   if (error instanceof UploadError) {
+    // A Mini App refusal (`forbidden` from a wrong APP_ORIGIN,
+    // `unsupported_media_type` from a bad request body) is not retryable: the
+    // route answered before it looked at the file, so the same pick is refused
+    // again. Say what is actually wrong instead of "try again".
+    const refusal = refusalMessage(error.code);
+    if (refusal !== null) return refusal;
     switch (error.code) {
       case "unsupported_file_type":
         return "Images aren't supported";

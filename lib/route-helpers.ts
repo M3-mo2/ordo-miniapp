@@ -355,11 +355,23 @@ export function fileTooLarge(): NextResponse {
 
 /**
  * `413` for an oversize JSON body. The code stays `bad_request`, documented in
- * docs/miniapp-api.md §3 as "400, or 413 when the body is over the cap": the
- * Mini App already maps `bad_request` to "re-read `initData` and retry", which
- * is the right recovery for an oversize sign-in, and a new code would fall to
- * the generic branch instead. The status separates the two cases for anyone who
- * needs to tell "malformed" from "too big".
+ * docs/miniapp-api.md §3 as "400, or 413 when the body is over the cap", so
+ * there is no sixteenth code that could fall through to a generic branch — the
+ * **status** is what separates "malformed" (400) from "too big" (413). The
+ * client reads `res.status` for exactly this reason and never infers it from
+ * the body (`exchangeSession` in hooks/use-session.ts), so a 413 with a
+ * non-JSON envelope still selects the 413 line.
+ *
+ * The recovery is a relaunch, not a retry. For a sign-in the payload is
+ * `initData`, which the Telegram SDK supplies and this app only reads
+ * (`waitForInitData`), so a second exchange sends the same string past the same
+ * cap and fails identically. An earlier version of this comment claimed the
+ * Mini App "maps `bad_request` to re-read `initData` and retry" — no such path
+ * was ever implemented, and for an oversize body it could not work. It is now
+ * stated as what it is: the error screen says "close and reopen the Mini App"
+ * for a 413 (`lib/refusal.ts`).
+ *
+ * A 413 deliberately does not clear the session cookie; the 400 path does.
  */
 export function payloadTooLarge(): NextResponse {
   return NextResponse.json(
