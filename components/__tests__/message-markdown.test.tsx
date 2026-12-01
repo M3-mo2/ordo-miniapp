@@ -1,0 +1,95 @@
+import { render, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { MessageResponse } from "@/components/ai-elements/message";
+
+// The markdown security story rests on Streamdown's DEFAULTS (hast-util-sanitize
+// for `src`/`href`, linkSafety on) plus our own `components` override in
+// components/ai-elements/message.tsx:48. package.json pins streamdown with a
+// caret while next/react are exact, so a minor bump can change a default without
+// touching our code — and CI would stay green.
+//
+// These tests pin the OUTCOME, not the library's internals: a reply that writes a
+// javascript:/data: image or link must produce no <img>, no anchor with that
+// href, and nothing that executes. If 2.8.0 flips a default, this goes red.
+//
+// Every document pairs the hostile value with a safe https image on purpose: the
+// safe image is the render barrier, so "no <img> for the hostile one" cannot pass
+// just because nothing rendered yet.
+
+const GOOD = "https://cdn.example.test/a.png";
+const GOOD_IMG = `![ok](${GOOD})`;
+const BAD_IMG = "![x](javascript:alert(1))";
+const DATA_IMG = "![x](data:image/svg+xml;base64,PHN2Zy8+)";
+const BAD_LINK = "[click](javascript:alert(1))";
+
+/** Any attribute anywhere in the tree that carries a script-bearing scheme. */
+function scriptBearingAttributes(container: HTMLElement): string[] {
+  const hits: string[] = [];
+  for (const el of Array.from(container.querySelectorAll("*"))) {
+    for (const attr of Array.from(el.attributes)) {
+      if (/^\s*(javascript|data|vbscript|blob)\s*:/i.test(attr.value)) {
+        hits.push(`${el.tagName.toLowerCase()}[${attr.name}]=${attr.value.slice(0, 40)}`);
+      }
+    }
+  }
+  return hits;
+}
+
+async function renderWithBarrier(markdown: string) {
+  const view = render(<MessageResponse>{markdown}</MessageResponse>);
+  await waitFor(() =>
+    expect(view.container.querySelector(`img[src="${GOOD}"]`)).not.toBeNull(),
+  );
+  return view;
+}
+
+describe("markdown images", () => {
+  it("renders an https image with lazy loading and no referrer", async () => {
+    const { container } = await renderWithBarrier(GOOD_IMG);
+
+    const img = container.querySelector(`img[src="${GOOD}"]`);
+    expect(img?.getAttribute("loading")).toBe("lazy");
+    expect(img?.getAttribute("decoding")).toBe("async");
+    expect(img?.getAttribute("referrerpolicy")).toBe("no-referrer");
+  });
+
+  it("drops a javascript: image while the safe one still renders", async () => {
+    const { container } = await renderWithBarrier(`${GOOD_IMG}\n\n${BAD_IMG}`);
+
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(scriptBearingAttributes(container)).toEqual([]);
+  });
+
+  it("drops a data: image while the safe one still renders", async () => {
+    const { container } = await renderWithBarrier(`${GOOD_IMG}\n\n${DATA_IMG}`);
+
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(scriptBearingAttributes(container)).toEqual([]);
+    expect(container.querySelector(`img:not([src="${GOOD}"])`)).toBeNull();
+  });
+});
+
+describe("markdown links", () => {
+  it("never emits an anchor carrying a javascript: href", async () => {
+    const { container } = await renderWithBarrier(`${GOOD_IMG}\n\n${BAD_LINK}`);
+
+    expect(container.querySelectorAll('a[href^="javascript:"]')).toHaveLength(0);
+    expect(scriptBearingAttributes(container)).toEqual([]);
+  });
+});
+
+describe("the override cannot be dropped by a caller", () => {
+  it("a caller-supplied img component is overridden, not merged", async () => {
+    const Caller = () => <span>caller-img-renderer</span>;
+    const { container } = render(
+      // `components` is deliberately spread before our override in MessageResponse:
+      // a future caller must not be able to remove the hardening silently.
+      <MessageResponse components={{ img: Caller }}>{GOOD_IMG}</MessageResponse>,
+    );
+    await waitFor(() =>
+      expect(container.querySelector(`img[src="${GOOD}"]`)).not.toBeNull(),
+    );
+
+    expect(container.textContent).not.toContain("caller-img-renderer");
+  });
+});
