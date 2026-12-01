@@ -17,6 +17,7 @@ import { NextResponse } from "next/server";
 import { OrdoError } from "@/lib/types";
 import { ordoStream } from "@/lib/ordo";
 import {
+  NO_STORE,
   badUpload,
   errorBody,
   isSafeUploadName,
@@ -88,7 +89,10 @@ export const POST = withRoute(
         `POST /api/conversations/${cid}/messages: Ordo stream call failed`,
         error,
       );
-      return NextResponse.json({ code: "error" }, { status: 502 });
+      return NextResponse.json(
+        { code: "error" },
+        { status: 502, headers: NO_STORE },
+      );
     }
 
     return new Response(releaseOnClose(upstream, guard.dispose), {

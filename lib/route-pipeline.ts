@@ -156,12 +156,17 @@ async function readBody<S extends BodySpec>(
 }
 
 /** Steps 1–3 plus the body, for both wrappers. */
-async function admit<S extends BodySpec>(
-  options: { cid?: boolean; body?: S; auth: boolean },
+async function admit<S extends BodySpec, C extends boolean>(
+  options: { cid?: C; body?: S; auth: boolean },
   req: NextRequest,
   args: RouteArgs | undefined,
 ): Promise<
-  | { readonly ok: true; readonly session: string; readonly cid: string | null; readonly body: BodyOf<S> }
+  | {
+      readonly ok: true;
+      readonly session: string;
+      readonly cid: RouteContext<S, C>["cid"];
+      readonly body: BodyOf<S>;
+    }
   | { readonly ok: false; readonly response: Response }
 > {
   // 1 — cross-site first: a refused request never learns whether a session exists.
@@ -177,8 +182,9 @@ async function admit<S extends BodySpec>(
   }
 
   // 3 — a malformed id is a path problem, and answers as one.
+  const wantsCid: boolean = options.cid ?? false;
   let cid: string | null = null;
-  if (options.cid === true) {
+  if (wantsCid) {
     const params = args === undefined ? {} : await args.params;
     cid = encodeCid(params.cid);
     if (cid === null) {
@@ -193,9 +199,17 @@ async function admit<S extends BodySpec>(
   const parsed = await readBody(options.body ?? { kind: "none" }, req);
   if (!parsed.ok) return { ok: false, response: parsed.response };
 
-  // `readBody` was called with `S | NoBody` (the default when a spec names no
-  // body), so its value is widened; the spec is what actually says which.
-  return { ok: true, session, cid, body: parsed.value as BodyOf<S> };
+  // The last two casts in the file, and the same species as the two in
+  // `readBody`: those helpers are generic over the *runtime* spec, so what they
+  // hand back is widened to the union of every member. `S` and `C` are the
+  // types that say which member this request actually asked for, and the five
+  // checks above are what make that claim true at runtime.
+  return {
+    ok: true,
+    session,
+    cid: cid as RouteContext<S, C>["cid"],
+    body: parsed.value as BodyOf<S>,
+  };
 }
 
 /**
@@ -220,9 +234,7 @@ export function withRoute<S extends BodySpec = NoBody, C extends boolean = false
     return handler({
       req,
       session: admitted.session,
-      // The one cast in the pipeline: `admit` returns `string | null` because it
-      // serves both shapes, and the spec's `C` is exactly what says which.
-      cid: admitted.cid as RouteContext<S, C>["cid"],
+      cid: admitted.cid,
       body: admitted.body,
     });
   };
@@ -250,7 +262,7 @@ export function withPublicRoute<
     if (!admitted.ok) return admitted.response;
     return handler({
       req,
-      cid: admitted.cid as RouteContext<S, C>["cid"],
+      cid: admitted.cid,
       body: admitted.body,
     });
   };
@@ -314,10 +326,12 @@ export async function forwardJson(
 }
 
 /**
- * The three bodyless authenticated proxies, as one export.
+ * One bodyless authenticated proxy, as a route export.
  *
  * `proxyJson(path, req)` used to be a function the route called; the route's
- * own export is now the pipeline's output, so this returns that export.
+ * own export is now the pipeline's output, so this returns that export. Every
+ * `GET`/`POST` that forwards without a body is one of these (now 7 exports
+ * across 5 route files), and none of them can get the order wrong.
  */
 export function proxyJson(
   path: string,

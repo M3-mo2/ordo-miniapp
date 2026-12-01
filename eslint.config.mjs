@@ -48,6 +48,18 @@ const eslintConfig = defineConfig([
     // through. Its own test suite is what pins it.
     ignores: ["app/api/csp-report/route.ts"],
     rules: {
+      // `no-restricted-imports` only sees static `import` declarations, so
+      // `await import("@/lib/route-helpers")` walked straight past it. This is
+      // the same fence on the dynamic form: a route that wants a step must name
+      // the module at the top of the file, where the review can see it.
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "ImportExpression[source.value=/^@\\/lib\\/(route-helpers|session|cid)$/]",
+          message: PIPELINE_STEPS_MESSAGE,
+        },
+      ],
       "no-restricted-imports": [
         "error",
         {
@@ -85,7 +97,19 @@ const eslintConfig = defineConfig([
   },
   {
     // Boundary 2 — client code cannot reach a server-only module.
-    files: ["components/**/*.{ts,tsx}", "hooks/**/*.{ts,tsx}", "app/**/*.tsx"],
+    //
+    // `lib/**` is in the list because that is where a helper shared by a route
+    // and a component gets written: a probe file there importing `@/lib/ordo`
+    // linted clean while the same import in `components/` failed. The server
+    // modules themselves are exempt — they are the ones allowed to know each
+    // other — and so are the tests, which import them on purpose.
+    files: [
+      "components/**/*.{ts,tsx}",
+      "hooks/**/*.{ts,tsx}",
+      "app/**/*.tsx",
+      "lib/**/*.{ts,tsx}",
+    ],
+    ignores: ["lib/route-helpers.ts", "lib/route-pipeline.ts", "lib/__tests__/**"],
     rules: {
       "no-restricted-imports": [
         "error",

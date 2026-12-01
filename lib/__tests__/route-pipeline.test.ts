@@ -149,6 +149,48 @@ describe("withRoute — the order is the pipeline's", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  // The one behaviour delta of the extraction, pinned. The old `proxyJson` ran
+  // guard → declared-length 413 → session 401; the pipeline runs guard → 401 →
+  // cid → media type → cap. Without this test someone can swap two steps back
+  // and every route still answers 2xx for the happy path.
+  it("answers 401, not 413, when an anonymous request declares an oversize body", async () => {
+    const handler = spyHandler();
+    const route = withRoute({}, handler);
+
+    const res = await route(
+      new NextRequest("http://localhost/api/x", {
+        method: "POST",
+        headers: {
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/json",
+          "content-length": String(MAX_JSON_BYTES + 1),
+        },
+      }),
+    );
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ code: "bad_session" });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("refuses a bodyless route that declares an oversize body, after the session", async () => {
+    const handler = spyHandler();
+    const route = withRoute({}, handler);
+
+    const res = await route(
+      request({
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(MAX_JSON_BYTES + 1),
+        },
+      }),
+    );
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ code: "bad_request" });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("hands an admitted request the session, the encoded cid and the body", async () => {
     const handler = spyHandler();
     const route = withRoute({ cid: true, body: { kind: "json" } }, handler);
