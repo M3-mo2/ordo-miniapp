@@ -63,6 +63,10 @@ describe("POST /api/session", () => {
     expect(setCookie).toContain("Path=/");
     expect(setCookie).toContain(`${SESSION_COOKIE}=payload.signature`);
 
+    // Per-session answer: never cached, on any status (see 4e9b649 and this
+    // route's own `errorResponse` comment).
+    expect(res.headers.get("cache-control")).toBe("no-store");
+
     const body = (await res.json()) as Record<string, unknown>;
     expect(body).toEqual({ user: USER });
     expect(body).not.toHaveProperty("token");
@@ -89,6 +93,7 @@ describe("POST /api/session", () => {
     const res = await POST(successRequest());
 
     expect(res.status).toBe(401);
+    expect(res.headers.get("cache-control")).toBe("no-store");
     expect(await res.json()).toEqual({ code: "bad_initdata" });
   });
 
@@ -109,6 +114,7 @@ describe("POST /api/session", () => {
     for (const body of ["{}", JSON.stringify({ initData: 123 }), JSON.stringify({ initData: "" }), "not json"]) {
       const res = await POST(sessionRequest(body));
       expect(res.status, `body: ${body}`).toBe(400);
+      expect(res.headers.get("cache-control"), `body: ${body}`).toBe("no-store");
       expect(await res.json()).toEqual({ code: "bad_request" });
     }
     expect(fetchMock).not.toHaveBeenCalled();
@@ -120,6 +126,7 @@ describe("POST /api/session", () => {
     const res = await POST(successRequest());
 
     expect(res.status).toBe(502);
+    expect(res.headers.get("cache-control")).toBe("no-store");
     expect(await res.json()).toEqual({ code: "error" });
   });
 

@@ -17,7 +17,7 @@
 import { NextResponse } from "next/server";
 import { OrdoError, type ApiErrorCode } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
-import { MAX_INIT_DATA_CHARS, payloadTooLarge } from "@/lib/route-helpers";
+import { MAX_INIT_DATA_CHARS, NO_STORE, payloadTooLarge } from "@/lib/route-helpers";
 import { clearSessionCookie, setSessionCookie } from "@/lib/session";
 import { withPublicRoute } from "@/lib/route-pipeline";
 
@@ -48,8 +48,14 @@ const PASSTHROUGH_CODES: ReadonlySet<ApiErrorCode> = new Set([
   "banned",
 ]);
 
+// This route is `withPublicRoute`, so it builds its own responses instead of
+// going through `forwardJson` — and that is how its two policies drifted apart:
+// the 413 from `payloadTooLarge()` carried `no-store` while the 400, the
+// passthrough 401/403 and the 502 did not. Same file, same per-session answer,
+// two policies: the defect 4e9b649 fixed one route over, in the one per-session
+// route no proxy covers. Every response here is `no-store` now.
 function errorResponse(code: ApiErrorCode, status: number): NextResponse {
-  const res = NextResponse.json({ code }, { status });
+  const res = NextResponse.json({ code }, { status, headers: NO_STORE });
   // A rejected exchange must not leave a stale token in the browser.
   clearSessionCookie(res);
   return res;
@@ -93,7 +99,7 @@ export const POST = withPublicRoute(
       return errorResponse("error", 502);
     }
 
-    const res = NextResponse.json({ user: session.user });
+    const res = NextResponse.json({ user: session.user }, { headers: NO_STORE });
     setSessionCookie(res, session.token);
     return res;
   },
