@@ -133,4 +133,27 @@ describe("upstream abort propagation", () => {
     expect(res.status).toBe(499);
     expect(await res.text()).toBe("");
   });
+
+  it("answers 504 when our own deadline passes before the first frame", async () => {
+    vi.stubEnv("ORDO_STREAM_MAX_MS", "1000");
+    vi.useFakeTimers();
+    // A fetch that only settles when its signal aborts, like the real one.
+    fetchMock.mockImplementationOnce(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          (init?.signal as AbortSignal).addEventListener("abort", () => {
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        }),
+    );
+
+    const pending = messagesPost(request(), context("c1"));
+    await vi.advanceTimersByTimeAsync(1001);
+    const res = await pending;
+
+    // 499 would claim the client left. It did not: the deadline cut the turn,
+    // and the client needs to know enough to offer a retry.
+    expect(res.status).toBe(504);
+    expect(await res.json()).toEqual({ code: "error" });
+  });
 });

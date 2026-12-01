@@ -99,6 +99,15 @@ export async function POST(
     });
   } catch (error) {
     guard.dispose();
+    if (guard.timedOut()) {
+      // Our own deadline ended the turn before the first frame. 499 would say
+      // the client left, which it did not: name the cut, and let the client
+      // offer a retry instead of treating the turn as abandoned.
+      console.warn(
+        `POST /api/conversations/${safeCid}/messages: turn exceeded ORDO_STREAM_MAX_MS before the first frame`,
+      );
+      return NextResponse.json({ code: "error" }, { status: 504 });
+    }
     if (guard.signal.aborted) {
       // The reader is gone (or the deadline passed) before the first frame:
       // nobody is left to read an error envelope, and logging this as a failure

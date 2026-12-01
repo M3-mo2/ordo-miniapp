@@ -566,6 +566,13 @@ export function streamMaxMs(): number {
 export type StreamGuard = {
   /** The signal to hand to the upstream `fetch`. */
   signal: AbortSignal;
+  /**
+   * True once the deadline — not the client — aborted the stream. A route uses
+   * this to tell "the client left" (499) from "we cut it" (504): both arrive
+   * here as `signal.aborted`, and reporting our own deadline as a client abort
+   * would blame the caller.
+   */
+  timedOut: () => boolean;
   /** Releases the deadline timer and the client-signal listener. */
   dispose: () => void;
 };
@@ -581,6 +588,7 @@ export function streamGuard(
 ): StreamGuard {
   const controller = new AbortController();
   let disposed = false;
+  let timedOut = false;
 
   const onAbort = () => {
     controller.abort();
@@ -596,6 +604,7 @@ export function streamGuard(
   };
 
   const timer = setTimeout(() => {
+    timedOut = true;
     controller.abort();
   }, maxMs);
   // `unref` exists in Node and does not exist in the browser; calling it keeps
@@ -611,7 +620,7 @@ export function streamGuard(
     }
   }
 
-  return { signal: controller.signal, dispose };
+  return { signal: controller.signal, timedOut: () => timedOut, dispose };
 }
 
 /**
