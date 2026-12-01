@@ -76,24 +76,37 @@ export async function POST(
   );
   if (!parsedForm.ok) return parsedForm.response;
 
-  // The incoming multipart body, forwarded unchanged. A body that is not valid
-  // multipart cannot be forwarded; an empty form is sent instead so Ordo
-  // answers its documented `400 no_file` rather than this route inventing a
-  // different failure.
+  // A body that is not valid multipart cannot be forwarded; an empty form is
+  // sent instead so Ordo answers its documented `400 no_file` rather than this
+  // route inventing a different failure.
   const form = parsedForm.form;
-
-  // S-7: the file part's own name is forwarded to Ordo with the service key.
-  // Reject an unsafe one — never rename it: a silent rename would make the name
-  // the user sees differ from the name Ordo stores.
-  const file = form.get("file");
-  if (file !== null && typeof file !== "string" && !isSafeUploadName(file.name)) {
-    return badUpload();
-  }
 
   if (uploadedBytes(form) > MAX_UPLOAD_BYTES) {
     // Nothing is forwarded: Ordo would only repeat this answer after we had
     // already paid for the upload twice.
     return fileTooLarge();
+  }
+
+  // S-7: every file part's name is forwarded to Ordo with the service key, so
+  // every one of them is checked — not just the part named `file`. A body can
+  // carry further file parts, and they used to travel unchanged: `file2;
+  // filename="../../etc/passwd"` reached Ordo even when `file` itself was clean.
+  //
+  // An unsafe name is rejected, never renamed: a silent rename would make the
+  // name the user sees differ from the name Ordo stores. A second upload part is
+  // refused rather than dropped — the client sends exactly one `file`, so an
+  // extra one is a body we cannot vouch for, and dropping it silently would hide
+  // that from whoever has to debug the upload.
+  //
+  // Refusing keeps the body forwarded unchanged (`init: { body: form }`), so the
+  // invariant is simple: what reaches Ordo is exactly what a client sent, and it
+  // carries no file part this route did not look at.
+  let uploadParts = 0;
+  for (const [name, value] of form.entries()) {
+    if (typeof value === "string") continue;
+    if (!isSafeUploadName(value.name)) return badUpload();
+    uploadParts += 1;
+    if (name !== "file" || uploadParts > 1) return badUpload();
   }
 
   let data: unknown;

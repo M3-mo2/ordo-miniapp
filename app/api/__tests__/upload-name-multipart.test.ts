@@ -96,3 +96,77 @@ describe("uploads: the multipart filename", () => {
     });
   }
 });
+
+// S-7 residual: checking `form.get("file")` only covered the part we read. A
+// body can carry a second file part, and that one travelled to Ordo unchanged
+// with the service key attached — the same traversal name, one part over. These
+// pin the whole body, not the one field.
+
+function twoParts(second: { name: string; filename: string }): NextRequest {
+  const body =
+    `--${BOUNDARY}\r\n` +
+    `Content-Disposition: form-data; name="file"; filename="notes.txt"\r\n` +
+    "Content-Type: text/plain\r\n\r\n" +
+    "hello\r\n" +
+    `--${BOUNDARY}\r\n` +
+    `Content-Disposition: form-data; name="${second.name}"; filename="${second.filename}"\r\n` +
+    "Content-Type: text/plain\r\n\r\n" +
+    "hello\r\n" +
+    `--${BOUNDARY}--\r\n`;
+
+  return new NextRequest("http://localhost/api/conversations/c1/uploads", {
+    method: "POST",
+    headers: {
+      cookie: `${SESSION_COOKIE}=${TOKEN}`,
+      "sec-fetch-site": "same-origin",
+      "content-type": `multipart/form-data; boundary=${BOUNDARY}`,
+    },
+    body,
+  });
+}
+
+/**
+ * The multipart body the route actually handed to Ordo. `req.formData()` parses
+ * with undici, so the value is undici's `FormData`, not this jsdom realm's — the
+ * duck-typed check keeps the assertion honest without pinning the realm.
+ */
+function forwardedForm(): FormData {
+  const sent = fetchMock.mock.calls[0]?.[1]?.body as unknown;
+  expect(typeof (sent as FormData | undefined)?.get).toBe("function");
+  return sent as FormData;
+}
+
+describe("uploads: a second file part beside `file`", () => {
+  it("400s a traversal name on the extra part, without calling Ordo", async () => {
+    const res = await uploadsPost(
+      twoParts({ name: "file2", filename: "../../etc/passwd" }),
+      context("c1"),
+    );
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ code: "bad_upload" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("400s a safe-named extra file part too: an unread part is not forwarded", async () => {
+    const res = await uploadsPost(
+      twoParts({ name: "file2", filename: "notes.txt" }),
+      context("c1"),
+    );
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ code: "bad_upload" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("forwards one `file` part, and nothing the route did not read", async () => {
+    const res = await uploadsPost(uploadRequest("notes.txt"), context("c1"));
+
+    expect(res.status).toBe(200);
+    const sent = forwardedForm();
+    expect([...sent.keys()]).toEqual(["file"]);
+    const uploaded = sent.get("file");
+    expect(uploaded).not.toBeNull();
+    expect((uploaded as File).name).toBe("notes.txt");
+  });
+});
