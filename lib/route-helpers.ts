@@ -13,7 +13,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { OrdoError, type ApiErrorCode, type GateChannel } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
-import { readSession } from "@/lib/session";
+import { SESSION_COOKIE, readSession } from "@/lib/session";
 
 /**
  * No response from a user-scoped proxy route may be cached: every one of them
@@ -169,9 +169,11 @@ function hostOf(value: string): string | null {
 
 /**
  * Every host this request may legitimately have arrived on: the `Host` the
- * browser used, the tunnel's `X-Forwarded-Host`, the URL Next.js resolved, and
- * an optional explicit `APP_ORIGIN` for deployments that need to pin one.
- * `APP_ORIGIN` is optional on purpose — an unset variable must not 403 the app.
+ * browser used, the tunnel's `X-Forwarded-Host`, and the URL Next.js resolved.
+ *
+ * Fallback only, for when `APP_ORIGIN` is unset. An attacker cannot name our
+ * host without controlling our DNS, but a pinned origin is stronger, so a
+ * deployment should set `APP_ORIGIN` and stop relying on this.
  */
 function allowedHosts(req: NextRequest): Set<string> {
   const hosts = new Set<string>();
@@ -185,13 +187,55 @@ function allowedHosts(req: NextRequest): Set<string> {
   add(req.headers.get("host"));
   add(req.headers.get("x-forwarded-host"));
   add(req.nextUrl.host);
-  add(process.env.APP_ORIGIN);
   return hosts;
 }
 
 /**
- * Returns a `403 { code: "forbidden" }` when the browser says this mutating
- * request came from another site, or `null` when it may proceed.
+ * True when the request carries the ambient credential — the session cookie.
+ * Presence is the whole question: a forged or expired cookie is exactly what an
+ * attacker would send, and parsing it here would be work done on their path.
+ */
+function carriesSession(req: NextRequest): boolean {
+  return (req.cookies.get(SESSION_COOKIE)?.value ?? "") !== "";
+}
+
+/**
+ * Is `origin` this app's own origin? `APP_ORIGIN`, when set, is the single
+ * answer, compared as a full *origin* (scheme + host + port) so a deployment
+ * behind a tunnel pins its public scheme deliberately instead of guessing it.
+ * Unset, we fall back to the hosts this request arrived on.
+ */
+function isOwnOrigin(req: NextRequest, origin: string): boolean {
+  const pinned = process.env.APP_ORIGIN?.trim();
+  if (pinned !== undefined && pinned !== "") {
+    try {
+      return new URL(origin).origin === new URL(pinned).origin;
+    } catch {
+      // A malformed pin must not silently widen to the host fallback.
+      return false;
+    }
+  }
+  const originHost = hostOf(origin);
+  return originHost !== null && allowedHosts(req).has(originHost);
+}
+
+/**
+ * Returns a `403 { code: "forbidden" }` when a mutating request is not provably
+ * same-origin, or `null` when it may proceed. Fail-closed, in this order:
+ *
+ *  1. `Sec-Fetch-Site`, when the browser sends it, must be `same-origin` (our
+ *     own document) or `none` (the user navigated here themselves). `cross-site`
+ *     and `same-site` are refused — an attacker page does not get to pick, and
+ *     a sibling subdomain is not us.
+ *  2. `Origin`, when present, must be our own origin. `Origin: null` (a
+ *     sandboxed iframe, a `data:` document) is never ours.
+ *  3. Neither header present: the request cannot be attributed, so it is
+ *     refused **only when it carries the session cookie**. A cookie-less
+ *     request has no ambient credential to forge with, and refusing those would
+ *     turn this guard into a launch failure for the legacy first login — the
+ *     iOS <=15 webview that sends neither header on the POST to `/api/session`.
+ *     That call stays covered: a browser-originated cross-site POST always
+ *     carries `Origin`, which step 2 refuses.
  *
  * Call it **first** in a mutating handler, before the session is read: it is a
  * pure header decision, so a refused request never reaches Ordo.
@@ -203,20 +247,18 @@ function allowedHosts(req: NextRequest): Set<string> {
 export function rejectCrossSite(req: NextRequest): NextResponse | null {
   if (!isMutating(req)) return null;
 
-  const site = req.headers.get("sec-fetch-site");
-  if (site !== null && site.trim().toLowerCase() === "cross-site") {
-    return forbidden();
-  }
+  const site = req.headers.get("sec-fetch-site")?.trim().toLowerCase() ?? null;
+  if (site !== null && site !== "same-origin" && site !== "none") return forbidden();
 
   const origin = req.headers.get("origin");
-  if (origin === null) return null;
-  // A sandboxed iframe or a `data:` document: "null" is not our origin.
-  if (origin.trim().toLowerCase() === "null") return forbidden();
+  if (origin !== null) {
+    if (origin.trim().toLowerCase() === "null") return forbidden();
+    if (!isOwnOrigin(req, origin)) return forbidden();
+  }
 
-  const originHost = hostOf(origin);
-  if (originHost === null) return forbidden();
+  if (site === null && origin === null && carriesSession(req)) return forbidden();
 
-  return allowedHosts(req).has(originHost) ? null : forbidden();
+  return null;
 }
 
 // ---------------------------------------------------------------------------

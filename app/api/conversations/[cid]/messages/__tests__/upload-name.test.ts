@@ -31,6 +31,7 @@ function request(body: unknown): NextRequest {
     method: "POST",
     headers: {
       cookie: `${SESSION_COOKIE}=${TOKEN}`,
+      "sec-fetch-site": "same-origin",
       "content-type": "application/json",
     },
     body: JSON.stringify(body),

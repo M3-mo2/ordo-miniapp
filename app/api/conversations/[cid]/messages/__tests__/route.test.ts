@@ -49,7 +49,7 @@ function request(
     method: "POST",
     headers: {
       "content-type": "application/json",
-      ...(withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}` } : {}),
+      ...(withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}`, "sec-fetch-site": "same-origin" } : {}),
     },
     body: JSON.stringify(body),
   });

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { File as NodeFile, Blob as NodeBlob } from "node:buffer";
 import { POST as messagesPost } from "@/app/api/conversations/[cid]/messages/route";
 import { POST as uploadsPost } from "@/app/api/conversations/[cid]/uploads/route";
 import { POST as sessionPost } from "@/app/api/session/route";
@@ -41,12 +42,21 @@ function declaringLength(path: string, length: number): NextRequest {
     method: "POST",
     headers: {
       cookie: `${SESSION_COOKIE}=${TOKEN}`,
+      "sec-fetch-site": "same-origin",
       "content-length": String(length),
     },
   });
 }
 
+const originalFile = globalThis.File;
+const originalBlob = globalThis.Blob;
+
 beforeEach(() => {
+  // See app/api/conversations/[cid]/uploads/__tests__/route.test.ts: jsdom's
+  // File/Blob fail undici's brand assertion inside `req.formData()`.
+  globalThis.File = NodeFile as unknown as typeof File;
+  globalThis.Blob = NodeBlob as unknown as typeof Blob;
+
   vi.stubEnv("ORDO_API_URL", ORDO_URL);
   vi.stubEnv("ORDO_API_KEY", API_KEY);
   fetchMock = vi.fn<typeof fetch>();
@@ -54,6 +64,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.File = originalFile;
+  globalThis.Blob = originalBlob;
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -71,14 +83,27 @@ describe("upload body cap", () => {
   });
 
   it("413s an oversize file that arrives without a declared length", async () => {
-    const form = new FormData();
-    form.append("file", new File([new Uint8Array(MAX_UPLOAD_BYTES + 1)], "big.bin"));
+    // A chunked body declares no `Content-Length`, so the header check cannot
+    // see it: the cap has to be re-applied to the parsed form. Built as raw
+    // multipart text so the body really is parsed rather than handed over.
+    const boundary = "----ordoOversizeBoundary";
+    const payload = "a".repeat(MAX_UPLOAD_BYTES + 1);
+    const body =
+      `--${boundary}\r\n` +
+      'Content-Disposition: form-data; name="file"; filename="big.bin"\r\n' +
+      "Content-Type: application/octet-stream\r\n\r\n" +
+      `${payload}\r\n` +
+      `--${boundary}--\r\n`;
 
     const res = await uploadsPost(
       new NextRequest("http://localhost/api/conversations/c1/uploads", {
         method: "POST",
-        headers: { cookie: `${SESSION_COOKIE}=${TOKEN}` },
-        body: form,
+        headers: {
+          cookie: `${SESSION_COOKIE}=${TOKEN}`,
+          "sec-fetch-site": "same-origin",
+          "content-type": `multipart/form-data; boundary=${boundary}`,
+        },
+        body,
       }),
       context("c1"),
     );
@@ -113,7 +138,7 @@ describe("JSON body cap", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("400s an absurdly long initData inside a small body", async () => {
+  it("413s an absurdly long initData inside an otherwise small body", async () => {
     const res = await sessionPost(
       new NextRequest("http://localhost/api/session", {
         method: "POST",
@@ -122,8 +147,9 @@ describe("JSON body cap", () => {
       }),
     );
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(413);
     expect(await res.json()).toEqual({ code: "bad_request" });
+    expect(res.headers.get("set-cookie")).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

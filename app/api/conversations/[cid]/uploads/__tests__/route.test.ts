@@ -69,7 +69,7 @@ function uploadRequest(
       method: "POST",
       headers: {
         "content-type": `multipart/form-data; boundary=${boundary}`,
-        ...(withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}` } : {}),
+        ...(withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}`, "sec-fetch-site": "same-origin" } : {}),
       },
       body,
     },

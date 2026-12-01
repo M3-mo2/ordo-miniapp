@@ -14,7 +14,7 @@ import { SESSION_COOKIE } from "@/lib/session";
 // itself marks `Sec-Fetch-Site: cross-site`, and one whose `Origin` is not this
 // app's host. The invariants pinned here:
 //   - cross-site → 403 `forbidden`, and Ordo is never called,
-//   - same-origin (or a bare, header-less caller) → unchanged behaviour,
+//   - same-origin → unchanged behaviour; header-less *with* the cookie → 403,
 //   - `GET` is not guarded, because it does not change state.
 
 const ORDO_URL = "https://ordo.example.test";
@@ -118,12 +118,65 @@ describe("cross-site request guard", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("allows a POST with neither header (curl, server-to-server, old webview)", async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ id: "c9" }, 201));
-
+  it("403s a POST with neither header when it carries the session cookie", async () => {
+    // Fail closed: the ambient credential is attached and the request says
+    // nothing about where it came from, so there is nothing to verify against.
     const res = await conversationsPost(request("/api/conversations", {}));
 
-    expect(res.status).toBe(201);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ code: "forbidden" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("403s `same-site`: a sibling subdomain is not us", async () => {
+    const res = await conversationsPost(
+      request("/api/conversations", { "sec-fetch-site": "same-site" }),
+    );
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("403s an unrecognised Sec-Fetch-Site value (fail closed, not fail open)", async () => {
+    const res = await conversationsPost(
+      request("/api/conversations", { "sec-fetch-site": "same-originish" }),
+    );
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("403s a same-origin Sec-Fetch-Site that comes with a foreign Origin", async () => {
+    // A browser cannot produce this pair; a non-browser client can. When the two
+    // headers disagree, the stricter one decides.
+    const res = await conversationsPost(
+      request("/api/conversations", {
+        "sec-fetch-site": "same-origin",
+        origin: "https://evil.example",
+      }),
+    );
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("lets a cookie-less first login through: the legacy webview sends neither header", async () => {
+    // /api/session mints credentials from a body, so a forged call there is
+    // login CSRF — but a cookie-less call has no credential to forge *with*, and
+    // refusing it would turn this guard into a launch failure for the iOS <=15
+    // webview's very first login. A browser-originated attack on this route
+    // always carries `Origin`, which the test above pins as refusable.
+    fetchMock.mockResolvedValueOnce(jsonResponse({ user: { id: "u1" }, token: TOKEN }));
+
+    const res = await sessionPost(
+      new NextRequest("http://localhost/api/session", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ initData: "query_id=1&hash=abc" }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -140,6 +193,21 @@ describe("cross-site request guard", () => {
 
     expect(res.status).toBe(201);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("pins APP_ORIGIN exactly: a host that matches but the scheme does not is refused", async () => {
+    vi.stubEnv("APP_ORIGIN", "https://mini.example.com");
+    // A pinned origin is compared whole (scheme + host + port), so an http://
+    // hop on the pinned host is not the origin we named.
+    const res = await conversationsPost(
+      request("/api/conversations", {
+        origin: "http://mini.example.com",
+        "sec-fetch-site": "same-origin",
+      }),
+    );
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("does not guard GET: a cross-site GET still answers normally", async () => {

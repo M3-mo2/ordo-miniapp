@@ -20,6 +20,7 @@ import { ordoFetch } from "@/lib/ordo";
 import {
   MAX_INIT_DATA_CHARS,
   MAX_JSON_BYTES,
+  payloadTooLarge,
   rejectCrossSite,
   rejectOversizedBody,
 } from "@/lib/route-helpers";
@@ -49,19 +50,28 @@ function errorResponse(code: ApiErrorCode, status: number): NextResponse {
   return res;
 }
 
-/** Validates the body shape; returns the raw `initData` or `null`. */
-async function readInitData(req: NextRequest): Promise<string | null> {
+type InitDataResult =
+  | { readonly ok: true; readonly initData: string }
+  | { readonly ok: false; readonly oversized: boolean };
+
+/** Validates the body shape, and the size of the `initData` string. */
+async function readInitData(req: NextRequest): Promise<InitDataResult> {
   let body: unknown;
   try {
     body = await req.json();
   } catch {
-    return null;
+    return { ok: false, oversized: false };
   }
   const initData = (body as { initData?: unknown } | null)?.initData;
-  if (typeof initData !== "string" || initData.length === 0) return null;
+  if (typeof initData !== "string" || initData.length === 0) {
+    return { ok: false, oversized: false };
+  }
   // S-4: real `initData` is a few KB. An unbounded string would be forwarded to
-  // Ordo to be signed and compared, at our cost.
-  return initData.length <= MAX_INIT_DATA_CHARS ? initData : null;
+  // Ordo to be signed and compared, at our cost. A chunked body declares no
+  // length, so this is the second line behind `rejectOversizedBody`, and it
+  // answers 413 like that one — 400 would read as "malformed", which it is not.
+  if (initData.length > MAX_INIT_DATA_CHARS) return { ok: false, oversized: true };
+  return { ok: true, initData };
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
@@ -75,10 +85,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const oversized = rejectOversizedBody(req, MAX_JSON_BYTES, "json");
   if (oversized !== null) return oversized;
 
-  const initData = await readInitData(req);
-  if (initData === null) {
-    return errorResponse("bad_request", 400);
+  const parsed = await readInitData(req);
+  if (!parsed.ok) {
+    // A 413 must NOT clear the cookie: signing the user out for sending an
+    // oversize body is the forced-logout this guard exists to stop.
+    return parsed.oversized ? payloadTooLarge() : errorResponse("bad_request", 400);
   }
+  const { initData } = parsed;
 
   let session: OrdoSessionResponse;
   try {
