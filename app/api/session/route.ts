@@ -22,6 +22,7 @@ import {
   MAX_JSON_BYTES,
   payloadTooLarge,
   rejectCrossSite,
+  rejectNonJsonBody,
   rejectOversizedBody,
 } from "@/lib/route-helpers";
 import { clearSessionCookie, setSessionCookie } from "@/lib/session";
@@ -80,6 +81,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   // error path clears the cookie). Refuse before touching either.
   const denied = rejectCrossSite(req);
   if (denied !== null) return denied;
+
+  // S-3(b): a cross-site form cannot send `application/json`, so this refuses
+  // the login-CSRF shape before `req.json()` parses it — and before the
+  // `bad_request` path below clears the cookie. The guard above already refuses
+  // a browser-marked cross-site call; this is the second lock on the same door.
+  const wrongType = rejectNonJsonBody(req);
+  if (wrongType !== null) return wrongType;
 
   // S-4: refuse an oversize body before `req.json()` buffers it.
   const oversized = rejectOversizedBody(req, MAX_JSON_BYTES, "json");

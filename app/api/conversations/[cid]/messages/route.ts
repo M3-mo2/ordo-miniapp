@@ -31,6 +31,7 @@ import {
   readJsonCapped,
   releaseOnClose,
   rejectCrossSite,
+  rejectNonJsonBody,
   streamGuard,
 } from "@/lib/route-helpers";
 import { encodeCid } from "@/lib/cid";
@@ -58,6 +59,11 @@ export async function POST(
   if (safeCid === null) {
     return NextResponse.json({ code: "not_found" }, { status: 404 });
   }
+
+  // S-3(b): the body is JSON (§4). A form-shaped body — the only shape a
+  // cross-site page can send — is refused at the header, before it is parsed.
+  const wrongType = rejectNonJsonBody(req);
+  if (wrongType !== null) return wrongType;
 
   // S-4: a turn body is `{ text, upload }` — a few KB at most. A declared
   // `Content-Length` is only a hint (a chunked request sends none), so the body

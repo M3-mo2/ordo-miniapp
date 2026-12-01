@@ -265,6 +265,49 @@ export function rejectCrossSite(req: NextRequest): NextResponse | null {
 }
 
 // ---------------------------------------------------------------------------
+// S-3(b) — media-type enforcement for the routes that parse a body.
+//
+// A cross-site `<form method="post">` can send exactly three media types:
+// `application/x-www-form-urlencoded`, `multipart/form-data` and `text/plain`.
+// It cannot send `application/json`, and it cannot suppress `Origin`. Requiring
+// the JSON media type therefore refuses the form shape at the header, before
+// anything parses it — on `POST /api/session` (login CSRF: a form that swaps the
+// victim's session for the attacker's account) and on `POST .../messages`.
+//
+// The check looks at the media type only; parameters such as `; charset=utf-8`
+// are ignored. A missing `Content-Type` is refused: the client we ship always
+// sets one, and a request that does not name its own type is not one we can
+// vouch for. `405`/`415` here never clears the session cookie — only
+// `bad_request` from the exchange itself does (§3), and a refusal must not be a
+// forced logout.
+
+/** The request's media type: lower-cased, parameters dropped, `null` if absent. */
+export function mediaType(req: NextRequest): string | null {
+  const raw = req.headers.get("content-type");
+  if (raw === null) return null;
+  const type = (raw.split(";")[0] ?? "").trim().toLowerCase();
+  return type.length === 0 ? null : type;
+}
+
+/** `415 { code: "unsupported_media_type" }` — no handler here parses this body. */
+export function unsupportedMediaType(): NextResponse {
+  return NextResponse.json(
+    { code: "unsupported_media_type" },
+    { status: 415, headers: NO_STORE },
+  );
+}
+
+/** Refuses anything but `application/json` (`; charset=…` allowed). */
+export function rejectNonJsonBody(req: NextRequest): NextResponse | null {
+  return mediaType(req) === "application/json" ? null : unsupportedMediaType();
+}
+
+/** Refuses anything but `multipart/form-data`; the boundary rides in a param. */
+export function rejectNonMultipartBody(req: NextRequest): NextResponse | null {
+  return mediaType(req) === "multipart/form-data" ? null : unsupportedMediaType();
+}
+
+// ---------------------------------------------------------------------------
 // S-4 — request body caps.
 //
 // Next.js Route Handlers have **no** default body limit (unlike the Pages

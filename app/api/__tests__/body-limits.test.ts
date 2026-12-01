@@ -37,12 +37,19 @@ function context(cid: string): { params: Promise<{ cid: string }> } {
 }
 
 /** A POST whose `Content-Length` claims `length` bytes but whose body is empty. */
-function declaringLength(path: string, length: number): NextRequest {
+function declaringLength(
+  path: string,
+  length: number,
+  type = "application/json",
+): NextRequest {
   return new NextRequest(`http://localhost${path}`, {
     method: "POST",
     headers: {
       cookie: `${SESSION_COOKIE}=${TOKEN}`,
       "sec-fetch-site": "same-origin",
+      // S-3(b): the media-type gate runs before the cap, so fixtures have to
+      // send the type the route really accepts.
+      "content-type": type,
       "content-length": String(length),
     },
   });
@@ -73,7 +80,11 @@ afterEach(() => {
 describe("upload body cap", () => {
   it("413s on a declared oversize Content-Length without touching the body", async () => {
     const res = await uploadsPost(
-      declaringLength("/api/conversations/c1/uploads", MAX_UPLOAD_BYTES + 1024 * 1024),
+      declaringLength(
+        "/api/conversations/c1/uploads",
+        MAX_UPLOAD_BYTES + 1024 * 1024,
+        "multipart/form-data; boundary=----ordoUploadBoundary",
+      ),
       context("c1"),
     );
 
