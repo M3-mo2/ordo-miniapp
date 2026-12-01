@@ -3,13 +3,11 @@
 //   GET  → the caller's conversations, newest-first.
 //   POST → create a new conversation. Request body: none; Ordo answers 201.
 
-import { type NextRequest } from "next/server";
-import { proxyJson } from "@/lib/route-helpers";
+import { proxyJson } from "@/lib/route-pipeline";
 
-export function GET(req: NextRequest) {
-  return proxyJson("/api/conversations", req);
-}
+export const GET = proxyJson("/api/conversations");
 
-export function POST(req: NextRequest) {
-  return proxyJson("/api/conversations", req, { method: "POST", successStatus: 201 });
-}
+export const POST = proxyJson("/api/conversations", {
+  method: "POST",
+  successStatus: 201,
+});

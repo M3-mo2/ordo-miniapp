@@ -1,44 +1,28 @@
-// Shared helper for the thin authenticated proxy routes.
+// The primitives a route handler is built from — and nothing that decides the
+// order they run in.
 //
-// Task 5 exposes six user-scoped routes that all do the same three things:
-// read the session cookie, forward to the same Ordo path with the service key
-// and bearer (via `ordoFetch`), and hand Ordo's status + JSON back to the
-// browser verbatim (docs/miniapp-api.md §4).
+// This module holds one job each: the cross-site guard (`rejectCrossSite`), the
+// documented §3 refusals (`badSession`, `forbidden`, the two 413s, the 415), the
+// body caps and body readers, and `errorBody`'s mapping of an `OrdoError` to the
+// envelope the browser is promised.
 //
-// `proxyJson` is that one path, so the cookie check and the error mapping live
-// in a single place instead of six. It is deliberately framework-thin — only
-// `next/server` + the existing `ordoFetch`/`readSession` — so it can be unit
-// tested by calling the route handlers directly.
+// The *order* those run in is `lib/route-pipeline.ts`, not here. It used to be
+// here too, in `proxyJson`, and every hand-written handler that imitated it got
+// the order subtly wrong. If you are about to write `rejectCrossSite(req)` in a
+// `route.ts`, you want `withRoute` instead — the lint rule in
+// `eslint.config.mjs` will say no.
+//
 
 import { NextResponse, type NextRequest } from "next/server";
 import { OrdoError, type ApiErrorCode, type GateChannel } from "@/lib/types";
-import { ordoFetch } from "@/lib/ordo";
-import { SESSION_COOKIE, readSession } from "@/lib/session";
+import { SESSION_COOKIE } from "@/lib/session";
 
 /**
  * No response from a user-scoped proxy route may be cached: every one of them
  * is either session-specific or a conversation that changes from turn to turn,
  * and both a browser and a webview keep a shared cache.
  */
-const NO_STORE = { "Cache-Control": "no-store" } as const;
-
-export type ProxyJsonOptions = {
-  /** Ordo method; defaults to "GET". */
-  method?: string;
-  /**
-   * JSON body to forward. All six Task 5 routes are bodyless per
-   * docs/miniapp-api.md §4 (`gate/check`, `conversations` create and `stop` all
-   * say "Request body: none"), so none pass one today; the option exists so a
-   * future proxy route that does take a body reuses this same helper.
-   */
-  body?: unknown;
-  /**
-   * HTTP status for a successful Ordo response. Ordo answers 200 everywhere
-   * here except `POST /api/conversations`, which is 201 (docs/miniapp-api.md
-   * §4), so the route that creates a conversation passes 201.
-   */
-  successStatus?: number;
-};
+export const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 /**
  * The one documented "no session" answer (docs/miniapp-api.md §3): `401
@@ -54,60 +38,6 @@ export function badSession(): NextResponse {
     { code: "bad_session" },
     { status: 401, headers: NO_STORE },
   );
-}
-
-/**
- * Proxies a JSON Ordo route for the current session.
- *
- * Missing cookie → `401 { code: "bad_session" }` **without calling Ordo**
- * (docs/miniapp-api.md §2: the Mini App re-exchanges and retries once). On an
- * `OrdoError`, Ordo's status and parsed body are returned unchanged, so the
- * client sees `no_balance`, `not_subscribed` (+`channels`), `not_found`, etc.
- * exactly as the contract describes. A non-Ordo failure (network, missing env)
- * is a backend problem and becomes `502 { code: "error" }` so nothing internal
- * leaks.
- */
-export async function proxyJson(
-  path: string,
-  req: NextRequest,
-  options: ProxyJsonOptions = {},
-): Promise<NextResponse> {
-  const denied = rejectCrossSite(req);
-  if (denied !== null) return denied;
-
-  // These routes read no body, but an unread body still has to be received;
-  // refuse an absurd one on the declared length alone (S-4).
-  if (isMutating(req)) {
-    const oversized = rejectOversizedBody(req, MAX_JSON_BYTES, "json");
-    if (oversized !== null) return oversized;
-  }
-
-  const session = readSession(req);
-  if (session === null) {
-    return badSession();
-  }
-
-  try {
-    const data = await ordoFetch(path, {
-      method: options.method ?? "GET",
-      body: options.body,
-      session,
-    });
-    return NextResponse.json(data ?? null, {
-      status: options.successStatus ?? 200,
-      headers: NO_STORE,
-    });
-  } catch (error) {
-    if (error instanceof OrdoError) {
-      // S-10: re-emit the §3 envelope rather than Ordo's body verbatim.
-      return NextResponse.json(errorBody(error), {
-        status: error.status,
-        headers: NO_STORE,
-      });
-    }
-    console.error(`${options.method ?? "GET"} ${path}: Ordo proxy call failed`, error);
-    return NextResponse.json({ code: "error" }, { status: 502, headers: NO_STORE });
-  }
 }
 
 // ---------------------------------------------------------------------------

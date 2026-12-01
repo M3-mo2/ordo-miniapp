@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { POST } from "@/app/api/session/route";
 import { SESSION_COOKIE } from "@/lib/session";
 
@@ -95,7 +95,9 @@ describe("POST /api/session", () => {
   it("clears the cookie when Ordo rejects the session", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ code: "banned" }, 403));
 
-    const res = await POST(successRequest());
+    // The export is typed `Response` (the pipeline serves every route); the
+    // cookie assertions below need the `NextResponse` it actually is.
+    const res = (await POST(successRequest())) as NextResponse;
 
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ code: "banned" });
