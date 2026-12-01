@@ -1126,3 +1126,132 @@ describe("useChatStream — stale turn isolation (Fix round 1)", () => {
     first.close();
   });
 });
+
+describe("a stop answered after the turn ended on its own", () => {
+  it("still carries a bad_session to the shell's recovery (N9)", async () => {
+    // N9: the stop answer lands *after* the turn's own `done` frame. The old
+    // guard returned on `terminalRef.current`, so the code was dropped and the
+    // shell kept a dead session behind a finished answer — it looked like
+    // success, and the swallowed next send showed nothing.
+    //
+    // The narrow rule: a superseded turn stays untouched (the test below), but
+    // this turn's own stale session is still stale after it ended.
+    const turn = manualSse();
+    let resolveStop!: (r: Response) => void;
+    const stopGate = new Promise<Response>((resolve) => {
+      resolveStop = resolve;
+    });
+
+    setFetch((url) => {
+      if (url.includes("/stop")) return stopGate as unknown as Response;
+      if (url.includes("/messages")) return turn.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+
+    act(() => {
+      turn.push('event: delta\ndata: {"t":"d0 "}\n\n');
+      turn.push('event: done\ndata: {"reply":"final answer"}\n\n');
+    });
+
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "final answer",
+      }),
+    );
+    // The turn is over: no streaming flag, no error yet.
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.error).toBeUndefined();
+
+    // The answer shows up now, after the turn already ended.
+    await act(async () => {
+      const stopping = result.current.stop();
+      resolveStop(jsonResponse({ code: "bad_session" }, 401));
+      await stopping;
+    });
+
+    expect(result.current.error).toBe("bad_session");
+    expect(result.current.streaming).toBe(false);
+    // The finished answer is not rewritten by the late stop.
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "final answer",
+    });
+
+    // The hook aborted the reader, which cancelled the stream: nothing to
+    // close here (closing twice throws).
+  });
+
+  it("leaves a newer turn alone when the stop answers late", async () => {
+    // The guard that must survive the narrow fix: a stop from a turn the user
+    // already left cannot re-enter recovery under the turn that replaced it.
+    const first = manualSse();
+    const second = manualSse();
+    let messages = 0;
+    let resolveStop!: (r: Response) => void;
+    const stopGate = new Promise<Response>((resolve) => {
+      resolveStop = resolve;
+    });
+
+    const fetchMock = setFetch((url) => {
+      if (url.includes("/stop")) return stopGate as unknown as Response;
+      if (url.includes("/messages")) {
+        messages += 1;
+        return messages === 1 ? first.response : second.response;
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("one");
+    });
+    act(() => {
+      first.push('event: delta\ndata: {"t":"one "}\n\n');
+      first.push('event: done\ndata: {"reply":"one reply"}\n\n');
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "one reply",
+      }),
+    );
+
+    // The stop is still in flight while the next turn starts.
+    let stopping!: Promise<void>;
+    act(() => {
+      stopping = result.current.stop();
+    });
+    await act(async () => {
+      void result.current.send("two");
+    });
+    expect(callsTo(fetchMock, "/messages")).toHaveLength(2);
+
+    await act(async () => {
+      resolveStop(jsonResponse({ code: "bad_session" }, 401));
+      await stopping;
+    });
+
+    // The stale answer must not touch the live turn.
+    expect(result.current.error).toBeUndefined();
+    expect(result.current.streaming).toBe(true);
+
+    await act(async () => {
+      second.push('event: done\ndata: {"reply":"two reply"}\n\n');
+    });
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "two reply",
+    });
+
+    // Both readers are done: the hook aborted the first and the second ended
+    // on its own `done` frame.
+  });
+});

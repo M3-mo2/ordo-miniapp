@@ -71,7 +71,7 @@ type ComposerProps = {
 };
 
 /** The human-readable message for a failed upload (docs/miniapp-api.md §3/§6). */
-function uploadErrorMessage(error: unknown): string {
+export function uploadErrorMessage(error: unknown): string {
   if (error instanceof UploadError) {
     // A Mini App refusal (`forbidden` from a wrong APP_ORIGIN,
     // `unsupported_media_type` from a bad request body) is not retryable: the
@@ -88,6 +88,13 @@ function uploadErrorMessage(error: unknown): string {
         return "Images aren't supported";
       case "file_too_large":
         return "That file is over the 20 MB limit";
+      // N10: the session is being re-exchanged, or the conversation was
+      // dropped, in the background. That is not a bad file, and the generic
+      // line blames the upload for something the upload did nothing wrong.
+      case "bad_session":
+        return "Your session expired. The file wasn't uploaded.";
+      case "not_found":
+        return "That conversation is gone. The file wasn't uploaded.";
       default:
         return "Couldn't upload that file. Try again.";
     }

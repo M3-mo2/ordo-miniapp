@@ -501,8 +501,12 @@ Interrupt the in-flight turn for this user (the Stop button).
   partial text stays and the blocked screen replaces the shell (§3 `banned`) —
   and `401 bad_session` or `404 not_found` on the current turn go to the same
   recovery a send gets (one re-exchange; drop the stale id), instead of a local
-  stop that leaves a dead shell. Every other non-2xx, `401 bad_api_key`
-  included, is a best-effort stop: the turn ends locally as stopped.
+  stop that leaves a dead shell. Those two codes are read only while the stopped
+  turn is still the current one: a stop answered after the turn ended on its own
+  still carries them to the recovery, but a stop answered after a **newer** turn
+  started leaves that turn alone (it meets the same refusal itself). Every other
+  non-2xx, `401 bad_api_key` included, is a best-effort stop: the turn ends
+  locally as stopped.
 
 ---
 
@@ -894,7 +898,8 @@ banned.
      retry shortly — do not open a second stream.
    - On other pre-chat `4xx`, route to the matching screen (`no_balance` →
      balance wall, `not_subscribed` → gate screen, `not_found` → refresh the
-     conversation list).
+     conversation list, `bad_session` → one re-exchange (§3), `banned` → the
+     blocked screen).
 3. On `200`, consume the **SSE stream** (§5): render `reasoning.t` in a
    separate "Thinking…" panel (never in the answer), append `delta.t` to the
    visible answer, show `status`, and stop on `done` (render `reply`) or `error`
@@ -916,6 +921,13 @@ stopped answer.
 2. `POST /api/conversations/{cid}/messages` with
    `{"upload": "<filename>", "text": "<optional>"}`; consume the SSE stream as in
    (b).
+
+The upload route answers the same account/session refusals as every other
+user-scoped route (§6). `401 bad_session` and `404 not_found` there are not a bad
+file: recover (one re-exchange; drop the stale id) and say the file was not
+uploaded — do not tell the user to try the same upload again against a dead
+cookie. `403 banned` renders the blocked screen; `401 bad_api_key` is a server
+misconfiguration and is not actionable.
 
 ---
 

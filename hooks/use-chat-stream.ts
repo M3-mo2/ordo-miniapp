@@ -456,9 +456,25 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       return;
     }
 
-    // The turn was already ended or the conversation changed while the stop
-    // request was in flight: leave the newer state alone.
-    if (myGen !== generationRef.current || terminalRef.current) return;
+    // A newer turn superseded this one while the stop was in flight: its state
+    // is not ours to touch.
+    if (myGen !== generationRef.current) return;
+
+    // This turn ended on its own before the stop answer arrived (a final `done`
+    // frame, or the user's stop landing second). `banned` already escalated
+    // above because it ends the session, not the turn; a stale session or a
+    // stale conversation id is still stale after the turn ends, so carry the
+    // code to the shell's recovery instead of swallowing it (N9). Anything
+    // else is the ended turn's own state and stays untouched.
+    if (terminalRef.current) {
+      if (
+        mountedRef.current &&
+        (code === "bad_session" || code === "not_found")
+      ) {
+        setError(code);
+      }
+      return;
+    }
 
     // End the turn locally, keeping the partial text visible (docs §5(c)), and
     // abort the reader so its remaining frames are inert. The error carries the
