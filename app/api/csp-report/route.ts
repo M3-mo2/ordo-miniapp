@@ -17,10 +17,13 @@
 //     document triggered the violation, so `lib/csp.ts` allow-lists the fields
 //     and reduces every URL to origin + path before it can reach a log line.
 //   - **Bounded.** Declared `Content-Length` is refused above 16 KB before the
-//     body is touched, the decoded length is checked again, and one request can
-//     contribute at most 20 lines. The container this runs in has a 1 GiB cap
-//     and no body limit in Next at all (S-4), which is how a "harmless" log
-//     endpoint becomes the outage.
+//     body is touched, the decoded length is checked again in the same unit
+//     (UTF-8 bytes), one request can contribute at most 20 lines, and the log
+//     output of one request is capped at 2 KB. The container this runs in has a
+//     1 GiB cap and no body limit in Next at all (S-4), which is how a
+//     "harmless" log endpoint becomes the outage — and because nothing here is
+//     rate-limited per client, the output cap is what bounds disk rather than
+//     memory (a 16 KB body used to write ~16 KB of log, ~13 GB/day at 10 req/s).
 //   - **Never an error the browser cares about.** Malformed or unrecognised
 //     bodies answer 204 like a good one: a reporter that is refused may retry,
 //     and a retry loop driven by our own error is worse than a dropped report.
@@ -30,14 +33,17 @@
 //     only statement we can refuse on without breaking any real reporter.
 //
 // Residual, stated plainly: an attacker who POSTs directly from a script that
-// omits `Sec-Fetch-Site` can still write bounded, redacted, prefixed lines.
-// There is no rate-limit store in this deployment (one Railway replica, no
-// Redis), so the cap is per request, not per client. That is acceptable for a
-// log line; it would not be for anything that changes state.
+// omits `Sec-Fetch-Site` can still write bounded, redacted, prefixed lines, and
+// the lines are now shaped so they cannot be mistaken for several. There is no
+// rate-limit store in this deployment (one Railway replica, no Redis), so the
+// cap is per request, not per client: 2 KB of log per request, 10 req/s ≈
+// 17 MB/day. That is acceptable for a log line; it would not be for anything
+// that changes state.
 
 import { NextResponse, type NextRequest } from "next/server";
 import {
   MAX_CSP_REPORT_BYTES,
+  MAX_LOG_BYTES_PER_REQUEST,
   formatViolation,
   parseCspReports,
 } from "@/lib/csp";
@@ -50,6 +56,12 @@ const REPORT_MEDIA_TYPES = new Set([
 ]);
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
+
+/** UTF-8 byte length: `raw.length` counts UTF-16 units, which is 4x off. */
+const encoder = new TextEncoder();
+function byteLength(value: string): number {
+  return encoder.encode(value).length;
+}
 
 /** A refused report still must not be cached, and must not be retried by hope. */
 function empty(status: number): NextResponse {
@@ -78,8 +90,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   } catch {
     return empty(204);
   }
-  // Chunked requests declare nothing, and the declared length is a hint.
-  if (raw.length > MAX_CSP_REPORT_BYTES) return empty(413);
+  // Chunked requests declare nothing, and the declared length is a hint, so the
+  // decoded body is measured again — in bytes, the same unit as Content-Length.
+  if (byteLength(raw) > MAX_CSP_REPORT_BYTES) return empty(413);
 
   let payload: unknown;
   try {
@@ -88,8 +101,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return empty(204);
   }
 
+  // Output is budgeted too: the caps above bound one body, not one client, and
+  // this deployment has no rate limiter. Disk is the exposure, so the cap is on
+  // bytes written, not just on lines.
+  let written = 0;
   for (const violation of parseCspReports(payload)) {
-    console.warn(formatViolation(violation));
+    const line = formatViolation(violation);
+    const size = byteLength(line) + 1; // + newline
+    if (written + size > MAX_LOG_BYTES_PER_REQUEST) break;
+    written += size;
+    console.warn(line);
   }
   return empty(204);
 }

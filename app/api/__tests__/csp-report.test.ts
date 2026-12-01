@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/csp-report/route";
-import { MAX_CSP_REPORT_BYTES, MAX_REPORTS_PER_REQUEST } from "@/lib/csp";
+import {
+  MAX_CSP_REPORT_BYTES,
+  MAX_LOG_BYTES_PER_REQUEST,
+  MAX_REPORTS_PER_REQUEST,
+} from "@/lib/csp";
 
 // S-2's missing half: a Report-Only policy needs somewhere to send its
 // violations, or "no violations in a real Telegram session" can never be
@@ -161,5 +165,57 @@ describe("POST /api/csp-report", () => {
     const res = await POST(report(legacyBody(), { site: "cross-site" }));
     expect(res.status).toBe(403);
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+// N13 (QA, at 9f7b43a): the cap compared `raw.length` (UTF-16 units) with a
+// constant named in bytes, so a 32157-byte body of 3-byte characters passed a
+// "16 KB" check. Content-Length is bytes, so the decoded body is measured in
+// bytes too.
+describe("the body cap is bytes, not UTF-16 units", () => {
+  it("refuses a chunked body that is under the unit cap but over the byte cap", async () => {
+    const body = JSON.stringify({ "csp-report": { pad: "\u00e9".repeat(9000) } });
+
+    expect(body.length).toBeLessThan(MAX_CSP_REPORT_BYTES);
+    expect(new TextEncoder().encode(body).length).toBeGreaterThan(MAX_CSP_REPORT_BYTES);
+
+    const res = await POST(report(body));
+
+    expect(res.status).toBe(413);
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+// N12 (QA, at 9f7b43a): the caps bound one request, not one client, and there is
+// no rate limiter here — so a 16 KB body wrote ~16 KB of log (~13 GB/day at 10
+// req/s). Disk is the exposure, so the output is budgeted per request.
+describe("output is budgeted, not just the input", () => {
+  it("stops writing once one request's log budget is spent", async () => {
+    const long = (n: number) => `https://evil.example/${"a".repeat(190)}?i=${n}`;
+    const many = Array.from({ length: MAX_REPORTS_PER_REQUEST }, (_, i) => ({
+      type: "csp-violation",
+      body: {
+        documentURL: long(i),
+        blockedURL: long(i),
+        effectiveDirective: "img-src",
+      },
+    }));
+
+    const res = await POST(report(JSON.stringify(many), { type: REPORT_TO }));
+
+    expect(res.status).toBe(204);
+    const lines = (warn.mock.calls as unknown[][]).map((call) => String(call[0]));
+    expect(lines.length).toBeLessThan(MAX_REPORTS_PER_REQUEST);
+    expect(lines.length).toBeGreaterThan(0);
+
+    const written = lines.reduce(
+      (sum, line) => sum + new TextEncoder().encode(line).length + 1,
+      0,
+    );
+    expect(written).toBeLessThanOrEqual(MAX_LOG_BYTES_PER_REQUEST);
+    // A real report (< 2 KB) is never affected by this.
+    expect(
+      (await POST(report(legacyBody()))).status,
+    ).toBe(204);
   });
 });

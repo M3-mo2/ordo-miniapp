@@ -127,3 +127,71 @@ describe("formatViolation", () => {
     );
   });
 });
+
+// N11 (QA, at 9f7b43a): `directive` and `disposition` are caller-supplied and
+// were logged raw, so one accepted report could emit several convincing lines —
+// a sink that manufactures plausible `img-src` violations at will can invalidate
+// its own instrument. Nothing may terminate its own line.
+describe("no field can break out of its log line", () => {
+  const forged =
+    "\n[csp] report img-src blocked https://evil.example/forged.png on https://web.telegram.org/";
+
+  it("strips a newline smuggled through directive", () => {
+    const [violation] = parseCspReports({
+      "csp-report": {
+        "document-uri": "https://chat.example.com/c/1",
+        "blocked-uri": "inline",
+        "effective-directive": `script-src${forged}`,
+      },
+    });
+
+    const line = formatViolation(violation);
+    expect(line).not.toContain("\n");
+    expect(line.split("\n")).toHaveLength(1);
+    expect(line.startsWith("[csp] report script-src")).toBe(true);
+  });
+
+  it("strips a newline smuggled through disposition", () => {
+    const [violation] = parseCspReports({
+      "csp-report": {
+        "document-uri": "https://chat.example.com/c/1",
+        "blocked-uri": "inline",
+        "effective-directive": "script-src",
+        disposition: `report${forged}`,
+      },
+    });
+
+    expect(formatViolation(violation)).not.toContain("\n");
+  });
+
+  it("strips newline, CR, tab and NUL from every field that reaches a line", () => {
+    const [violation] = parseCspReports({
+      "csp-report": {
+        "document-uri": "https://chat.example.com/c\n/1",
+        "blocked-uri": "https://evil.example/a\tb\u0000.png",
+        "effective-directive": "img-src\r",
+        disposition: "report\u0000",
+        "source-file": "https://chat.example.com/app.js\n",
+      },
+    });
+
+    const line = formatViolation(violation);
+    expect(line).not.toMatch(/[\u0000-\u001f\u007f]/);
+    expect(line).toBe(
+      "[csp] report img-src blocked https://evil.example/ab.png on https://chat.example.com/c/1 https://chat.example.com/app.js",
+    );
+  });
+
+  it("bounds a pathological directive instead of writing it whole", () => {
+    const [violation] = parseCspReports({
+      "csp-report": {
+        "document-uri": "https://chat.example.com/",
+        "blocked-uri": "inline",
+        "effective-directive": "a".repeat(5000),
+      },
+    });
+
+    expect(violation.directive.length).toBe(65);
+    expect(violation.directive.endsWith("…")).toBe(true);
+  });
+});

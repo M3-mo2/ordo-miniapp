@@ -245,10 +245,14 @@ Three things about that line:
   violation logs as `enforce`.
 - **Nothing here is authenticated.** The route never reads the session cookie:
   a boot failure is exactly when a violation is most interesting. It refuses
-  over-16 KB bodies, more than 20 lines per request, and any `Sec-Fetch-Site`
-  other than same-origin. The residual risk is bounded log spam from a script
-  that omits that header — acceptable for a log line, which is why this endpoint
-  must never be given state to change.
+  bodies over 16 KB (measured in bytes, the same unit as `Content-Length`),
+  more than 20 lines per request, more than 2 KB of log output per request, and
+  any `Sec-Fetch-Site` other than same-origin. Every field is stripped of control
+  characters, so one report cannot forge additional lines — the output has to be
+  readable as evidence or the sink is worthless. The residual risk is bounded
+  log spam from a script that omits that header (~2 KB per request, ~17 MB/day
+  at 10 req/s, no per-client limiter in this deployment) — acceptable for a log
+  line, which is why this endpoint must never be given state to change.
 
 **To promote the policy** (drop the `-Report-Only` suffix in `next.config.ts`),
 you need evidence first: a real Telegram session — web, iOS, Android, desktop —

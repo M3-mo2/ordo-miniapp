@@ -38,18 +38,55 @@ export type CspViolation = {
 };
 
 /**
- * Cap on a report body. A real violation is well under 2 KB; anything past this
- * is either a bug or someone using the endpoint as a free log sink. Declared
- * length is checked first and the decoded length again, because a chunked
- * request declares nothing.
+ * Cap on a report body, in **bytes** (not UTF-16 units: `Content-Length` is
+ * bytes, and a multi-byte body measured in `String.length` lets ~4x the cap in).
+ * A real violation is well under 2 KB; anything past this is either a bug or
+ * someone using the endpoint as a free log sink. Declared length is checked
+ * first and the decoded UTF-8 length again, because a chunked request declares
+ * nothing.
  */
 export const MAX_CSP_REPORT_BYTES = 16 * 1024;
 
 /** A single request may batch reports; this bounds how many lines one can add. */
 export const MAX_REPORTS_PER_REQUEST = 20;
 
+/**
+ * Total bytes one request may add to the log.
+ *
+ * The per-request caps above bound a *single* body; they say nothing about how
+ * many requests one client sends, and this deployment has no rate-limit store
+ * (one replica, no Redis). So the durable cost of an open log sink is disk, not
+ * memory: a 16 KB body measured 1.00 bytes of log per input byte, i.e. ~13 GB/day
+ * from one client at 10 req/s. A real report is under 2 KB, so this budget costs
+ * nothing legitimate and removes the flood.
+ */
+export const MAX_LOG_BYTES_PER_REQUEST = 2 * 1024;
+
 /** Longer than any real URL we would need to recognise; keeps log lines sane. */
 const MAX_URL_CHARS = 200;
+
+/** Same bound for the free-text-enough fields (`directive`, `disposition`). */
+const MAX_FIELD_CHARS = 64;
+
+/**
+ * Control characters are stripped from everything that reaches a log line.
+ *
+ * Without this the sink forgeries itself: `directive` and `disposition` are
+ * caller-supplied strings, and a `\n` inside one turns a single accepted report
+ * into several plausible-looking lines — e.g. a forged
+ * `[csp] report img-src blocked https://evil.example/x on https://web.telegram.org/`.
+ * The whole point of this endpoint is that its output can be read as evidence,
+ * so no field is allowed to terminate its own line.
+ */
+function stripControl(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f]/g, "");
+}
+
+/** A bounded, control-free field: nothing here may break out of its line. */
+function field(value: string, max: number): string {
+  const clean = stripControl(value);
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -76,7 +113,7 @@ function asNumber(value: unknown): number | null {
  * interesting case for a script violation.
  */
 export function redact(value: string): string {
-  const cut = value.split("#")[0].split("?")[0];
+  const cut = stripControl(value).split("#")[0].split("?")[0];
   // `blob:` URLs wrap an http(s) URL (one level only). Unwrapping it means a
   // blocked blob is logged as the origin that made it, not as the opaque
   // `blob:https://host/uuid` whose "path" is really a second URL — reading that
@@ -102,10 +139,10 @@ function fromReportTo(body: Record<string, unknown>): CspViolation | null {
   if (directive === null || blocked === null || document === null) return null;
   const source = asString(body.sourceFile);
   return {
-    directive,
+    directive: field(directive, MAX_FIELD_CHARS),
     blocked: redact(blocked),
     document: redact(document),
-    disposition: asString(body.disposition) ?? "report",
+    disposition: field(asString(body.disposition) ?? "report", MAX_FIELD_CHARS),
     source: source === null ? null : redact(source),
     line: asNumber(body.lineNumber),
   };
@@ -120,10 +157,10 @@ function fromLegacy(report: Record<string, unknown>): CspViolation | null {
   if (directive === null || blocked === null || document === null) return null;
   const source = asString(report["source-file"]);
   return {
-    directive,
+    directive: field(directive, MAX_FIELD_CHARS),
     blocked: redact(blocked),
     document: redact(document),
-    disposition: asString(report.disposition) ?? "report",
+    disposition: field(asString(report.disposition) ?? "report", MAX_FIELD_CHARS),
     source: source === null ? null : redact(source),
     line: asNumber(report["line-number"]),
   };
@@ -164,7 +201,14 @@ export function parseCspReports(payload: unknown): CspViolation[] {
 
 /** One log line per violation, bounded and already redacted. */
 export function formatViolation(violation: CspViolation): string {
+  // Every field is already sanitised where it is parsed; this is the last gate,
+  // so a future field added without `field()`/`redact()` still cannot break out.
+  const disposition = stripControl(violation.disposition);
+  const directive = stripControl(violation.directive);
+  const blocked = stripControl(violation.blocked);
+  const document = stripControl(violation.document);
   const where = violation.line === null ? "" : `:${violation.line}`;
-  const source = violation.source === null ? "" : ` ${violation.source}${where}`;
-  return `[csp] ${violation.disposition} ${violation.directive} blocked ${violation.blocked} on ${violation.document}${source}`;
+  const source =
+    violation.source === null ? "" : ` ${stripControl(violation.source)}${where}`;
+  return `[csp] ${disposition} ${directive} blocked ${blocked} on ${document}${source}`;
 }
