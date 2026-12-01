@@ -172,6 +172,85 @@ describe("multipart body cap: a body that declares no length", () => {
   );
 });
 
+/**
+ * A stream that offers `total` bytes in `chunkSize` slices and counts how many
+ * it was actually asked for. The count is the point: a 413 alone is not proof
+ * that the read stopped at the cap — `req.formData()` would also produce a 413
+ * on the route's own size check after buffering all of it.
+ */
+function countedStream(
+  total: number,
+  chunkSize: number,
+): { stream: ReadableStream<Uint8Array>; pulled: () => number } {
+  const slice = new Uint8Array(chunkSize).fill(0x61);
+  let pulled = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulled >= total) {
+        controller.close();
+        return;
+      }
+      const size = Math.min(chunkSize, total - pulled);
+      pulled += size;
+      controller.enqueue(size === chunkSize ? slice : slice.slice(0, size));
+    },
+  });
+  return { stream, pulled: () => pulled };
+}
+
+describe("the read stops at the cap, it does not buffer the whole body", () => {
+  const CHUNK = 64 * 1024;
+
+  it.skipIf(!STREAM_BODY_SUPPORTED)(
+    "upload: pulls at most the cap plus one chunk of an offered 3x",
+    async () => {
+      const cap = MAX_UPLOAD_BYTES + MAX_MULTIPART_SLACK_BYTES;
+      const offered = cap * 3;
+      const counter = countedStream(offered, CHUNK);
+
+      const res = await uploadsPost(
+        streamRequest(
+          "/api/conversations/c1/uploads",
+          "multipart/form-data; boundary=----ordoUndeclaredBoundary",
+          counter.stream,
+          `${SESSION_COOKIE}=${TOKEN}`,
+        ),
+        context("c1"),
+      );
+
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ code: "file_too_large" });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Two chunks of slack: one carries the read past the cap, and the queue
+      // keeps one prefetched. What matters is the total, not the exact slice.
+      expect(counter.pulled()).toBeLessThanOrEqual(cap + CHUNK * 2);
+      expect(counter.pulled(), "a buffering read would pull all of it").toBeLessThan(
+        offered,
+      );
+    },
+  );
+
+  it.skipIf(!STREAM_BODY_SUPPORTED)(
+    "session: pulls at most the JSON cap plus one chunk of an offered 8x",
+    async () => {
+      const chunk = 8 * 1024;
+      const offered = MAX_JSON_BYTES * 8;
+      const counter = countedStream(offered, chunk);
+
+      const res = await sessionPost(
+        streamRequest("/api/session", "application/json", counter.stream),
+      );
+
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ code: "bad_request" });
+
+      expect(counter.pulled()).toBeLessThanOrEqual(MAX_JSON_BYTES + chunk * 2);
+      expect(counter.pulled()).toBeLessThan(offered);
+    },
+  );
+});
+
 describe("session body cap: a body that declares no length", () => {
   it.skipIf(!STREAM_BODY_SUPPORTED)(
     "413s a chunked sign-in body past the cap, without calling Ordo",
