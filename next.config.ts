@@ -23,8 +23,13 @@ const FRAME_ANCESTORS =
  *   fights `cacheComponents: true` (see Architect ruling M5).
  * - `style-src 'unsafe-inline'` is Next's inline styles plus the markdown
  *   renderer's inline styles.
- * - `img-src data: blob:` is for generated/streamed previews; no remote image
- *   origin is used today.
+ * - `img-src 'self'` only. `data:` and `blob:` were dropped because nothing in
+ *   the tree produces them: no createObjectURL, no blob: URL, no Worker, and the
+ *   only <img> is the markdown override in components/ai-elements/message.tsx,
+ *   which receives an http(s) src from hast-util-sanitize and from httpsUrl().
+ *   An allowance nothing uses is one a future dev will "explain" later.
+ *   Consequence, stated plainly: promoting this blocks remote markdown images.
+ *   Whether to allow `https:` for them is Mohamed's call, not a default.
  * - `connect-src 'self'` holds because every backend call goes through this
  *   BFF; there is no direct browser -> Ordo traffic by design.
  */
@@ -36,11 +41,11 @@ const CSP_REPORT_ONLY = [
   "object-src 'none'",
   "script-src 'self' 'unsafe-inline' https://telegram.org",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
+  "img-src 'self'",
   "font-src 'self'",
   "connect-src 'self'",
   "media-src 'self'",
-  "worker-src 'self' blob:",
+  "worker-src 'self'",
   "manifest-src 'self'",
   "frame-src 'none'",
   "upgrade-insecure-requests",

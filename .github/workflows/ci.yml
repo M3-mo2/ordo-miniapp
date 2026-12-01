@@ -45,10 +45,13 @@ jobs:
       # response here is per-user, so nothing may opt into caching. The build
       # cannot enforce this on a route that already compiles, and turning
       # cacheComponents off would make `revalidate = 60` legal on a per-user
-      # route. Guard the shape in CI instead.
+      # route. Guard the shape in CI instead. The pattern covers `export let`,
+      # `export var` and a re-export list (`export { dynamic }`) because the
+      # rejection is about the binding, not the keyword — the narrow
+      # `export const` version let two of the three spellings through.
       - name: no route-segment caching config
         run: |
-          if grep -rInE '^[[:space:]]*export const (dynamic|revalidate|fetchCache)' app; then
+          if grep -rInE '^[[:space:]]*export[[:space:]]+(const|let|var)[[:space:]]+(dynamic|revalidate|fetchCache)\b|^[[:space:]]*export[[:space:]]*\{[^}]*(dynamic|revalidate|fetchCache)' app; then
             echo "::error::Route-segment config is rejected under cacheComponents; use await connection() from next/server."
             exit 1
           fi
