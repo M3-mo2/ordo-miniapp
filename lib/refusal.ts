@@ -31,6 +31,23 @@ const GENERIC: ErrorCopy = {
   body: "The app could not start. Reopen it from Telegram and try again.",
 };
 
+/**
+ * `banned` (403) is Ordo's decision about the person, not this app's refusal, so
+ * it is absent from `MINI_APP_REFUSAL_CODES` — but it obeys the same rule: no
+ * screen may answer it with "try again", because a decision does not expire on a
+ * retry. docs/miniapp-api.md §3 asks for a "you are blocked" screen; this is its
+ * copy, and it is the only place either screen gets it.
+ */
+export const BLOCKED_COPY: ErrorCopy = {
+  title: "You are blocked",
+  body: "This account's access to the bot was removed. Retrying will not help \u2014 contact the bot's operator.",
+};
+
+/** `banned`, narrowed from an arbitrary `{ code }` string. */
+export function isBlockedCode(code: unknown): code is "banned" {
+  return code === "banned";
+}
+
 /** Narrows an arbitrary `{ code }` string to a Mini App refusal code. */
 export function isRefusalCode(code: unknown): code is MiniAppRefusalCode {
   return (
@@ -76,6 +93,10 @@ export function bootstrapErrorCopy(
       body: "Close the Mini App and reopen it from Telegram.",
     };
   }
+  // A ban is terminated, not transient: the §3 row says show the blocked screen
+  // and do not retry, and the status is 403 whether it arrives at the exchange or
+  // on a later request.
+  if (isBlockedCode(code)) return BLOCKED_COPY;
   if (isRefusalCode(code)) {
     return code === "forbidden"
       ? {

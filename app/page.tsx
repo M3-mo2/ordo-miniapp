@@ -31,7 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useChatStream } from "@/hooks/use-chat-stream";
 import { useConversations } from "@/hooks/use-conversations";
 import { useBootstrap, type BootstrapState } from "@/hooks/use-session";
-import { bootstrapErrorCopy, refusalMessage } from "@/lib/refusal";
+import { BLOCKED_COPY, bootstrapErrorCopy, refusalMessage } from "@/lib/refusal";
 import { UploadError, uploadDocument } from "@/lib/upload";
 import type { ConversationDetail } from "@/lib/types";
 
@@ -83,6 +83,30 @@ type ChatShellProps = {
   /** Re-runs the gate → balance → ready evaluation; never rejects. */
   refresh: () => Promise<BootstrapState>;
 };
+
+/**
+ * docs/miniapp-api.md §3 `banned`: "Show a 'you are blocked' screen. Do not retry."
+ *
+ * A terminal screen, not an alert over a live composer: the shell returns this
+ * instead of its thread, so there is no control left that could re-send the
+ * refused request. Copy comes from `lib/refusal.ts` (`BLOCKED_COPY`), the same
+ * object the bootstrap screen gets for `banned`.
+ */
+function BlockedScreen() {
+  return (
+    <main
+      data-testid="blocked-screen"
+      className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center"
+    >
+      <h1 className="text-xl font-semibold text-foreground">
+        {BLOCKED_COPY.title}
+      </h1>
+      <p className="max-w-xs text-sm text-muted-foreground">
+        {BLOCKED_COPY.body}
+      </p>
+    </main>
+  );
+}
 
 /**
  * The `ready` chat shell (Ruling F2/F3): top bar, conversation sidebar, the
@@ -238,6 +262,9 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   // A live pre-chat failure from a send routes to the matching screen. The
   // bootstrap re-evaluation resolves the exact next state (`no_balance` ->
   // balance wall, `not_subscribed` -> gate, `bad_session` -> one re-exchange).
+  // `banned` is not here on purpose: refresh() starts at /api/me, so it would
+  // answer `ready` again for a banned user and put the composer back. The shell
+  // renders the blocked screen instead (below).
   // `refresh` only writes state after its awaits, so this effect is not a
   // synchronous-setState effect.
   useEffect(() => {
@@ -255,6 +282,8 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       void refreshConversations();
     }
   }, [chat.error, dropStaleConversation, refresh, refreshConversations]);
+
+  if (chat.error === "banned") return <BlockedScreen />;
 
   return (
     <main

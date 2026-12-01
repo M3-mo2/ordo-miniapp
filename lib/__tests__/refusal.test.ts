@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  BLOCKED_COPY,
   bootstrapErrorCopy,
+  isBlockedCode,
   isRefusalCode,
   refusalMessage,
 } from "@/lib/refusal";
@@ -55,6 +57,23 @@ describe("Mini App refusal codes", () => {
     expect(isRefusalCode(undefined)).toBe(false);
     expect(isRefusalCode(403)).toBe(false);
     expect(refusalMessage("bad_session")).toBeNull();
+  });
+});
+
+describe("banned", () => {
+  // docs/miniapp-api.md §3: "Show a 'you are blocked' screen. Do not retry."
+  // A ban is Ordo's decision, so it is not a Mini App refusal, but it inherits the
+  // refusal rule: the retry advice would be a guaranteed second refusal.
+  it("renders the blocked screen and never 'try again'", () => {
+    const copy = bootstrapErrorCopy("banned", 403);
+
+    expect(copy).toEqual(BLOCKED_COPY);
+    expect(copy.title).toMatch(/blocked/i);
+    expect(`${copy.title} ${copy.body}`).not.toMatch(/try again/i);
+    expect(isBlockedCode("banned")).toBe(true);
+    // Not a refusal code: §3 keeps Ordo's contract and this app's own codes apart.
+    expect(isRefusalCode("banned")).toBe(false);
+    expect(refusalMessage("banned")).toBeNull();
   });
 });
 
