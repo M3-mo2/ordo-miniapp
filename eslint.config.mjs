@@ -82,13 +82,17 @@ const eslintConfig = defineConfig([
           // import `NO_STORE` or a cap constant from the same file. The alias
           // form is already refused by `no-restricted-imports` below, so this
           // selector starts at `.` and does not report the same line twice.
-          selector: `ImportDeclaration[source.value=/^\./][source.value=/${PIPELINE_STEP_MODULES}/] > ImportSpecifier[imported.name=${PIPELINE_STEP_NAMES}]`,
+          // The dot is a character class, not `\.`: an escaped dot did not
+          // survive to the regex — `eslint --print-config` showed `/^./`,
+          // which matches every specifier and so reported the alias case
+          // twice (proven with probes: 2 messages before, 1 after).
+          selector: `ImportDeclaration[source.value=/^[.]/][source.value=/${PIPELINE_STEP_MODULES}/] > ImportSpecifier[imported.name=${PIPELINE_STEP_NAMES}]`,
           message: PIPELINE_STEPS_MESSAGE,
         },
         {
           // `import * as helpers from "../../lib/route-helpers"` hands over
           // every step at once, so the module itself is refused.
-          selector: `ImportDeclaration[source.value=/^\./][source.value=/${PIPELINE_STEP_MODULES}/] > ImportNamespaceSpecifier`,
+          selector: `ImportDeclaration[source.value=/^[.]/][source.value=/${PIPELINE_STEP_MODULES}/] > ImportNamespaceSpecifier`,
           message: PIPELINE_STEPS_MESSAGE,
         },
       ],
