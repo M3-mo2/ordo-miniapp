@@ -20,6 +20,7 @@ import {
   isSafeUploadName,
   MAX_MULTIPART_SLACK_BYTES,
   MAX_UPLOAD_BYTES,
+  NO_STORE,
   uploadedBytes,
 } from "@/lib/route-helpers";
 import { withRoute } from "@/lib/route-pipeline";
@@ -74,15 +75,22 @@ export const POST = withRoute(
         // S-10: re-emit the §3 envelope, not Ordo's body verbatim.
         return NextResponse.json(errorBody(error), {
           status: error.status,
+          headers: NO_STORE,
         });
       }
       console.error(
         `POST /api/conversations/${cid}/uploads: Ordo proxy call failed`,
         error,
       );
-      return NextResponse.json({ code: "error" }, { status: 502 });
+      return NextResponse.json(
+        { code: "error" },
+        { status: 502, headers: NO_STORE },
+      );
     }
 
-    return NextResponse.json(data ?? null, { status: 200 });
+    return NextResponse.json(data ?? null, {
+      status: 200,
+      headers: NO_STORE,
+    });
   },
 );

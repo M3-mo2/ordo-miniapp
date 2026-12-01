@@ -172,6 +172,8 @@ describe("POST /api/conversations/[cid]/uploads", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ filename: "notes.txt" });
+    // Upload metadata is per-session, like every other proxied body.
+    expect(res.headers.get("cache-control")).toBe("no-store");
 
     const [url, init] = fetchMock.mock.calls.at(-1) ?? [];
     expect(String(url)).toBe(`${ORDO_URL}/api/conversations/c_9f2a1b/uploads`);
@@ -213,6 +215,7 @@ describe("POST /api/conversations/[cid]/uploads", () => {
 
     expect(res.status).toBe(413);
     expect(await res.json()).toEqual({ code: "file_too_large" });
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 
   it.skipIf(!STREAM_BODY_SUPPORTED)(
@@ -239,5 +242,6 @@ describe("POST /api/conversations/[cid]/uploads", () => {
 
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ code: "error" });
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 });

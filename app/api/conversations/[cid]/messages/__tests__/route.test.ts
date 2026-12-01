@@ -125,6 +125,8 @@ describe("POST /api/conversations/[cid]/messages", () => {
 
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ code: "busy" });
+    // A per-session envelope must not be cached by a shared proxy.
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 
   it("passes through no_balance (403) and not_subscribed (403, with channels)", async () => {
@@ -151,5 +153,6 @@ describe("POST /api/conversations/[cid]/messages", () => {
 
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ code: "error" });
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 });

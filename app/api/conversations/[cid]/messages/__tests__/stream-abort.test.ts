@@ -155,5 +155,7 @@ describe("upstream abort propagation", () => {
     // and the client needs to know enough to offer a retry.
     expect(res.status).toBe(504);
     expect(await res.json()).toEqual({ code: "error" });
+    // The turn did not happen; a cache must not replay the envelope as one.
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 });

@@ -71,7 +71,10 @@ export const POST = withRoute(
         console.warn(
           `POST /api/conversations/${cid}/messages: turn exceeded ORDO_STREAM_MAX_MS before the first frame`,
         );
-        return NextResponse.json({ code: "error" }, { status: 504 });
+        return NextResponse.json(
+          { code: "error" },
+          { status: 504, headers: NO_STORE },
+        );
       }
       if (guard.signal.aborted) {
         // The reader is gone (or the deadline passed) before the first frame:
@@ -83,6 +86,7 @@ export const POST = withRoute(
         // S-10: re-emit the §3 envelope, not Ordo's body verbatim.
         return NextResponse.json(errorBody(error), {
           status: error.status,
+          headers: NO_STORE,
         });
       }
       console.error(

@@ -153,7 +153,14 @@ describe("JSON body cap", () => {
     const res = await sessionPost(
       new NextRequest("http://localhost/api/session", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        // A real sign-in carries the old cookie: without it `set-cookie` is
+        // null whether or not the route clears it, so the assertion below
+        // could never fail. Same-origin because a POST here is guarded.
+        headers: {
+          cookie: `${SESSION_COOKIE}=${TOKEN}`,
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ initData: "a".repeat(MAX_INIT_DATA_CHARS + 1) }),
       }),
     );
