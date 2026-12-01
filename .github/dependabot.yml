@@ -30,6 +30,20 @@ updates:
       - dependency-name: react-dom
         update-types:
           - version-update:semver-major
+      # The markdown security story is streamdown's DEFAULTS (linkSafety on,
+      # the hast-util-sanitize schema), so a minor bump is a security change even
+      # though semver says otherwise. Pinned exact in package.json; a minor or
+      # major has to be opened by hand with a render pass. 2.8.1 is the pending
+      # one: it drops the `clobberPrefix: ""` override (2.7.1's weaker state) and
+      # moves to logical CSS properties, which is visible in every RTL reply.
+      - dependency-name: streamdown
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
+      - dependency-name: "@streamdown/code"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: "/"
