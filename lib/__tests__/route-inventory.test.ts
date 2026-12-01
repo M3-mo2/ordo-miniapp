@@ -35,6 +35,12 @@ const OUTSIDE: Record<string, string> = {
 /** The exports that *are* the pipeline: a handler built by one of these. */
 const ENTRY_POINTS = ["withRoute", "withPublicRoute", "proxyJson", "proxyJsonForCid"];
 
+// Next serves a handler from `route.ts`, `route.js`, `route.tsx` or
+// `route.jsx`. The walk only knew `route.ts`, so a hand-rolled `route.js` was
+// invisible to the inventory *and* to boundary 1 of the eslint config — probed:
+// a JS route importing `readSession` relatively linted clean and passed here.
+const ROUTE_FILES = new Set(["route.ts", "route.js", "route.tsx", "route.jsx"]);
+
 const API_ROOT = path.join(process.cwd(), "app", "api");
 
 function routeFiles(dir: string): string[] {
@@ -44,7 +50,7 @@ function routeFiles(dir: string): string[] {
     if (entry.isDirectory()) {
       if (entry.name === "__tests__") continue;
       found.push(...routeFiles(full));
-    } else if (entry.name === "route.ts") {
+    } else if (ROUTE_FILES.has(entry.name)) {
       found.push(path.relative(process.cwd(), full).split(path.sep).join("/"));
     }
   }
@@ -67,6 +73,10 @@ function composesPipeline(source: string): boolean {
     const clause = match[1] ?? "";
     const specifier = match[2] ?? "";
     if (!isPipelineModule(specifier)) continue;
+    // A type-only import is erased before the module runs, so it cannot be the
+    // thing that builds the handler: `import type { withRoute } from ...` plus a
+    // hand-rolled `export const POST` passed this test and eslint (probed).
+    if (/^type\s/.test(clause.trim())) continue;
     if (/^\*\s+as\s+\w+$/.test(clause.trim())) return true;
     const braces = /\{([\s\S]*)\}/.exec(clause);
     if (!braces) continue;
@@ -132,6 +142,11 @@ describe("route inventory", () => {
 
     it("rejects an incidental export from the module", () => {
       expect(composesPipeline('import { NO_STORE } from "@/lib/route-pipeline";')).toBe(false);
+    });
+
+    it("rejects a type-only import (it is erased, so it builds nothing)", () => {
+      expect(composesPipeline('import type { withRoute } from "@/lib/route-pipeline";')).toBe(false);
+      expect(composesPipeline('import { type withRoute } from "@/lib/route-pipeline";')).toBe(false);
     });
 
     it("rejects a dynamic import (a route cannot be shown to compose it from source)", () => {

@@ -58,7 +58,7 @@ const eslintConfig = defineConfig([
   ]),
   {
     // Boundary 1 — the order is not re-implemented in a handler.
-    files: ["app/api/**/route.ts"],
+    files: ["app/api/**/route.{ts,tsx,js,jsx}"],
     // The CSP report sink is the one route outside the pipeline on purpose: it
     // reads raw bytes with its own 2 KB budget and answers 204 to everything
     // (docs/security notes, N11/N13), so it has no session and no `cid` to run
