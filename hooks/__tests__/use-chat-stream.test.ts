@@ -532,9 +532,11 @@ describe("useChatStream", () => {
     controller.close();
   });
 
-  it("a stop that fails with 404 still ends the turn as stopped", async () => {
-    // Only a ban escalates from this path. The loss of a conversation is not a
-    // session decision, so it keeps the old best-effort behaviour.
+  it("escalates a 404 not_found from /stop so the shell drops the stale id", async () => {
+    // 4 pins this route's 404 to "ownership is enforced (404 for a foreign
+    // conversation)": the id is not usable, which is exactly the send path's
+    // 8(b) case. Ending as "Stopped." kept a dead conversation on screen; the
+    // error now carries the code so the shell runs the same drop.
     const encoder = new TextEncoder();
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const stream = new ReadableStream<Uint8Array>({
@@ -545,6 +547,100 @@ describe("useChatStream", () => {
     });
     setFetch((url) => {
       if (url.includes("/stop")) return jsonResponse({ code: "not_found" }, 404);
+      if (url.includes("/messages"))
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "d0 ",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(result.current.error).toBe("not_found");
+    expect(result.current.streaming).toBe(false);
+    // The partial answer stays: the shell, not the hook, owns the drop.
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "d0 ",
+    });
+
+    controller.close();
+  });
+
+  it("escalates a 401 bad_session from /stop for the one re-exchange", async () => {
+    // 3 `bad_session`: "Re-exchange via POST /api/session, then retry once."
+    // A send routes this code to refresh(); a stop that answered "Stopped."
+    // left the dead cookie in place until the next interaction.
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
+      },
+    });
+    setFetch((url) => {
+      if (url.includes("/stop"))
+        return jsonResponse({ code: "bad_session" }, 401);
+      if (url.includes("/messages"))
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "d0 ",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(result.current.error).toBe("bad_session");
+    expect(result.current.streaming).toBe(false);
+
+    controller.close();
+  });
+
+  it("a stop 401 bad_api_key stays a best-effort stop", async () => {
+    // 3 says `bad_api_key` is a server misconfiguration: there is nothing the
+    // user can act on. Escalating every readable code would surface it.
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
+      },
+    });
+    setFetch((url) => {
+      if (url.includes("/stop"))
+        return jsonResponse({ code: "bad_api_key" }, 401);
       if (url.includes("/messages"))
         return new Response(stream, {
           status: 200,

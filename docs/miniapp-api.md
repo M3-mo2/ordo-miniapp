@@ -497,10 +497,12 @@ Interrupt the in-flight turn for this user (the Stop button).
 - **Notes:** Ownership is enforced (`404` for a foreign conversation). A stop
   does **not** require the busy slot. It sets the user's shared stop signal; the
   streaming `messages` response then ends with `error {"code": "stopped"}` (§5).
-  The client reads this response body: every other non-2xx is treated as a
-  best-effort stop (the turn ends locally as stopped), but `403 banned` ends the
-  session instead — the partial text stays and the blocked screen replaces the
-  shell (§3 `banned`).
+  The client reads this response body: `403 banned` ends the session — the
+  partial text stays and the blocked screen replaces the shell (§3 `banned`) —
+  and `401 bad_session` or `404 not_found` on the current turn go to the same
+  recovery a send gets (one re-exchange; drop the stale id), instead of a local
+  stop that leaves a dead shell. Every other non-2xx, `401 bad_api_key`
+  included, is a best-effort stop: the turn ends locally as stopped.
 
 ---
 
