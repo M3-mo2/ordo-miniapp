@@ -179,15 +179,22 @@ describe("a declared oversize length is refused from the header alone", () => {
    * A body that counts every read and fails the test if one happens. A cap
    * enforced from `Content-Length` must decide before the stream is touched;
    * the existing cases only assert that by sending no body at all.
+   *
+   * `highWaterMark: 0` is load-bearing: with the default queue the stream pulls
+   * its source once, eagerly, as soon as a microtask runs — no reader involved
+   * — so a default stream would report one read even when nothing consumed it.
    */
   function unreadableBody(): { body: ReadableStream<Uint8Array>; reads: () => number } {
     let reads = 0;
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        reads += 1;
-        controller.error(new Error("body read past a declared oversize length"));
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          reads += 1;
+          controller.error(new Error("body read past a declared oversize length"));
+        },
       },
-    });
+      { highWaterMark: 0 },
+    );
     return { body, reads: () => reads };
   }
 
