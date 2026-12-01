@@ -36,6 +36,7 @@ import {
   MAX_MULTIPART_SLACK_BYTES,
   MAX_UPLOAD_BYTES,
   rejectCrossSite,
+  rejectNonMultipartBody,
   rejectOversizedBody,
   uploadedBytes,
 } from "@/lib/route-helpers";
@@ -58,6 +59,12 @@ export async function POST(
   if (safeCid === null) {
     return NextResponse.json({ code: "not_found" }, { status: 404 });
   }
+
+  // S-3(b): only a multipart body has a `file` part to forward. Anything else
+  // used to reach `formData()`, throw, and be forwarded as an empty form; it is
+  // refused at the header instead, so a JSON or text body costs us no parse.
+  const wrongType = rejectNonMultipartBody(req);
+  if (wrongType !== null) return wrongType;
 
   // S-4: refuse on the declared length before `formData()` buffers anything,
   // then re-check the parsed parts — a chunked request declares no length, and
