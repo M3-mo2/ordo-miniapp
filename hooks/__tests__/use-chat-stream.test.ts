@@ -480,6 +480,148 @@ describe("useChatStream", () => {
     controller.close();
   });
 
+  it("escalates a 403 banned from /stop instead of ending as stopped", async () => {
+    // docs/miniapp-api.md 4 lists `403 banned` among the stop route's errors,
+    // and 3 `banned` says no path may answer it with a retry or with silence.
+    // The stop fetch used to ignore its response, so a ban arriving here left
+    // the shell live over a "Stopped." turn and only the next send showed the
+    // blocked screen.
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
+      },
+    });
+    setFetch((url) => {
+      if (url.includes("/stop")) return jsonResponse({ code: "banned" }, 403);
+      if (url.includes("/messages"))
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "d0 ",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    // The ban wins over "stopped": the shell must be able to unmount, and the
+    // partial text stays where it was rather than being rewritten.
+    expect(result.current.error).toBe("banned");
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "d0 ",
+    });
+
+    controller.close();
+  });
+
+  it("a stop that fails with 404 still ends the turn as stopped", async () => {
+    // Only a ban escalates from this path. The loss of a conversation is not a
+    // session decision, so it keeps the old best-effort behaviour.
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
+      },
+    });
+    setFetch((url) => {
+      if (url.includes("/stop")) return jsonResponse({ code: "not_found" }, 404);
+      if (url.includes("/messages"))
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "d0 ",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(result.current.error).toBe("stopped");
+    expect(result.current.streaming).toBe(false);
+
+    controller.close();
+  });
+
+  it("a stop 403 without a readable code is not treated as a ban", async () => {
+    // A bare 403 cannot separate `banned` from `forbidden`; guessing a ban from
+    // the status alone would mislabel a config refusal as a blocked account.
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
+      },
+    });
+    setFetch((url) => {
+      if (url.includes("/stop"))
+        return new Response("<html>nope</html>", {
+          status: 403,
+          headers: { "content-type": "text/html" },
+        });
+      if (url.includes("/messages"))
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() =>
+      expect(result.current.messages.at(-1)).toEqual({
+        role: "assistant",
+        content: "d0 ",
+      }),
+    );
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(result.current.error).toBe("stopped");
+    expect(result.current.streaming).toBe(false);
+
+    controller.close();
+  });
+
   it("ignores a done after an error (single terminal frame)", async () => {
     setFetch((url) => {
       if (url.includes("/messages")) {

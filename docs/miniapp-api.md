@@ -150,7 +150,7 @@ client can render the gate screen without a second request:
 | `bad_request` | 413 | The body is over the size cap: 64 KB for a JSON body, or `initData` over 8 KB. | Mini App: close it and reopen it from Telegram. `initData` is Telegram-supplied and cannot be shrunk, so re-reading it and retrying sends the same string past the same cap and fails identically. A 413 does **not** clear the session cookie. |
 | `bad_initdata` | 401 | `initData` failed HMAC validation or freshness, or its `user.id` is not an integer. | Reopen the Mini App from Telegram: a fresh launch issues fresh `initData`. Re-reading it in the same webview returns the same string (the 413 row above is the same trap). If a reopen does not fix it, the backend's validation secret and this app's `initData` disagree — fix the config; do not retry in place. |
 | `bad_session` | 401 | Missing/malformed/forged/expired bearer token, or the user row no longer exists. | Re-exchange via `POST /api/session`, then retry once. |
-| `banned` | 403 | The user is banned (and is not an admin). Checked at session exchange and on every user-scoped request. | Show a "you are blocked" screen. Do not retry: a decision does not expire on a retry, so no screen may offer one. The Mini App renders that screen when the exchange answers `banned`, and a `banned` on a later user-scoped request — a send, an upload, the conversation list, a create, or a history load — replaces the chat shell with it (`lib/refusal.ts` `BLOCKED_COPY`). No path may answer it with a retry or with silence. |
+| `banned` | 403 | The user is banned (and is not an admin). Checked at session exchange and on every user-scoped request. | Show a "you are blocked" screen. Do not retry: a decision does not expire on a retry, so no screen may offer one. The Mini App renders that screen when the exchange answers `banned`, and a `banned` on a later user-scoped request — a send, an upload, the conversation list, a create, a history load, or a stop — replaces the chat shell with it (`lib/refusal.ts` `BLOCKED_COPY`). No path may answer it with a retry or with silence. |
 | `not_subscribed` | 403 | The user has not joined a required channel/group. Includes `channels`. | Render the gate screen and call `POST /api/gate/check` after the user joins. |
 | `no_balance` | 403 | The wallet balance is `<= 0`. | Show the balance wall; deep-link the user back to the bot to top up. |
 | `busy` | 409 | The user's shared single-turn slot is already held (e.g. a turn is running in the bot, or another Mini App turn). | Tell the user a response is already in progress; retry shortly. |
@@ -497,6 +497,10 @@ Interrupt the in-flight turn for this user (the Stop button).
 - **Notes:** Ownership is enforced (`404` for a foreign conversation). A stop
   does **not** require the busy slot. It sets the user's shared stop signal; the
   streaming `messages` response then ends with `error {"code": "stopped"}` (§5).
+  The client reads this response body: every other non-2xx is treated as a
+  best-effort stop (the turn ends locally as stopped), but `403 banned` ends the
+  session instead — the partial text stays and the blocked screen replaces the
+  shell (§3 `banned`).
 
 ---
 

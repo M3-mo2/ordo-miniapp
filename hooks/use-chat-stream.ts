@@ -416,14 +416,39 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     if (!cid) return;
     const myGen = generationRef.current;
 
+    // The stop answer is normally best-effort: a failed stop still ends the
+    // turn locally, because the user asked to stop. A ban is the exception.
+    // It is a decision, not a transport error (docs/miniapp-api.md 3 `banned`:
+    // "No path may answer it with a retry or with silence"), and 4 lists
+    // `403 banned` among this route's errors. The route forwards Ordo's
+    // envelope verbatim, so the code is readable here; dropping it left the
+    // shell live over a "Stopped." turn with no blocked screen until the next
+    // send.
+    let banned = false;
     try {
-      await fetch(`/api/conversations/${cid}/stop`, {
+      const res = await fetch(`/api/conversations/${cid}/stop`, {
         method: "POST",
         credentials: "include",
       });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as {
+          code?: string;
+        } | null;
+        banned = body?.code === "banned";
+      }
     } catch {
       // A failed stop request still ends the turn locally; the user asked to
       // stop and the server stop signal is best-effort.
+    }
+
+    // A ban terminates the session, not just this turn, so it escalates even
+    // if the turn has already ended: the shell must go. `fail` aborts the
+    // reader and clears the streaming flag before setting the code, so nothing
+    // keeps running behind the blocked screen. No refresh(): /api/me does not
+    // know about the ban, answers 200, and would put the composer back.
+    if (banned) {
+      fail("banned");
+      return;
     }
 
     // The turn was already ended or the conversation changed while the stop
@@ -444,7 +469,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       setStreaming(false);
       setError("stopped");
     }
-  }, [cid, commitThinking, commitLiveTools]);
+  }, [cid, commitThinking, commitLiveTools, fail]);
 
   return {
     messages,
