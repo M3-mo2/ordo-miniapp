@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 import { POST } from "@/app/api/session/route";
-import { SESSION_COOKIE } from "@/lib/session";
+import { SESSION_COOKIE, SESSION_USER_COOKIE } from "@/lib/session";
 
 // The route is exercised directly by importing the exported `POST` and calling
 // it with a `NextRequest` — no dev server. `global.fetch` is stubbed so the
@@ -13,6 +13,7 @@ const ORDO_URL = "https://ordo.example.test";
 const API_KEY = "test-service-key";
 
 const USER = { id: 1001, first_name: "Test", username: "tester", language: "en" };
+const OTHER_USER = { id: 2002, first_name: "Other", username: "other", language: "en" };
 
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 
@@ -34,6 +35,31 @@ function sessionRequest(body: string): NextRequest {
 
 function successRequest(initData = "raw-init-data"): NextRequest {
   return sessionRequest(JSON.stringify({ initData }));
+}
+
+/** A valid-looking Telegram `initData` carrying the given user id. */
+function initDataFor(userId: number): string {
+  return new URLSearchParams({
+    auth_date: "1",
+    user: JSON.stringify({ id: userId, first_name: "Test" }),
+    hash: "abc",
+  }).toString();
+}
+
+/** A session-exchange request that also carries an existing session cookie. */
+function cookieRequest(
+  body: string,
+  cookies = `${SESSION_COOKIE}=old.token`,
+): NextRequest {
+  return new NextRequest("http://localhost/api/session", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "sec-fetch-site": "same-origin",
+      cookie: cookies,
+    },
+    body,
+  });
 }
 
 beforeEach(() => {
@@ -114,18 +140,14 @@ describe("POST /api/session", () => {
     // The browser still holds a dead cookie when the client re-exchanges on a
     // `bad_session`. If that exchange is refused, the stale token must not
     // survive: the deletion mirrors the set flags (lib/session.ts).
+    fetchMock.mockResolvedValueOnce(jsonResponse({ code: "bad_session" }, 401));
     fetchMock.mockResolvedValueOnce(jsonResponse({ code: "bad_initdata" }, 401));
 
     const res = (await POST(
-      new NextRequest("http://localhost/api/session", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "sec-fetch-site": "same-origin",
-          cookie: `${SESSION_COOKIE}=expired.signature`,
-        },
-        body: JSON.stringify({ initData: "stale-init-data" }),
-      }),
+      cookieRequest(
+        JSON.stringify({ initData: "stale-init-data" }),
+        `${SESSION_COOKIE}=expired.signature`,
+      ),
     )) as NextResponse;
 
     expect(res.status).toBe(401);
@@ -133,6 +155,104 @@ describe("POST /api/session", () => {
     expect(res.cookies.get(SESSION_COOKIE)?.value).toBe("");
     expect(res.headers.get("set-cookie")).toContain(`${SESSION_COOKIE}=`);
     expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("refreshes the cookie for the same user without a prompt", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ user: USER }));
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ token: "refreshed.signature", user: USER }),
+    );
+
+    const res = await POST(
+      cookieRequest(JSON.stringify({ initData: initDataFor(USER.id) })),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toContain(
+      `${SESSION_COOKIE}=refreshed.signature`,
+    );
+    const urls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(urls).toEqual([`${ORDO_URL}/api/me`, `${ORDO_URL}/api/session`]);
+    const meHeaders = new Headers(fetchMock.mock.calls[0][1]?.headers);
+    expect(meHeaders.get("authorization")).toBe("Bearer old.token");
+  });
+
+  it("learns the existing user from the recorded owner when /api/me has no profile", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ balance_cents: 250, balance_usd: 2.5 }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ token: "refreshed.signature", user: USER }),
+    );
+
+    const res = await POST(
+      cookieRequest(
+        JSON.stringify({ initData: initDataFor(USER.id) }),
+        `${SESSION_COOKIE}=old.token; ${SESSION_USER_COOKIE}=${USER.id}`,
+      ),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toContain(
+      `${SESSION_COOKIE}=refreshed.signature`,
+    );
+  });
+
+  it("answers 409 switch_required for a different user and leaves the cookie alone", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ user: USER }));
+
+    const res = await POST(
+      cookieRequest(JSON.stringify({ initData: initDataFor(OTHER_USER.id) })),
+    );
+
+    expect(res.status).toBe(409);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("set-cookie")).toBeNull();
+    expect(await res.json()).toEqual({ code: "switch_required" });
+    // Only the identity check ran; Ordo's session endpoint was not touched.
+    const urls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(urls).toEqual([`${ORDO_URL}/api/me`]);
+  });
+
+  it("replaces the session for a different user when confirmSwitch is true", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ user: USER }));
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ token: "switched.signature", user: OTHER_USER }),
+    );
+
+    const res = await POST(
+      cookieRequest(
+        JSON.stringify({
+          initData: initDataFor(OTHER_USER.id),
+          confirmSwitch: true,
+        }),
+      ),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toContain(
+      `${SESSION_COOKIE}=switched.signature`,
+    );
+    const urls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(urls).toEqual([`${ORDO_URL}/api/me`, `${ORDO_URL}/api/session`]);
+  });
+
+  it("behaves as today when /api/me rejects the existing session", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ code: "bad_session" }, 401));
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ token: "fresh.signature", user: OTHER_USER }),
+    );
+
+    const res = await POST(
+      cookieRequest(JSON.stringify({ initData: initDataFor(OTHER_USER.id) })),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toContain(
+      `${SESSION_COOKIE}=fresh.signature`,
+    );
+    const urls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(urls).toEqual([`${ORDO_URL}/api/me`, `${ORDO_URL}/api/session`]);
   });
 
   it("rejects a malformed body with 400 bad_request and never calls Ordo", async () => {

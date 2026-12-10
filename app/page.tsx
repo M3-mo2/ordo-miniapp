@@ -26,6 +26,7 @@ import { Composer } from "@/components/composer";
 import { GateScreen } from "@/components/gate-screen";
 import { OpenInTelegram } from "@/components/open-in-telegram";
 import { Sidebar } from "@/components/sidebar";
+import { SwitchAccountDialog } from "@/components/switch-account-dialog";
 import { TopBar } from "@/components/top-bar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useChatStream } from "@/hooks/use-chat-stream";
@@ -405,7 +406,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
 }
 
 export default function Home() {
-  const { refresh, ...state } = useBootstrap();
+  const { refresh, confirmSwitch, cancelSwitch, ...state } = useBootstrap();
 
   /**
    * Gate screen `onRecheck`: re-check membership and resolve whether the server
@@ -438,6 +439,13 @@ export default function Home() {
       return <BootstrapLoading />;
     case "no-telegram":
       return <OpenInTelegram />;
+    case "switch-required":
+      return (
+        <SwitchAccountDialog
+          onConfirm={confirmSwitch}
+          onCancel={cancelSwitch}
+        />
+      );
     case "gate":
       return state.gate ? (
         <GateScreen gate={state.gate} onRecheck={handleRecheck} />
