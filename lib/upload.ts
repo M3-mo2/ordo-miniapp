@@ -29,6 +29,20 @@ const UPLOAD_FIELD = "file";
 const GENERIC_ERROR = "error";
 
 /**
+ * The 20 MB document cap (docs §3 `file_too_large` / §6). This mirrors
+ * `MAX_UPLOAD_BYTES` in `lib/route-helpers.ts`, which is server-only; the
+ * client needs its own importable copy so it can refuse the file before
+ * spending a slow-link upload on a request the server will reject.
+ */
+export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+/** Human-readable size for the local `file_too_large` refusal. */
+export function uploadSizeMessage(size: number): string {
+  const mb = (size / (1024 * 1024)).toFixed(1);
+  return `That file is ${mb} MB — the limit is 20 MB.`;
+}
+
+/**
  * A failed `uploadDocument` call. `code` is the §3 machine-readable code
  * (`unsupported_file_type`, `file_too_large`, `no_file`, `no_balance`, …) or the
  * generic `"error"` when the failure had no envelope (network down).
@@ -37,8 +51,8 @@ export class UploadError extends Error {
   readonly code: string;
   readonly status: number;
 
-  constructor(code: string, status: number) {
-    super(`Upload failed: ${code} (HTTP ${status})`);
+  constructor(code: string, status: number, message?: string) {
+    super(message ?? `Upload failed: ${code} (HTTP ${status})`);
     this.name = "UploadError";
     this.code = code;
     this.status = status;
@@ -71,6 +85,17 @@ export async function uploadDocument(
   cid: string,
   file: File,
 ): Promise<{ filename: string }> {
+  // Refuse an oversize file before creating the request: the server would
+  // answer 413, but only after every byte crossed the wire. The 413 path stays
+  // below as the fallback for a server-side cap change.
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new UploadError(
+      "file_too_large",
+      413,
+      uploadSizeMessage(file.size),
+    );
+  }
+
   const form = new FormData();
   form.append(UPLOAD_FIELD, file);
 

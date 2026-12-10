@@ -305,7 +305,21 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         for (;;) {
           const { done, value } = await reader.read();
           if (stale()) return;
-          if (done) break;
+          if (done) {
+            // A clean EOF is not a successful turn unless a terminal frame
+            // arrived first (docs §5 promises exactly one `done`/`error`).
+            // Without this, a proxy trim or a crash after headers would leave
+            // the partial answer looking complete. Keep the partial text, but
+            // surface the same generic failure the reader-error path uses.
+            if (!terminalRef.current) {
+              const kept: ChatMessage[] =
+                assistant.length > 0
+                  ? [...withUser, { role: "assistant", content: assistant }]
+                  : withUser;
+              endTurn(GENERIC_ERROR, kept);
+            }
+            break;
+          }
 
           const parsed = parseSseChunks(
             decoder.decode(value, { stream: true }),

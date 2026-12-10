@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Composer } from "@/components/composer";
-import { UploadError } from "@/lib/upload";
+import { MAX_UPLOAD_BYTES, UploadError } from "@/lib/upload";
 
 // Task 12: the composer's document upload affordance.
 //
@@ -145,6 +145,27 @@ describe("Composer document upload", () => {
       expect(toast.error).toHaveBeenCalledWith("That file is over the 20 MB limit"),
     );
     expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
+  });
+
+  it("refuses an oversize pick locally with the size and the limit", async () => {
+    const user = userEvent.setup();
+    const { onUploadFile, onSend } = renderComposer();
+    const file = makeFile("anything", "huge.pdf");
+    Object.defineProperty(file, "size", {
+      value: MAX_UPLOAD_BYTES + 1024 * 1024,
+    });
+
+    await user.upload(fileInput(), file);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "That file is 21.0 MB — the limit is 20 MB.",
+      ),
+    );
+    // The uploader never runs, so no request can start.
+    expect(onUploadFile).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it("names a 403 forbidden as a misconfiguration, not a retry", async () => {

@@ -63,6 +63,26 @@ function sseResponse(chunks: string[]): Response {
   });
 }
 
+/**
+ * A hostile stream: the whole body split into `every`-byte chunks, so frames
+ * and UTF-8 sequences cross network reads at awkward offsets.
+ */
+function byteSplitSse(body: string, every: number): Response {
+  const bytes = new TextEncoder().encode(body);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 0; i < bytes.length; i += every) {
+        controller.enqueue(bytes.slice(i, i + every));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
 /** A stream that stays open until the test closes it — for the busy guard. */
 function hangingSseResponse(): {
   response: Response;
@@ -181,6 +201,36 @@ describe("useChatStream", () => {
     ]);
     expect(result.current.streaming).toBe(false);
     expect(result.current.error).toBeUndefined();
+  });
+
+  it("fails the turn when the stream closes cleanly without a terminal frame", async () => {
+    // H1: a proxy trim / crash after headers can end the body with no
+    // `done`/`error`. A clean EOF must not be presented as a complete answer:
+    // keep the partial text, but surface the same generic failure the reader
+    // error path uses. The body is split at 3-byte offsets so the terminal
+    // check cannot rely on frame alignment.
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        return byteSplitSse(
+          'event: delta\ndata: {"t":"Partial answer "}\n\n',
+          3,
+        );
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("hi");
+    });
+
+    expect(result.current.messages).toEqual([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "Partial answer " },
+    ]);
+    expect(result.current.error).toBe("error");
+    expect(result.current.streaming).toBe(false);
   });
 
   it("accumulates reasoning frames into `thinking`, never into the answer", async () => {

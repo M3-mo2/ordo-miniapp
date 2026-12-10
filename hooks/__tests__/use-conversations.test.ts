@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { useConversations } from "@/hooks/use-conversations";
 import type { Conversation } from "@/lib/types";
 
@@ -131,6 +131,48 @@ describe("useConversations", () => {
       ([, init]) => (init as RequestInit | undefined)?.method === "POST",
     );
     expect(posts).toHaveLength(1);
+  });
+
+  it("drops a stale list response that resolves after a create", async () => {
+    // M2: a refresh that started before the create must not land afterwards
+    // and drop the new conversation from the sidebar.
+    const created: Conversation = {
+      id: "c_new",
+      title: "New chat",
+      created_at: "2026-10-21T12:00:00",
+      updated_at: "2026-10-21T12:00:00",
+      message_count: 0,
+    };
+    let resolveOldList!: (value: Response) => void;
+    const oldList = new Promise<Response>((resolve) => {
+      resolveOldList = resolve;
+    });
+    mockFetch((url, init) => {
+      if (url === "/api/conversations" && init?.method === "POST") {
+        return jsonResponse(created, 201);
+      }
+      if (url === "/api/conversations") return oldList as unknown as Response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useConversations());
+
+    // The initial list load is still in flight when the user creates a chat.
+    expect(result.current.loading).toBe(true);
+    const returned = await result.current.create();
+
+    expect(returned).toEqual(created);
+    await waitFor(() =>
+      expect(result.current.conversations[0]).toEqual(created),
+    );
+
+    // The old load now resolves with a list that predates the create.
+    await act(async () => {
+      resolveOldList(jsonResponse([]));
+    });
+
+    expect(result.current.conversations).toEqual([created]);
+    expect(result.current.loading).toBe(false);
   });
 
   it("surfaces the error envelope code and keeps the list empty", async () => {
