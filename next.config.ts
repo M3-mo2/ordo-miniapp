@@ -11,27 +11,48 @@ const FRAME_ANCESTORS =
   "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org";
 
 /**
- * Report-Only first: this policy blocks nothing until it is promoted to
- * `Content-Security-Policy`, which is the point — a strict policy shipped blind
- * across Telegram Web (webk/webz) would break the app with no way to see why.
+ * Enforced today: directives whose worst failure mode is a blocked navigation
+ * or plugin, never a broken page. None of them governs script execution,
+ * styling, fonts or images, so a blocked `base`/`form`/`object`/frame is an
+ * attack being stopped, not a feature being lost. `frame-ancestors` belongs here
+ * for the same reason: in a Report-Only header it would block nothing.
+ */
+const CSP_ENFORCED = [
+  FRAME_ANCESTORS,
+  "base-uri 'none'",
+  "form-action 'self'",
+  "object-src 'none'",
+  "frame-src 'none'",
+].join("; ");
+
+/**
+ * Report-Only: everything whose promotion needs a nonce/hash or real report
+ * data first. Two CSP headers may be sent together and the browser enforces
+ * their intersection, so this list deliberately omits the enforced directives
+ * above. Per-directive reasons:
  *
- * Notes on the directives that are not 'self':
- * - `script-src https://telegram.org` is `app/layout.tsx`'s beforeInteractive
- *   telegram-web-app.js. No other third-party origin is touched.
- * - `'unsafe-inline'` in script-src is Next's inline bootstrap + the Telegram
- *   SDK call; removing it needs a per-request nonce from middleware, which
- *   fights `cacheComponents: true` (see Architect ruling M5).
- * - `style-src 'unsafe-inline'` is Next's inline styles plus the markdown
- *   renderer's inline styles.
- * - `img-src 'self'` only. `data:` and `blob:` were dropped because nothing in
- *   the tree produces them: no createObjectURL, no blob: URL, no Worker, and the
- *   only <img> is the markdown override in components/ai-elements/message.tsx,
- *   which receives an http(s) src from hast-util-sanitize and from httpsUrl().
- *   An allowance nothing uses is one a future dev will "explain" later.
- *   Consequence, stated plainly: promoting this blocks remote markdown images.
- *   Whether to allow `https:` for them is Mohamed's call, not a default.
- * - `connect-src 'self'` holds because every backend call goes through this
- *   BFF; there is no direct browser -> Ordo traffic by design.
+ * - `default-src 'self'` — the fallback for every fetch directive; it cannot be
+ *   promoted before the directives it backstops are measured, or one unseen
+ *   origin becomes a broken page instead of a report.
+ * - `script-src ... 'unsafe-inline'` — Next inlines its bootstrap scripts and
+ *   the Telegram SDK call (`app/layout.tsx`); `'unsafe-inline'` must be replaced
+ *   by a nonce or hash first (Architect ruling M5).
+ * - `style-src ... 'unsafe-inline'` — Next and the UI/markdown components emit
+ *   inline styles; same nonce/hash dependency before it can be enforced.
+ * - `connect-src 'self'` — all backend traffic goes through this BFF, but the
+ *   fetch/EventSource/prefetch set has not been inventoried from report data.
+ * - `img-src 'self'` — remote markdown images are an open product decision
+ *   (F2); promotion waits on collected violation data, not a guess.
+ * - `font-src 'self'` — next/font self-hosts both families, but report data must
+ *   confirm no other origin (e.g. via the SDK) is needed.
+ * - `media-src 'self'` — no media element exists yet; enforcing a directive
+ *   that has never seen a request is postponed until there is data to promote.
+ * - `worker-src 'self'` — no Worker in the tree, and an inline/blob worker
+ *   would first need the script-src story settled.
+ * - `manifest-src 'self'` — no manifest is emitted, so this is kept measurable
+ *   rather than pinned before a request exists.
+ * - `upgrade-insecure-requests` — rewrites request schemes; waits for report
+ *   data proving no legitimate asset would break inside a Telegram webview.
  */
 /**
  * Where a Report-Only violation goes.
@@ -72,10 +93,6 @@ const REPORT_DIRECTIVES = [
 
 const CSP_REPORT_ONLY = [
   "default-src 'self'",
-  FRAME_ANCESTORS,
-  "base-uri 'none'",
-  "form-action 'self'",
-  "object-src 'none'",
   "script-src 'self' 'unsafe-inline' https://telegram.org",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self'",
@@ -84,7 +101,6 @@ const CSP_REPORT_ONLY = [
   "media-src 'self'",
   "worker-src 'self'",
   "manifest-src 'self'",
-  "frame-src 'none'",
   "upgrade-insecure-requests",
   ...REPORT_DIRECTIVES,
 ].join("; ");
@@ -97,10 +113,10 @@ const CSP_REPORT_ONLY = [
  * 31536000 is Mohamed's call, not a default.
  */
 const SECURITY_HEADERS = [
-  // The full policy stays Report-Only until promotion is measured, but the one
-  // directive that stops a third-party page from framing the app must actually
-  // enforce. `frame-ancestors` in a Report-Only header blocks nothing.
-  { key: "Content-Security-Policy", value: FRAME_ANCESTORS },
+  // The two headers are sent together; the browser enforces their intersection.
+  // Only the safe directives (`CSP_ENFORCED`) block anything today. The rest
+  // remains Report-Only until nonces/report data make promotion deliberate.
+  { key: "Content-Security-Policy", value: CSP_ENFORCED },
   { key: "Content-Security-Policy-Report-Only", value: CSP_REPORT_ONLY },
   // Names the `report-to` target above. Only meaningful with an absolute URL.
   ...(CSP_REPORT_URL === null
