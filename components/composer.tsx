@@ -41,7 +41,11 @@ import {
 } from "@/components/ai-elements/prompt-input";
 import { cn } from "cn";
 import { BLOCKED_COPY, isBlockedCode, refusalMessage } from "@/lib/refusal";
-import { UploadError } from "@/lib/upload";
+import {
+  MAX_UPLOAD_BYTES,
+  UploadError,
+  uploadSizeMessage,
+} from "@/lib/upload";
 
 /**
  * The picker's `accept`. Documents only — every common text/office/archive
@@ -145,6 +149,15 @@ export function Composer({
     // Reset immediately so re-picking the same file fires `change` again.
     event.target.value = "";
     if (!file || !onUploadFile) return;
+
+    // Refuse an oversize pick before calling the uploader: the server's 413 is
+    // only a fallback, and on a slow link sending 20 MB to earn it wastes
+    // minutes. Name the exact size and the limit.
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setPending(null);
+      toast.error(uploadSizeMessage(file.size));
+      return;
+    }
 
     setUploading(true);
     try {

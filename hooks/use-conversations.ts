@@ -99,12 +99,20 @@ export function useConversations(): UseConversationsResult {
     };
   }, []);
 
+  // Generation guard for the list: a load that started before a create (or a
+  // newer load) must not overwrite the newer list when it resolves late.
+  const loadGenRef = useRef(0);
+
   // The fetch + state write, with no synchronous setState before the first
   // `await` — so it is safe to call from an effect (the React compiler lint
   // forbids cascading renders from synchronous setState in an effect body).
   const load = useCallback(async () => {
+    const gen = ++loadGenRef.current;
     const result = await requestJson<Conversation[]>("/api/conversations");
     if (!mountedRef.current) return;
+    // A create or a newer load has superseded this response: discard it rather
+    // than replacing the optimistic/current list with stale rows.
+    if (gen !== loadGenRef.current) return;
     if (result.ok) {
       setConversations(result.data);
       setError(undefined);
@@ -142,8 +150,13 @@ export function useConversations(): UseConversationsResult {
       setError(result.code);
       return null;
     }
+    // Supersede every list load that began before this row existed, so its
+    // stale response cannot drop the new conversation from the sidebar. The
+    // next refresh starts a fresh generation and confirms the row.
+    loadGenRef.current += 1;
     // Newest-first: the created conversation becomes the head of the list.
     setConversations((prev) => [result.data, ...prev]);
+    setLoading(false);
     return result.data;
   }, []);
 

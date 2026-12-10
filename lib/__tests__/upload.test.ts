@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { uploadDocument, UploadError } from "@/lib/upload";
+import {
+  MAX_UPLOAD_BYTES,
+  uploadDocument,
+  UploadError,
+} from "@/lib/upload";
 
 // Task 12: `lib/upload.ts` — the client-side document upload helper.
 //
@@ -73,6 +77,19 @@ describe("uploadDocument", () => {
     expect(error).toBeInstanceOf(UploadError);
     expect((error as UploadError).code).toBe("unsupported_file_type");
     expect((error as UploadError).status).toBe(400);
+  });
+
+  it("refuses an oversize file locally without issuing a request", async () => {
+    const file = makeFile("x");
+    Object.defineProperty(file, "size", { value: MAX_UPLOAD_BYTES + 1 });
+
+    await expect(uploadDocument("c_1", file)).rejects.toMatchObject({
+      code: "file_too_large",
+      status: 413,
+    });
+
+    // The whole point: the bytes never start crossing the wire.
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("maps a file_too_large 413 to its code", async () => {
