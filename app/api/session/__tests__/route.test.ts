@@ -110,6 +110,31 @@ describe("POST /api/session", () => {
     expect(res.headers.get("set-cookie")).toContain(`${SESSION_COOKIE}=`);
   });
 
+  it("clears an expired cookie when the re-exchange is rejected", async () => {
+    // The browser still holds a dead cookie when the client re-exchanges on a
+    // `bad_session`. If that exchange is refused, the stale token must not
+    // survive: the deletion mirrors the set flags (lib/session.ts).
+    fetchMock.mockResolvedValueOnce(jsonResponse({ code: "bad_initdata" }, 401));
+
+    const res = (await POST(
+      new NextRequest("http://localhost/api/session", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "sec-fetch-site": "same-origin",
+          cookie: `${SESSION_COOKIE}=expired.signature`,
+        },
+        body: JSON.stringify({ initData: "stale-init-data" }),
+      }),
+    )) as NextResponse;
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ code: "bad_initdata" });
+    expect(res.cookies.get(SESSION_COOKIE)?.value).toBe("");
+    expect(res.headers.get("set-cookie")).toContain(`${SESSION_COOKIE}=`);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
   it("rejects a malformed body with 400 bad_request and never calls Ordo", async () => {
     for (const body of ["{}", JSON.stringify({ initData: 123 }), JSON.stringify({ initData: "" }), "not json"]) {
       const res = await POST(sessionRequest(body));

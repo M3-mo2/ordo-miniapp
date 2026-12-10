@@ -43,6 +43,7 @@ npm run typecheck && npm run test` (see
 | --- | --- | --- |
 | `ORDO_API_URL` | No | Ordo API base URL (called server-side only) |
 | `ORDO_API_KEY` | No | Ordo service key, sent as `X-Api-Key` server-side |
+| `APP_ORIGIN` | No | Public origin (e.g. `https://chat.example.com`) that pins the cross-site request guard. **Required in production**; `/api/ready` answers 503 without it. Locally it may be unset — dev/test fall back to the request `Host` / `X-Forwarded-Host`. |
 | `NEXT_PUBLIC_BOT_URL` | Yes | Bot deep link (e.g. `https://t.me/YourBot`) for the balance wall |
 
 Only `NEXT_PUBLIC_BOT_URL` may carry the `NEXT_PUBLIC_` prefix. Never commit a
@@ -66,8 +67,16 @@ and (c) the repeatable rotation checklist.
 4. **Env vars** on the service:
    - `ORDO_API_URL` — the Ordo API base URL (server-side only).
    - `ORDO_API_KEY` — the Ordo service key (server-side only).
+   - `APP_ORIGIN` — the Mini App's public origin (e.g.
+     `https://chat.<owned-domain>`). **Required in production**: `/api/ready`
+     refuses to report ready without it because the CSRF guard would otherwise
+     trust the request `Host`.
    - `NEXT_PUBLIC_BOT_URL` — the bot deep link, e.g. `https://t.me/YourBot`.
-5. **Healthcheck path:** `/api/health`.
+5. **Healthcheck path:** `/api/ready` (the value in `railway.json`).
+   `/api/health` is a liveness-only probe that always answers 200 and never
+   calls Ordo; `/api/ready` is the readiness probe that answers 503 when a
+   required variable (including `APP_ORIGIN` in production) is missing. Do not
+   swap them.
 
 ### (b) Initial domain setup (once)
 
@@ -220,6 +229,14 @@ Ordo → `401 bad_api_key`.
   `get_chat_member` call and the bot's menu button were not exercised.
 - The harness (server, doubles, and `curl` driving) lives in the Ordo repo /
   `/tmp`; it is a verification aid, not a production entrypoint.
+
+## Known gaps
+
+- **History tool-calls are ignored.** `GET /api/conversations/{cid}` can return
+  `tool_calls` on stored messages, but the client reads only `role`/`content`
+  (`lib/types.ts`). This is acceptable for v1 (history is text-only and live
+  tool rounds already stream as text); rendering stored tool-call metadata is a
+  to-do for a later UI, if the owner wants it.
 
 ## Documentation
 
