@@ -11,9 +11,9 @@ import nextConfig from "@/next.config";
  * - no X-Frame-Options, ever: it only has DENY/SAMEORIGIN and Telegram renders
  *   the Mini App in a frame, so adding it breaks the product.
  * - frame-ancestors names Telegram and is delivered by header, never by meta.
- * - CSP stays Report-Only until promotion is deliberate; if an enforcing header
- *   ever appears it must carry the identical policy, so a half-promotion cannot
- *   ship two different policies.
+ * - frame-ancestors is the one directive sent as an *enforcing* CSP; the rest of
+ *   the policy stays Report-Only until promotion is deliberate. A Report-Only
+ *   `frame-ancestors` blocks nothing, so the app would be frameable by anyone.
  * - no 'strict-dynamic': it would drop the https://telegram.org allow-list that
  *   the SDK script needs.
  * - img-src has no data:/blob: — nothing in the tree produces them. Adding
@@ -40,15 +40,25 @@ describe("security headers", () => {
     expect(byKey(list, "X-Frame-Options")).toBeUndefined();
   });
 
-  it("builds one CSP and applies it as Report-Only", async () => {
+  it("enforces frame-ancestors while the full policy stays Report-Only", async () => {
     const list = await headerList();
     const reportOnly = byKey(list, "Content-Security-Policy-Report-Only");
     const enforcing = byKey(list, "Content-Security-Policy");
 
     expect(reportOnly).toBeDefined();
-    if (enforcing !== undefined) {
-      expect(enforcing).toBe(reportOnly);
-    }
+    expect(enforcing).toBeDefined();
+    // Only the framing directive is enforced: promoting the whole policy blind
+    // is the larger change this deliberately does not make.
+    const directives = enforcing!
+      .split(";")
+      .map((d) => d.trim())
+      .filter((d) => d.length > 0);
+    expect(directives).toHaveLength(1);
+    expect(directives[0]).toContain("frame-ancestors");
+    expect(directives[0]).toContain("https://web.telegram.org");
+    expect(directives[0]).toContain("https://*.telegram.org");
+    expect(directives[0]).toContain("'self'");
+    expect(directives[0]).not.toContain("'none'");
   });
 
   it("keeps Telegram in frame-ancestors and our own origin too", async () => {

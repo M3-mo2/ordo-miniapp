@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
+  CSP_REPORT_GLOBAL_LIMIT,
+  CSP_REPORT_PER_IP_LIMIT,
+  CSP_REPORT_WINDOW_MS,
   MAX_REPORTS_PER_REQUEST,
+  allowCspReport,
   formatViolation,
   parseCspReports,
   redact,
+  resetCspReportBudget,
 } from "@/lib/csp";
 
 // The pure half of the CSP sink. Reports are attacker-influenced — the blocked
@@ -233,5 +238,39 @@ describe("no field can break out of its log line", () => {
 
     expect(violation.directive.length).toBe(65);
     expect(violation.directive.endsWith("…")).toBe(true);
+  });
+});
+
+// The rate half of the public sink. These are pure enough to drive with an
+// explicit clock, so the window boundary is pinned without fake timers.
+describe("CSP report rate budget", () => {
+  beforeEach(() => resetCspReportBudget());
+
+  it("allows one IP its budget and then refuses it", () => {
+    const now = 1_000_000;
+    for (let i = 0; i < CSP_REPORT_PER_IP_LIMIT; i += 1) {
+      expect(allowCspReport("203.0.113.1", now), `request ${i + 1}`).toBe(true);
+    }
+    expect(allowCspReport("203.0.113.1", now)).toBe(false);
+    // Another IP still has its own budget.
+    expect(allowCspReport("203.0.113.2", now)).toBe(true);
+  });
+
+  it("has a global cap that no single IP can spend for everyone", () => {
+    const now = 1_000_000;
+    let allowed = 0;
+    for (let i = 0; i < CSP_REPORT_GLOBAL_LIMIT + 1; i += 1) {
+      if (allowCspReport(`198.51.100.${i}`, now)) allowed += 1;
+    }
+    expect(allowed).toBe(CSP_REPORT_GLOBAL_LIMIT);
+  });
+
+  it("starts a fresh budget after the window", () => {
+    const now = 1_000_000;
+    for (let i = 0; i < CSP_REPORT_PER_IP_LIMIT; i += 1) {
+      expect(allowCspReport("203.0.113.1", now)).toBe(true);
+    }
+    expect(allowCspReport("203.0.113.1", now)).toBe(false);
+    expect(allowCspReport("203.0.113.1", now + CSP_REPORT_WINDOW_MS)).toBe(true);
   });
 });

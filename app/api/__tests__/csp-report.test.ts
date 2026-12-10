@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/csp-report/route";
 import {
+  CSP_REPORT_PER_IP_LIMIT,
   MAX_CSP_REPORT_BYTES,
   MAX_LOG_BYTES_PER_REQUEST,
   MAX_REPORTS_PER_REQUEST,
+  resetCspReportBudget,
 } from "@/lib/csp";
 
 // S-2's missing half: a Report-Only policy needs somewhere to send its
@@ -19,6 +21,7 @@ const REPORT_TO = "application/reports+json";
 let warn: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
+  resetCspReportBudget();
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
@@ -311,5 +314,33 @@ describe("output is budgeted, not just the input", () => {
     expect(
       (await POST(report(legacyBody()))).status,
     ).toBe(204);
+  });
+});
+
+// The residual on this public sink was rate, not per-request size: any plain
+// HTTP client could write bounded lines as fast as it could connect. A small
+// fixed window answers over-budget reports 204 so a browser never retries.
+describe("the public sink has a time-windowed rate budget", () => {
+  it("logs the first report and silently drops the N+1th for one IP", async () => {
+    for (let i = 0; i < CSP_REPORT_PER_IP_LIMIT; i += 1) {
+      const res = await POST(report(legacyBody(), { site: "same-origin" }));
+      expect(res.status, `report ${i + 1}`).toBe(204);
+    }
+    expect(warn).toHaveBeenCalledTimes(CSP_REPORT_PER_IP_LIMIT);
+
+    warn.mockClear();
+    const over = await POST(report(legacyBody(), { site: "same-origin" }));
+
+    expect(over.status).toBe(204);
+    expect(over.headers.get("cache-control")).toBe("no-store");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("does not spend the per-IP budget on cross-site refusals", async () => {
+    expect((await POST(report(legacyBody(), { site: "cross-site" }))).status).toBe(403);
+    expect(warn).not.toHaveBeenCalled();
+
+    expect((await POST(report(legacyBody(), { site: "same-origin" }))).status).toBe(204);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

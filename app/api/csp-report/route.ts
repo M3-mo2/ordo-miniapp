@@ -46,6 +46,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   MAX_CSP_REPORT_BYTES,
   MAX_LOG_BYTES_PER_REQUEST,
+  allowCspReport,
   formatViolation,
   parseCspReports,
 } from "@/lib/csp";
@@ -68,6 +69,21 @@ function byteLength(value: string): number {
 /** A refused report still must not be cached, and must not be retried by hope. */
 function empty(status: number): NextResponse {
   return new NextResponse(null, { status, headers: NO_STORE });
+}
+
+/**
+ * The client IP for the per-IP budget. Behind the tunnel the first
+ * `X-Forwarded-For` hop is the browser; direct callers fall back to
+ * `X-Real-IP`, then a shared bucket. A forged header can only move a client
+ * between buckets, which the global budget still bounds.
+ */
+function clientIp(req: NextRequest): string {
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded !== null) {
+    const first = forwarded.split(",")[0]?.trim() ?? "";
+    if (first.length > 0) return first;
+  }
+  return req.headers.get("x-real-ip")?.trim() ?? "unknown";
 }
 
 /** Why a read stopped: too large to accept, or broken mid-body. */
@@ -131,6 +147,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   if (Number.isFinite(declared) && declared > MAX_CSP_REPORT_BYTES) {
     return empty(413);
   }
+
+  // A plain HTTP client can ignore every per-request cap by simply sending more
+  // requests. The windowed budget is checked before the body is read, and an
+  // over-budget report is answered 204 (not an error) so a browser reporter
+  // stops rather than retrying forever.
+  if (!allowCspReport(clientIp(req))) return empty(204);
 
   // One body in this deployment must never be allowed to exceed the declared
   // cap by simply not declaring one.

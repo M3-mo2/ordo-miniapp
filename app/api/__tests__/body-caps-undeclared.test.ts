@@ -134,6 +134,7 @@ describe("JSON body cap: a body that declares no length", () => {
 
       expect(res.status).toBe(200);
       expect(fetchMock).toHaveBeenCalledTimes(1);
+      await res.body?.cancel();
     },
   );
 });

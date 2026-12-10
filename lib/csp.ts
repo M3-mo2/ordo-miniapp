@@ -62,6 +62,57 @@ export const MAX_REPORTS_PER_REQUEST = 20;
  */
 export const MAX_LOG_BYTES_PER_REQUEST = 2 * 1024;
 
+/**
+ * Rate budget for the public sink. The per-request caps bound one body; a plain
+ * HTTP client can still send that body as fast as it likes. This is a small
+ * fixed-window budget, per client IP and globally, kept in process because this
+ * deployment is one replica. Over-budget reports are accepted and dropped
+ * silently (204), so a browser reporter never retries in a loop.
+ */
+export const CSP_REPORT_WINDOW_MS = 60_000;
+export const CSP_REPORT_PER_IP_LIMIT = 30;
+export const CSP_REPORT_GLOBAL_LIMIT = 240;
+
+type ReportWindow = {
+  startedAt: number;
+  perIp: Map<string, number>;
+  total: number;
+};
+
+let reportWindow: ReportWindow = {
+  startedAt: Date.now(),
+  perIp: new Map(),
+  total: 0,
+};
+
+function rollWindow(now: number): void {
+  if (now < reportWindow.startedAt || now - reportWindow.startedAt >= CSP_REPORT_WINDOW_MS) {
+    reportWindow = { startedAt: now, perIp: new Map(), total: 0 };
+  }
+}
+
+/**
+ * True when this report may be logged; false means it is dropped silently.
+ *
+ * A refused report does not consume budget, so one noisy client cannot starve
+ * every other IP by filling the global counter alone.
+ */
+export function allowCspReport(ip: string, now: number = Date.now()): boolean {
+  rollWindow(now);
+  const key = ip.length > 0 ? ip : "unknown";
+  const used = reportWindow.perIp.get(key) ?? 0;
+  if (used >= CSP_REPORT_PER_IP_LIMIT) return false;
+  if (reportWindow.total >= CSP_REPORT_GLOBAL_LIMIT) return false;
+  reportWindow.perIp.set(key, used + 1);
+  reportWindow.total += 1;
+  return true;
+}
+
+/** Clears the window between tests. */
+export function resetCspReportBudget(): void {
+  reportWindow = { startedAt: Date.now(), perIp: new Map(), total: 0 };
+}
+
 /** Longer than any real URL we would need to recognise; keeps log lines sane. */
 const MAX_URL_CHARS = 200;
 

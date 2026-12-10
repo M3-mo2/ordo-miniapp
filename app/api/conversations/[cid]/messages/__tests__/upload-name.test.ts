@@ -71,5 +71,6 @@ describe("upload name guard", () => {
     expect(res.status).toBe(200);
     const init = fetchMock.mock.calls[0][1] as RequestInit;
     expect(init.body).toBe(JSON.stringify({ text: "hi", upload: "notes.txt" }));
+    await res.body?.cancel();
   });
 });
