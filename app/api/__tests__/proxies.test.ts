@@ -108,6 +108,18 @@ describe("authenticated proxy routes", () => {
     expect(await res.json()).toEqual({ code: "no_balance" });
   });
 
+  it("passes through 401 bad_session for an expired cookie", async () => {
+    // An expired cookie is still *present*, so the pipeline forwards it to
+    // Ordo (only a missing cookie is refused locally). Ordo's verdict is the
+    // documented envelope; the client then performs its one re-exchange.
+    fetchMock.mockResolvedValueOnce(jsonResponse({ code: "bad_session" }, 401));
+
+    const res = await meGet(request("/api/me"));
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ code: "bad_session" });
+  });
+
   it("passes through a 403 not_subscribed with channels", async () => {
     const channels = [
       { target: "-1001234567890", title: "Ordo Group", url: "https://t.me/c/1234567890" },
