@@ -162,16 +162,19 @@ client can render the gate screen without a second request:
 | `bad_upload` | 400 | `POST .../messages` carried an `upload` name that is not a bare, sanitized filename present in this conversation's workspace. | Only send filenames the uploads route just returned. |
 | `error` | 500 | Unexpected server failure (e.g. `POST /api/conversations` could not read back the row it just created; a non-404 error under `/api`). | Retry once; if it persists, surface a generic error. |
 
-**Mini-App-local refusals.** Two codes come from this app's own routes, not from
-Ordo, and are deliberately not rows in the table above (which mirrors Ordo's
-contract): `forbidden` (403) — a mutating request the proxy could not prove
-same-origin, so it never reached Ordo; do not retry the same request. The
+**Mini-App-local refusals.** Three codes come from this app's own routes, not
+from Ordo, and are deliberately not rows in the table above (which mirrors
+Ordo's contract): `forbidden` (403) — a mutating request the proxy could not
+prove same-origin, so it never reached Ordo; do not retry the same request. The
 browser sets the headers this checks, so a client that sees it is either on a
 page served from another origin or talking to a misconfigured `APP_ORIGIN`.
 `unsupported_media_type` (415) — a body whose
 `Content-Type` was not `application/json` (or `multipart/form-data` on
-`.../uploads`), refused before parsing. Neither clears the session cookie: a
-refusal is not a logout.
+`.../uploads`), refused before parsing. `switch_required` (409) —
+`POST /api/session` carried a valid existing session for a different `initData`
+user and no `confirmSwitch: true`; ask the user before switching, then re-post
+with the flag. None of them clears the session cookie: a refusal is not a
+logout.
 
 The reverse holds for `POST /api/session`'s own failures: `400 bad_request`,
 `401 bad_initdata`, `403 banned` and `502 error` **do** clear the session cookie

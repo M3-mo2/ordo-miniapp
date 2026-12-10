@@ -16,6 +16,15 @@ import type { NextRequest, NextResponse } from "next/server";
 export const SESSION_COOKIE = "ordo_session";
 
 /**
+ * Name of the httpOnly cookie that records which Telegram user owns the session
+ * token. It is **not** an authorization input: Ordo verifies the token itself.
+ * It exists so `POST /api/session` can tell a same-user refresh from a switch
+ * before replacing the cookie (`GET /api/me` returns only the balance, not the
+ * profile — docs/miniapp-api.md §4).
+ */
+export const SESSION_USER_COOKIE = "ordo_uid";
+
+/**
  * Cookie lifetime. Matches the token's own 7-day TTL (docs/miniapp-api.md §2);
  * the token's embedded `exp` is what actually decides validity.
  */
@@ -51,6 +60,23 @@ export function setSessionCookie(res: NextResponse, token: string): void {
   res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());
 }
 
+/** Records the Telegram user id the freshly minted session belongs to. */
+export function setSessionUserCookie(
+  res: NextResponse,
+  userId: string | number,
+): void {
+  res.cookies.set(
+    SESSION_USER_COOKIE,
+    String(userId),
+    sessionCookieOptions(),
+  );
+}
+
+/** Reads the recorded session owner id, or `null` when no such cookie exists. */
+export function readSessionUser(req: NextRequest): string | null {
+  return req.cookies.get(SESSION_USER_COOKIE)?.value ?? null;
+}
+
 /**
  * Reads the session token from an incoming request, or `null` when the cookie
  * is absent. Callers treat `null` as "no session" (Task 5 answers
@@ -75,4 +101,16 @@ export function clearSessionCookie(res: NextResponse): void {
   // `Expires` (RFC 6265 §4.1.2.2), defeating the delete.
   const { httpOnly, sameSite, secure, path } = sessionCookieOptions();
   res.cookies.delete({ name: SESSION_COOKIE, httpOnly, sameSite, secure, path });
+}
+
+/** Expires the recorded session owner alongside the session itself. */
+export function clearSessionUserCookie(res: NextResponse): void {
+  const { httpOnly, sameSite, secure, path } = sessionCookieOptions();
+  res.cookies.delete({
+    name: SESSION_USER_COOKIE,
+    httpOnly,
+    sameSite,
+    secure,
+    path,
+  });
 }

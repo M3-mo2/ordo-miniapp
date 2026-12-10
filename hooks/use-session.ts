@@ -26,6 +26,7 @@ import type { Balance, GateState } from "@/lib/types";
 export type BootstrapStatus =
   | "loading"
   | "no-telegram"
+  | "switch-required"
   | "gate"
   | "no-balance"
   | "ready"
@@ -61,6 +62,16 @@ export type UseBootstrapResult = BootstrapState & {
    * the balance wall to advance after the user acts in Telegram.
    */
   refresh: () => Promise<BootstrapState>;
+  /**
+   * Re-posts the pending `initData` with `confirmSwitch: true` after the user
+   * approves replacing the existing session. Never rejects.
+   */
+  confirmSwitch: () => Promise<BootstrapState>;
+  /**
+   * Keeps the existing session and evaluates it, so cancelling the switch
+   * leaves the app usable. Never rejects.
+   */
+  cancelSwitch: () => Promise<BootstrapState>;
 };
 
 /** A JSON response, or a non-2xx mapped to its `{ code }` envelope. */
@@ -133,13 +144,16 @@ async function fetchJson<T>(url: string): Promise<FetchResult<T>> {
  */
 async function exchangeSession(
   initData: string,
+  confirmSwitch = false,
 ): Promise<FetchResult<{ user?: unknown }>> {
   let res: Response;
   try {
     res = await fetch("/api/session", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ initData }),
+      body: JSON.stringify(
+        confirmSwitch ? { initData, confirmSwitch: true } : { initData },
+      ),
       credentials: "include",
     });
   } catch {
@@ -223,6 +237,13 @@ export function useBootstrap(): UseBootstrapResult {
   const mountedRef = useRef(true);
   const initDataRef = useRef<string | undefined>(undefined);
   const userRef = useRef<unknown>(undefined);
+  // The incoming `initData` whose user differs from the live session. It is
+  // held (never exchanged) until the user explicitly confirms the switch.
+  const pendingSwitchRef = useRef<string | null>(null);
+  // After a cancelled switch there is a usable session but no `initData` of our
+  // own, so `refresh` must keep evaluating that session instead of exchanging
+  // the foreign string again.
+  const existingSessionOnlyRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -243,7 +264,11 @@ export function useBootstrap(): UseBootstrapResult {
    * repaired on the first call rather than firing a second doomed request.
    */
   const loadProfile = useCallback(
-    async (initData: string, user: unknown): Promise<BootstrapState> => {
+    async (
+      initData: string,
+      user: unknown,
+      allowExchange = true,
+    ): Promise<BootstrapState> => {
       // At most two attempts: the first may detect a dead session and
       // re-exchange (exactly once); the second is final. A bounded loop (rather
       // than recursion) keeps the callback self-contained.
@@ -256,7 +281,7 @@ export function useBootstrap(): UseBootstrapResult {
         const deadSession = results.find(
           (r) => !r.ok && r.code === "bad_session",
         );
-        if (deadSession && !reExchangedRef.current) {
+        if (deadSession && allowExchange && !reExchangedRef.current) {
           reExchangedRef.current = true;
           const session = await exchangeSession(initData);
           if (!session.ok) {
@@ -310,7 +335,6 @@ export function useBootstrap(): UseBootstrapResult {
     if (!initData) {
       return publish({ status: "no-telegram" });
     }
-    initDataRef.current = initData;
 
     // Rule 2 — exchange initData for a session cookie. A failure here is
     // final: an oversize sign-in (413 `bad_request`) is *not* retried, because
@@ -320,12 +344,23 @@ export function useBootstrap(): UseBootstrapResult {
     // instead (`bootstrapErrorCopy`), which is the only way to get a fresh one.
     const session = await exchangeSession(initData);
     if (!session.ok) {
+      // A different account is already signed in. Do not replace it: hold the
+      // incoming string until the user answers the dialog (never auto-confirm).
+      if (session.code === "switch_required") {
+        pendingSwitchRef.current = initData;
+        return publish({ status: "switch-required" });
+      }
       return publish({
         status: "error",
         error: session.code,
         errorStatus: session.status,
       });
     }
+    pendingSwitchRef.current = null;
+    existingSessionOnlyRef.current = false;
+    // Only now is this `initData` ours: `refresh` must never re-exchange the
+    // pending (foreign) string if the user cancels the switch.
+    initDataRef.current = initData;
     userRef.current = session.data.user;
 
     // Rules 3-6 — gate → balance → ready.
@@ -338,10 +373,47 @@ export function useBootstrap(): UseBootstrapResult {
 
   const refresh = useCallback(async (): Promise<BootstrapState> => {
     const initData = initDataRef.current;
-    // Not yet exchanged (or outside Telegram): fall back to the full run.
-    if (!initData) return run();
+    if (!initData) {
+      // A switch was cancelled: evaluate the still-valid existing session and
+      // never exchange the foreign `initData` behind the user's back.
+      if (existingSessionOnlyRef.current) {
+        return publish(await loadProfile("", userRef.current, false));
+      }
+      // Not yet exchanged (or outside Telegram): fall back to the full run.
+      return run();
+    }
     return publish(await loadProfile(initData, userRef.current));
   }, [loadProfile, publish, run]);
 
-  return { ...state, refresh };
+  const confirmSwitch = useCallback(async (): Promise<BootstrapState> => {
+    const initData = pendingSwitchRef.current;
+    // No pending exchange (e.g. a double click after the state moved on).
+    if (initData === null) return refresh();
+    const session = await exchangeSession(initData, true);
+    if (!session.ok) {
+      pendingSwitchRef.current = null;
+      return publish({
+        status: "error",
+        error: session.code,
+        errorStatus: session.status,
+      });
+    }
+    pendingSwitchRef.current = null;
+    existingSessionOnlyRef.current = false;
+    initDataRef.current = initData;
+    userRef.current = session.data.user;
+    return publish(await loadProfile(initData, session.data.user));
+  }, [loadProfile, publish, refresh]);
+
+  const cancelSwitch = useCallback(async (): Promise<BootstrapState> => {
+    // Leave the existing cookie untouched. The server only reached the 409
+    // after `/api/me` accepted it, so evaluating it here shows the old account.
+    pendingSwitchRef.current = null;
+    existingSessionOnlyRef.current = true;
+    return publish(
+      await loadProfile(initDataRef.current ?? "", userRef.current, false),
+    );
+  }, [loadProfile, publish]);
+
+  return { ...state, refresh, confirmSwitch, cancelSwitch };
 }

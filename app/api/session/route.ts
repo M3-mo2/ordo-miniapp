@@ -13,12 +13,27 @@
 // codes (bad_request/bad_initdata/banned) are passed through with Ordo's
 // status; anything else (bad_api_key, a 5xx, a network failure) is a backend
 // problem and becomes `502 { code: "error" }` so no Ordo internals leak.
+//
+// Account-switch guard (security review finding 5): an exchange used to replace
+// whatever session the browser already had. A crafted link carrying an
+// attacker's `#tgWebAppData=` could therefore switch the victim onto the
+// attacker's account. Now, when the request still carries a session Ordo
+// accepts, the current user is learned first and a *different* incoming user
+// needs an explicit `confirmSwitch: true` from the client. The client shows a
+// dialog; this route never asks.
 
 import { NextResponse } from "next/server";
 import { OrdoError, type ApiErrorCode } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
 import { MAX_INIT_DATA_CHARS, NO_STORE, payloadTooLarge } from "@/lib/route-helpers";
-import { clearSessionCookie, setSessionCookie } from "@/lib/session";
+import {
+  SESSION_COOKIE,
+  clearSessionCookie,
+  clearSessionUserCookie,
+  readSessionUser,
+  setSessionCookie,
+  setSessionUserCookie,
+} from "@/lib/session";
 import { withPublicRoute } from "@/lib/route-pipeline";
 
 /** Ordo's `POST /api/session` success body (docs/miniapp-api.md §4). */
@@ -58,7 +73,49 @@ function errorResponse(code: ApiErrorCode, status: number): NextResponse {
   const res = NextResponse.json({ code }, { status, headers: NO_STORE });
   // A rejected exchange must not leave a stale token in the browser.
   clearSessionCookie(res);
+  clearSessionUserCookie(res);
   return res;
+}
+
+/** A user id as a comparable string, or `null` when it is not one. */
+function normalizeUserId(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value === "string" && value.length > 0) return value;
+  return null;
+}
+
+/**
+ * Best-effort identity from Ordo's `/api/me` body. The contract currently
+ * returns only the balance, but the route is defensive about a profile being
+ * added: the id may be nested (`user.id`) or flat (`user_id`/`id`).
+ */
+function userIdFromMe(me: unknown): string | null {
+  if (me === null || typeof me !== "object") return null;
+  const record = me as Record<string, unknown>;
+  const user = record.user;
+  if (user !== null && typeof user === "object") {
+    const nested = normalizeUserId((user as Record<string, unknown>).id);
+    if (nested !== null) return nested;
+  }
+  return normalizeUserId(record.user_id) ?? normalizeUserId(record.id);
+}
+
+/**
+ * The incoming `initData`'s `user.id`, read only to compare identities.
+ *
+ * It is **not** trusted for authorization: Ordo still verifies the HMAC and
+ * freshness of the whole string before minting a token. A malformed value is
+ * left for Ordo to reject rather than becoming a decision this route makes.
+ */
+function incomingUserId(initData: string): string | null {
+  try {
+    const rawUser = new URLSearchParams(initData).get("user");
+    if (rawUser === null) return null;
+    const parsed = JSON.parse(rawUser) as { id?: unknown };
+    return normalizeUserId(parsed?.id);
+  } catch {
+    return null;
+  }
 }
 
 export const POST = withPublicRoute(
@@ -70,7 +127,7 @@ export const POST = withPublicRoute(
   // header). S-4's byte cap is its too: `req.json()` would buffer a chunked
   // body of any size before the `initData` length check could run.
   { body: { kind: "json" } },
-  async ({ body }) => {
+  async ({ req, body }) => {
     const initData = (body as { initData?: unknown } | null)?.initData;
     if (typeof initData !== "string" || initData.length === 0) {
       return errorResponse("bad_request", 400);
@@ -82,6 +139,59 @@ export const POST = withPublicRoute(
     // not. A 413 must NOT clear the cookie: signing the user out for sending an
     // oversize body is the forced-logout this guard exists to stop.
     if (initData.length > MAX_INIT_DATA_CHARS) return payloadTooLarge();
+
+    // Read the ambient session directly (`readSession` is a pipeline step and
+    // this public route intentionally does not use it). It is only a *hint*
+    // that an account may already be signed in; Ordo remains the authority.
+    const existingToken = req.cookies.get(SESSION_COOKIE)?.value ?? null;
+    const confirmSwitch =
+      (body as { confirmSwitch?: unknown } | null)?.confirmSwitch === true;
+
+    let mustConfirm = false;
+    if (existingToken !== null) {
+      let currentUserId: string | null = null;
+      let sessionAlive = false;
+      try {
+        // Reuse the existing proxy rather than hand-rolling a fetch: it adds
+        // `X-Api-Key` and `Authorization: Bearer <cookie>` exactly like
+        // `GET /api/me`.
+        const me = await ordoFetch<unknown>("/api/me", {
+          session: existingToken,
+        });
+        sessionAlive = true;
+        currentUserId = userIdFromMe(me) ?? readSessionUser(req);
+      } catch (error) {
+        // 401 is the documented "missing/malformed/expired" answer: behave as
+        // today (there is no session to protect). Any other failure means we
+        // could not prove who the old session belongs to, so a *known* incoming
+        // user still needs confirmation rather than being swapped in silently.
+        if (error instanceof OrdoError && error.status === 401) {
+          sessionAlive = false;
+        } else {
+          sessionAlive = true;
+        }
+      }
+
+      if (sessionAlive) {
+        const incoming = incomingUserId(initData);
+        // A missing incoming id is left to Ordo (it rejects `bad_initdata`), so
+        // only compare when both sides have one. A valid Telegram string always
+        // has an integer `user.id`.
+        if (incoming !== null) {
+          mustConfirm = currentUserId === null || currentUserId !== incoming;
+        }
+      }
+    }
+
+    if (mustConfirm && !confirmSwitch) {
+      // Do **not** use `errorResponse`: that clears the cookie. A pending
+      // switch leaves the existing session exactly as it was, and Ordo's
+      // session endpoint is not called.
+      return NextResponse.json(
+        { code: "switch_required" },
+        { status: 409, headers: NO_STORE },
+      );
+    }
 
     let session: OrdoSessionResponse;
     try {
@@ -110,6 +220,11 @@ export const POST = withPublicRoute(
 
     const res = NextResponse.json({ user: session.user }, { headers: NO_STORE });
     setSessionCookie(res, session.token);
+    const newUserId = normalizeUserId(
+      (session.user as { id?: unknown } | null)?.id,
+    );
+    if (newUserId !== null) setSessionUserCookie(res, newUserId);
+    else clearSessionUserCookie(res);
     return res;
   },
 );

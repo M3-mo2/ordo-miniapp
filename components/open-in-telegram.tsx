@@ -1,18 +1,30 @@
-import { Send } from "lucide-react";
+import { ExternalLink, Send } from "lucide-react";
 import { cn } from "cn";
+import { httpsUrl } from "@/lib/url";
+import { Button } from "@/components/ui/button";
 
 /**
- * The `no-telegram` screen (Task 6).
+ * Reads the bot deep link at render time so it is testable. Next inlines
+ * `NEXT_PUBLIC_*` at build time; under vitest/jsdom there is no Next transform,
+ * so `vi.stubEnv` can drive it.
+ */
+function readBotUrl(): string | undefined {
+  const url = process.env.NEXT_PUBLIC_BOT_URL;
+  return url && url.trim().length > 0 ? url : undefined;
+}
+
+/**
+ * The `no-telegram` screen (Task 6; hardened by the session-binding fix).
  *
  * Rendered whenever `window.Telegram.WebApp.initData` is empty, i.e. the page
  * was opened in a plain browser rather than inside the Telegram webview
- * (docs/miniapp-api.md §2 step 1). The plan's off-line safety rule is explicit:
- * the app must show a clear message here and **never a blank screen**.
- *
- * This component is presentational only — it has no props but `className` and no
- * hooks — so it can be reused at any breakpoint of the bootstrap flow.
+ * (docs/miniapp-api.md §2 step 1). No `/api/session` call is made in this state:
+ * there is no real launch to exchange. The screen is explicit about that and
+ * offers the bot link the balance wall already uses.
  */
 export function OpenInTelegram({ className }: { className?: string }) {
+  const botUrl = httpsUrl(readBotUrl());
+
   return (
     <main
       data-testid="open-in-telegram"
@@ -31,6 +43,19 @@ export function OpenInTelegram({ className }: { className?: string }) {
         This Mini App only works inside the Telegram webview. Open it from the
         Ordo bot in Telegram to start chatting.
       </p>
+      {botUrl ? (
+        <Button asChild size="lg" className="w-full max-w-sm">
+          <a
+            data-testid="open-in-telegram-bot"
+            href={botUrl}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            Open in Telegram
+            <ExternalLink aria-hidden="true" />
+          </a>
+        </Button>
+      ) : null}
     </main>
   );
 }
