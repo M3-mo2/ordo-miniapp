@@ -174,6 +174,7 @@ describe("POST /api/conversations/[cid]/messages — media type", () => {
     );
     expect(forwarded.status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    await forwarded.body?.cancel();
   });
 
   it("404s a malformed cid before it ever looks at the media type", async () => {

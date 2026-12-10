@@ -33,8 +33,8 @@ type MessagesBody = {
 };
 
 export const POST = withRoute(
-  { cid: true, body: { kind: "json" } },
-  async ({ req, session, cid, body: parsedValue }) => {
+  { cid: true, body: { kind: "json" }, limit: "turn" },
+  async ({ req, session, cid, body: parsedValue, release: releaseSlot }) => {
     // Forward only the two documented fields (`text`, `upload`); anything else
     // in the body is not part of the contract. An absent, unparsable or
     // non-object body forwards as `{}`; Ordo answers `empty_text`.
@@ -46,7 +46,11 @@ export const POST = withRoute(
     if (typeof incoming.upload === "string") {
       // S-7: the name comes from the user's file picker and we carry it to Ordo
       // with the service key. Refuse anything that is not a single plain name.
-      if (!isSafeUploadName(incoming.upload)) return badUpload();
+      if (!isSafeUploadName(incoming.upload)) {
+        // No stream will be opened, so release the turn slot here.
+        releaseSlot();
+        return badUpload();
+      }
       body.upload = incoming.upload;
     }
 
@@ -54,6 +58,22 @@ export const POST = withRoute(
     // call, so a closed screen stops the turn instead of leaving Ordo
     // generating it.
     const guard = streamGuard(req.signal);
+
+    // S-2: this turn holds the session's single in-flight turn slot until its
+    // stream actually ends. Releasing when the handler returns would count a
+    // live SSE stream as finished and let the same cookie open another one.
+    let released = false;
+    const onClientAbort = () => release();
+    const release = () => {
+      if (released) return;
+      released = true;
+      req.signal.removeEventListener("abort", onClientAbort);
+      guard.dispose();
+      releaseSlot();
+    };
+    // A client abort frees the slot even if nobody cancels the response body.
+    if (req.signal.aborted) release();
+    else req.signal.addEventListener("abort", onClientAbort, { once: true });
 
     let upstream: ReadableStream<Uint8Array>;
     try {
@@ -63,7 +83,7 @@ export const POST = withRoute(
         signal: guard.signal,
       });
     } catch (error) {
-      guard.dispose();
+      release();
       if (guard.timedOut()) {
         // Our own deadline ended the turn before the first frame. 499 would say
         // the client left, which it did not: name the cut, and let the client
@@ -99,7 +119,13 @@ export const POST = withRoute(
       );
     }
 
-    return new Response(releaseOnClose(upstream, guard.dispose), {
+    if (released) {
+      // The client left while the upstream call was being made; there is no
+      // reader for a body, so do not hand one back.
+      return new Response(null, { status: 499 });
+    }
+
+    return new Response(releaseOnClose(upstream, release), {
       status: 200,
       headers: {
         "Content-Type": "text/event-stream",

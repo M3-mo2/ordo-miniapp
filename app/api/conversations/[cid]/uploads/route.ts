@@ -29,8 +29,10 @@ export const POST = withRoute(
   {
     cid: true,
     body: { kind: "multipart", limit: MAX_UPLOAD_BYTES + MAX_MULTIPART_SLACK_BYTES },
+    limit: "upload",
   },
-  async ({ session, cid, body: form }) => {
+  async ({ session, cid, body }) => {
+    const { form, raw, contentType } = body;
     // A body that is not valid multipart cannot be forwarded; an empty form is
     // sent instead so Ordo answers its documented `400 no_file` rather than this
     // route inventing a different failure.
@@ -52,9 +54,13 @@ export const POST = withRoute(
     // an extra one is a body we cannot vouch for, and dropping it silently would
     // hide that from whoever has to debug the upload.
     //
-    // Refusing keeps the body forwarded unchanged (`init: { body: form }`), so
-    // the invariant is simple: what reaches Ordo is exactly what a client sent,
-    // and it carries no file part this route did not look at.
+    // Refusing keeps the body forwarded unchanged, so the invariant is simple:
+    // what reaches Ordo is exactly what a client sent, and it carries no file
+    // part this route did not look at.
+    //
+    // The forwarded body is the capped `Blob` (`raw`) with the original
+    // multipart boundary, not the parsed `FormData`: serialising FormData would
+    // materialise a second full copy of an upload that is already up to 20 MB.
     let uploadParts = 0;
     for (const [name, value] of form.entries()) {
       if (typeof value === "string") continue;
@@ -68,7 +74,10 @@ export const POST = withRoute(
       data = await ordoFetch(`/api/conversations/${cid}/uploads`, {
         method: "POST",
         session,
-        init: { body: form },
+        init:
+          raw === null || contentType === null
+            ? { body: form }
+            : { body: raw, headers: { "content-type": contentType } },
       });
     } catch (error) {
       if (error instanceof OrdoError) {

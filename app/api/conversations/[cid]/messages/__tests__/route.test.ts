@@ -87,10 +87,11 @@ describe("POST /api/conversations/[cid]/messages", () => {
   it("forwards the session, cid and body to Ordo", async () => {
     fetchMock.mockResolvedValueOnce(sseResponse('event: done\ndata: {"reply":"hi"}\n\n'));
 
-    await messagesPost(
+    const res = await messagesPost(
       request("c_9f2a1b", { body: { text: "summarize this", upload: "notes.txt" } }),
       context("c_9f2a1b"),
     );
+    await res.body?.cancel();
 
     const [url, init] = fetchMock.mock.calls.at(-1) ?? [];
     expect(String(url)).toBe(`${ORDO_URL}/api/conversations/c_9f2a1b/messages`);
@@ -116,6 +117,7 @@ describe("POST /api/conversations/[cid]/messages", () => {
     const reader = res.body?.getReader();
     const { value } = (await reader?.read()) ?? {};
     expect(new TextDecoder().decode(value)).toBe(frame);
+    await reader?.cancel();
   });
 
   it("passes through a pre-stream OrdoError (busy 409)", async () => {

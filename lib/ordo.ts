@@ -79,12 +79,38 @@ async function errorFromResponse(res: Response): Promise<OrdoError> {
   return new OrdoError(code, res.status, payload);
 }
 
+/** Default deadline for a non-streaming Ordo call: a few seconds. */
+export const ORDO_JSON_TIMEOUT_FALLBACK_MS = 5_000;
+
+/**
+ * The configured deadline for a non-streaming Ordo call.
+ *
+ * `ordoStream` already carries the client's abort plus a 10-minute stream
+ * deadline. Every JSON proxy would otherwise wait forever if Ordo stalled,
+ * holding a socket and a concurrency slot. Read at call time, like the rest of
+ * the environment here.
+ */
+export function ordoJsonTimeoutMs(): number {
+  const raw = process.env.ORDO_JSON_TIMEOUT_MS;
+  if (raw === undefined) return ORDO_JSON_TIMEOUT_FALLBACK_MS;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : ORDO_JSON_TIMEOUT_FALLBACK_MS;
+}
+
 /**
  * Calls the Ordo API and parses the JSON response.
  *
  * `path` is appended to `ORDO_API_URL` (a leading slash is expected, e.g.
  * `/api/me`). Throws `OrdoError` on a non-2xx response, and a plain `Error`
  * naming the missing variable when the server environment is not configured.
+ *
+ * The whole call (headers, body and response parse) is bounded by
+ * `ORDO_JSON_TIMEOUT_MS`; an abort becomes `OrdoError("error", 504)` so the
+ * route's existing envelope mapping answers `504 {"code":"error"}` without
+ * leaking an internal error. A caller-supplied `init.signal` is combined with
+ * that deadline.
  */
 export async function ordoFetch<T = unknown>(
   path: string,
@@ -96,18 +122,40 @@ export async function ordoFetch<T = unknown>(
   const headers = buildHeaders(apiKey, session, init?.headers);
   if (body !== undefined) headers.set("Content-Type", "application/json");
 
-  const response = await fetch(`${baseUrl}${path}`, {
-    ...init,
-    method: method ?? init?.method ?? "GET",
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : init?.body,
-  });
+  const controller = new AbortController();
+  const callerSignal = init?.signal ?? undefined;
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal !== undefined) {
+    if (callerSignal.aborted) controller.abort();
+    else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
 
-  if (!response.ok) throw await errorFromResponse(response);
+  const timer = setTimeout(() => controller.abort(), ordoJsonTimeoutMs());
+  // `unref` is Node-only; a pending deadline must not hold the process open.
+  const unrefable = timer as unknown as { unref?: () => void };
+  if (typeof unrefable.unref === "function") unrefable.unref();
 
-  // 204/empty bodies (e.g. a route that only signals success) parse to undefined.
-  const text = await response.text();
-  return (text ? JSON.parse(text) : undefined) as T;
+  try {
+    const response = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      method: method ?? init?.method ?? "GET",
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : init?.body,
+      signal: controller.signal,
+    });
+
+    if (!response.ok) throw await errorFromResponse(response);
+
+    // 204/empty bodies (e.g. a route that only signals success) parse to undefined.
+    const text = await response.text();
+    return (text ? JSON.parse(text) : undefined) as T;
+  } catch (error) {
+    if (controller.signal.aborted) throw new OrdoError("error", 504);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  }
 }
 
 /**

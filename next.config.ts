@@ -97,6 +97,10 @@ const CSP_REPORT_ONLY = [
  * 31536000 is Mohamed's call, not a default.
  */
 const SECURITY_HEADERS = [
+  // The full policy stays Report-Only until promotion is measured, but the one
+  // directive that stops a third-party page from framing the app must actually
+  // enforce. `frame-ancestors` in a Report-Only header blocks nothing.
+  { key: "Content-Security-Policy", value: FRAME_ANCESTORS },
   { key: "Content-Security-Policy-Report-Only", value: CSP_REPORT_ONLY },
   // Names the `report-to` target above. Only meaningful with an absolute URL.
   ...(CSP_REPORT_URL === null

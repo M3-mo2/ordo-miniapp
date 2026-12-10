@@ -24,6 +24,120 @@ import { SESSION_COOKIE } from "@/lib/session";
  */
 export const NO_STORE = { "Cache-Control": "no-store" } as const;
 
+// ---------------------------------------------------------------------------
+// S-2 — in-process concurrency limits in front of every key-holding proxy.
+//
+// Per-request caps bound one body; they say nothing about how many run at once.
+// One cookie could open many SSE turns, and each upload buffers its multipart
+// body before Ordo ever answers. This deployment is one replica, so an
+// in-process semaphore is the whole store: no Redis, no new dependency.
+//
+// Two dimensions:
+//   - per session, at most one in-flight turn and one in-flight upload (a turn
+//     and an upload together are fine — Ordo stores a file while a turn runs);
+//   - globally, a configured cap on every proxied request, including the JSON
+//     proxies and `/api/session`.
+//
+// A slot is held across the whole upstream call. A turn is held until its SSE
+// body closes or the client aborts; releasing when the handler returns would
+// count a live stream as done. Every route removes its slot on success, client
+// abort, upstream error and timeout (the pipeline does this for the routes that
+// return after the call; the messages route wraps its stream).
+
+/** Default global cap; override with `ORDO_MAX_CONCURRENT_REQUESTS`. */
+export const MAX_CONCURRENT_REQUESTS_FALLBACK = 64;
+
+/** The configured global cap, read at call time so tests/deploys can change it. */
+export function maxConcurrentRequests(): number {
+  const raw = process.env.ORDO_MAX_CONCURRENT_REQUESTS;
+  if (raw === undefined) return MAX_CONCURRENT_REQUESTS_FALLBACK;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : MAX_CONCURRENT_REQUESTS_FALLBACK;
+}
+
+/** A release function; idempotent, so every exit path may call it. */
+export type ReleaseSlot = () => void;
+
+type SlotKind = "turn" | "upload" | null;
+
+type SlotState = {
+  generation: number;
+  global: number;
+  turns: Map<string, number>;
+  uploads: Map<string, number>;
+};
+
+let slotState: SlotState = {
+  generation: 0,
+  global: 0,
+  turns: new Map(),
+  uploads: new Map(),
+};
+
+function perKind(kind: SlotKind): Map<string, number> | null {
+  if (kind === "turn") return slotState.turns;
+  if (kind === "upload") return slotState.uploads;
+  return null;
+}
+
+/**
+ * Takes a proxy slot, or returns `null` when the request must answer busy.
+ *
+ * `kind` is the per-session class; `null` is a global-only admission (the JSON
+ * proxies and the session exchange). The global cap is checked for every class.
+ */
+export function acquireProxySlot(
+  session: string,
+  kind: SlotKind = null,
+): ReleaseSlot | null {
+  if (slotState.global >= maxConcurrentRequests()) return null;
+
+  const map = perKind(kind);
+  if (map !== null) {
+    const held = map.get(session) ?? 0;
+    if (held >= 1) return null;
+  }
+
+  const generation = slotState.generation;
+  slotState.global += 1;
+  if (map !== null) map.set(session, (map.get(session) ?? 0) + 1);
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    // A test reset starts a new generation; a late release from the previous
+    // test must not decrement the new counters.
+    if (generation !== slotState.generation) return;
+    slotState.global = Math.max(0, slotState.global - 1);
+    if (map !== null) {
+      const held = (map.get(session) ?? 1) - 1;
+      if (held <= 0) map.delete(session);
+      else map.set(session, held);
+    }
+  };
+}
+
+/** The documented `429 { code: "busy" }` refusal (docs/miniapp-api.md §3). */
+export function busy(): NextResponse {
+  return NextResponse.json(
+    { code: "busy" },
+    { status: 429, headers: NO_STORE },
+  );
+}
+
+/** Clears the limiter between tests; a new generation invalidates old slots. */
+export function resetProxySlots(): void {
+  slotState = {
+    generation: slotState.generation + 1,
+    global: 0,
+    turns: new Map(),
+    uploads: new Map(),
+  };
+}
+
 /**
  * The one documented "no session" answer (docs/miniapp-api.md §3): `401
  * { code: "bad_session" }`, uncacheable.
@@ -432,9 +546,23 @@ export function uploadedBytes(form: FormData): number {
   return total;
 }
 
-/** A parsed multipart form, or the 413 that refuses it. */
+/**
+ * A parsed multipart form, or the 413 that refuses it.
+ *
+ * `raw` is the same capped bytes as a `Blob`, carrying the original
+ * `Content-Type` (including the boundary). The upload route forwards this Blob
+ * instead of the `FormData`, so the body is not serialised into a second full
+ * copy just to be thrown at Ordo. `raw` is `null` when there was no usable body
+ * or the bytes did not parse; the route then falls back to the (empty) form so
+ * Ordo still answers its documented `no_file`.
+ */
 export type CappedForm =
-  | { ok: true; form: FormData }
+  | {
+      ok: true;
+      form: FormData;
+      raw: Blob | null;
+      contentType: string | null;
+    }
   | { ok: false; response: NextResponse };
 
 /**
@@ -460,17 +588,25 @@ export async function readFormDataCapped(
   if (!body.ok) return { ok: false, response: body.response };
 
   if (body.bytes === null || contentType === null) {
-    return { ok: true, form: new FormData() };
+    return { ok: true, form: new FormData(), raw: null, contentType };
   }
+  // The Blob wraps the already-capped bytes and keeps the original boundary.
+  // The form is parsed from that Blob for name/size validation; the route then
+  // forwards the Blob itself, so fetch never re-serialises the FormData into a
+  // second in-memory copy.
+  // `readBodyCapped` allocates this array from scratch, so its buffer is the
+  // exact body; the DOM lib only needs the ArrayBuffer-vs-ArrayBufferLike cast.
+  // Do not put the media type on the Blob: `Blob.type` is lower-cased, which
+  // mangles a case-sensitive multipart boundary. The original header is kept on
+  // the parsed Response and on the forwarded request instead.
+  const raw = new Blob([body.bytes.buffer as ArrayBuffer]);
   try {
-    // `Response` wants a `BodyInit`; the array owns its whole buffer, and the
-    // DOM lib types `Uint8Array.buffer` as `ArrayBufferLike`, so say so.
-    const form = await new Response(body.bytes.buffer as ArrayBuffer, {
+    const form = await new Response(raw, {
       headers: { "content-type": contentType },
     }).formData();
-    return { ok: true, form };
+    return { ok: true, form, raw, contentType };
   } catch {
-    return { ok: true, form: new FormData() };
+    return { ok: true, form: new FormData(), raw: null, contentType };
   }
 }
 

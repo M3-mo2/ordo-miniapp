@@ -93,6 +93,15 @@ export const POST = withPublicRoute(
       if (error instanceof OrdoError && PASSTHROUGH_CODES.has(error.code)) {
         return errorResponse(error.code, error.status);
       }
+      // The non-streaming deadline cut the exchange: answer the documented
+      // generic envelope with 504, and do not sign the user out for a slow
+      // upstream. Nothing about the abort is leaked.
+      if (error instanceof OrdoError && error.status === 504) {
+        return NextResponse.json(
+          { code: "error" },
+          { status: 504, headers: NO_STORE },
+        );
+      }
       // Network failure, Ordo 5xx, or a bad service key: a backend problem.
       // Log the cause server-side, tell the client nothing but the generic code.
       console.error("POST /api/session: Ordo session exchange failed", error);

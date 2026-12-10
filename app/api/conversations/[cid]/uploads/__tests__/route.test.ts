@@ -181,20 +181,17 @@ describe("POST /api/conversations/[cid]/uploads", () => {
     const headers = new Headers(init?.headers);
     expect(headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
     expect(headers.get("x-api-key")).toBe(API_KEY);
-    // No pinned content type — the multipart boundary must be left to fetch
-    // (Ruling F7); pinning it would corrupt the body.
-    expect(headers.get("content-type")).toBeNull();
+    // The original boundary rides on the forwarded Blob; fetch must not
+    // re-serialise a FormData into a second full copy (S-2).
+    expect(headers.get("content-type")).toBe(
+      "multipart/form-data; boundary=----ordoUploadBoundary",
+    );
 
-    const body = init?.body as FormData;
-    // The forwarded body is the parsed multipart form. (Brand note: `req.formData()`
-    // yields undici's `FormData`, which is not `instanceof` jsdom's global
-    // `FormData` — the same jsdom/undici split as `File` above — so the shape is
-    // asserted via its API rather than an instanceof.)
-    expect(typeof body.get).toBe("function");
-    const sent = body.get("file");
-    expect(sent).toBeInstanceOf(File);
-    expect((sent as File).name).toBe("notes.txt");
-    expect(await (sent as File).text()).toBe("hello");
+    const body = init?.body as Blob;
+    expect(body).toBeInstanceOf(Blob);
+    const text = await body.text();
+    expect(text).toContain('name="file"; filename="notes.txt"');
+    expect(text).toContain("hello");
   });
 
   it("passes through an unsupported_file_type 400", async () => {
@@ -227,11 +224,11 @@ describe("POST /api/conversations/[cid]/uploads", () => {
 
       expect(res.status).toBe(200);
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      const body = (fetchMock.mock.calls.at(-1)?.[1]?.body ?? {}) as FormData;
-      const sent = body.get("file");
-      expect(sent).toBeInstanceOf(File);
-      expect((sent as File).name).toBe("notes.txt");
-      expect(await (sent as File).text()).toBe("hello");
+      const body = (fetchMock.mock.calls.at(-1)?.[1]?.body ?? {}) as Blob;
+      expect(body).toBeInstanceOf(Blob);
+      const text = await body.text();
+      expect(text).toContain('name="file"; filename="notes.txt"');
+      expect(text).toContain("hello");
     },
   );
 

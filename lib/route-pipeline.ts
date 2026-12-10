@@ -45,7 +45,9 @@ import { NextResponse, type NextRequest } from "next/server";
 import {
   MAX_JSON_BYTES,
   NO_STORE,
+  acquireProxySlot,
   badSession,
+  busy,
   errorBody,
   isMutating,
   readFormDataCapped,
@@ -54,6 +56,7 @@ import {
   rejectNonJsonBody,
   rejectNonMultipartBody,
   rejectOversizedBody,
+  type ReleaseSlot,
 } from "@/lib/route-helpers";
 import { OrdoError } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
@@ -74,11 +77,24 @@ export type MultipartBody = { readonly kind: "multipart"; readonly limit: number
 
 export type BodySpec = NoBody | JsonBody | MultipartBody;
 
+/**
+ * A parsed multipart body: the form for validation, plus the exact capped bytes
+ * that produced it. Forwarding the `Blob` (with its original boundary) avoids
+ * serialising the `FormData` into a second full copy of the upload.
+ */
+export type MultipartPayload = {
+  readonly form: FormData;
+  /** The capped body as a `Blob`, or `null` when there was no usable body. */
+  readonly raw: Blob | null;
+  /** The original `multipart/form-data; boundary=…` header. */
+  readonly contentType: string | null;
+};
+
 /** What a handler receives in `ctx.body`, decided by its own body spec. */
 export type BodyOf<S extends BodySpec> = S extends JsonBody
   ? unknown
   : S extends MultipartBody
-    ? FormData
+    ? MultipartPayload
     : null;
 
 /**
@@ -96,6 +112,12 @@ export type RouteContext<S extends BodySpec, C extends boolean = false> = {
   /** The validated, path-safe id when `cid: true`; otherwise `null`. */
   readonly cid: C extends true ? string : null;
   readonly body: BodyOf<S>;
+  /**
+   * Releases this request's concurrency slot. The pipeline calls it itself for
+   * every route that finishes when its handler returns; a streaming route
+   * (`limit: "turn"`) owns it and must call it when its body closes.
+   */
+  readonly release: ReleaseSlot;
 };
 
 /** What a route asks the pipeline to do, before its handler runs. */
@@ -104,6 +126,12 @@ export type RouteSpec<S extends BodySpec = NoBody, C extends boolean = false> = 
   cid?: C;
   /** What to do with the request body. Defaults to reading nothing. */
   body?: S;
+  /**
+   * Per-session concurrency class. `turn` holds the slot until the handler's
+   * stream closes (the handler calls `ctx.release`); `upload` is released when
+   * the handler returns, like every non-streaming proxy.
+   */
+  limit?: "turn" | "upload";
 };
 
 /** A handler that runs only on an admitted request. */
@@ -147,7 +175,14 @@ async function readBody<S extends BodySpec>(
     if (wrongType !== null) return { ok: false, response: wrongType };
     const capped = await readFormDataCapped(req, spec.limit);
     if (!capped.ok) return { ok: false, response: capped.response };
-    return { ok: true, value: capped.form as BodyOf<S> };
+    return {
+      ok: true,
+      value: {
+        form: capped.form,
+        raw: capped.raw,
+        contentType: capped.contentType,
+      } as BodyOf<S>,
+    };
   }
 
   if (isMutating(req)) {
@@ -159,7 +194,7 @@ async function readBody<S extends BodySpec>(
 
 /** Steps 1–3 plus the body, for both wrappers. */
 async function admit<S extends BodySpec, C extends boolean>(
-  options: { cid?: C; body?: S; auth: boolean },
+  options: { cid?: C; body?: S; auth: boolean; limit?: "turn" | "upload" },
   req: NextRequest,
   args: RouteArgs | undefined,
 ): Promise<
@@ -168,6 +203,7 @@ async function admit<S extends BodySpec, C extends boolean>(
       readonly session: string;
       readonly cid: RouteContext<S, C>["cid"];
       readonly body: BodyOf<S>;
+      readonly release: ReleaseSlot;
     }
   | { readonly ok: false; readonly response: Response }
 > {
@@ -197,9 +233,25 @@ async function admit<S extends BodySpec, C extends boolean>(
     }
   }
 
+  // Admission into the in-process limiter comes before the body is read: a
+  // second turn or upload for the same session is refused without paying for
+  // its body, and the global cap also bounds concurrent body buffering.
+  const release = acquireProxySlot(session, options.limit ?? null);
+  if (release === null) return { ok: false, response: busy() };
+
   // 4 and 5 — media type, then the body read through its cap.
-  const parsed = await readBody(options.body ?? { kind: "none" }, req);
-  if (!parsed.ok) return { ok: false, response: parsed.response };
+  const parsed = await (async () => {
+    try {
+      return await readBody(options.body ?? { kind: "none" }, req);
+    } catch (error) {
+      release();
+      throw error;
+    }
+  })();
+  if (!parsed.ok) {
+    release();
+    return { ok: false, response: parsed.response };
+  }
 
   // The last two casts in the file, and the same species as the two in
   // `readBody`: those helpers are generic over the *runtime* spec, so what they
@@ -211,6 +263,7 @@ async function admit<S extends BodySpec, C extends boolean>(
     session,
     cid: cid as RouteContext<S, C>["cid"],
     body: parsed.value as BodyOf<S>,
+    release,
   };
 }
 
@@ -228,17 +281,32 @@ export function withRoute<S extends BodySpec = NoBody, C extends boolean = false
 ): (req: NextRequest, args?: RouteArgs) => Promise<Response> {
   return async (req, args) => {
     const admitted = await admit(
-      { cid: spec.cid, body: spec.body, auth: true },
+      { cid: spec.cid, body: spec.body, auth: true, limit: spec.limit },
       req,
       args,
     );
     if (!admitted.ok) return admitted.response;
-    return handler({
+    const ctx = {
       req,
       session: admitted.session,
       cid: admitted.cid,
       body: admitted.body,
-    });
+      release: admitted.release,
+    };
+    if (spec.limit === "turn") {
+      // The stream owns the slot; only a thrown handler can strand it here.
+      try {
+        return await handler(ctx);
+      } catch (error) {
+        admitted.release();
+        throw error;
+      }
+    }
+    try {
+      return await handler(ctx);
+    } finally {
+      admitted.release();
+    }
   };
 }
 
@@ -257,16 +325,30 @@ export function withPublicRoute<
 ): (req: NextRequest, args?: RouteArgs) => Promise<Response> {
   return async (req, args) => {
     const admitted = await admit(
-      { cid: spec.cid, body: spec.body, auth: false },
+      { cid: spec.cid, body: spec.body, auth: false, limit: spec.limit },
       req,
       args,
     );
     if (!admitted.ok) return admitted.response;
-    return handler({
+    const ctx = {
       req,
       cid: admitted.cid,
       body: admitted.body,
-    });
+      release: admitted.release,
+    };
+    if (spec.limit === "turn") {
+      try {
+        return await handler(ctx);
+      } catch (error) {
+        admitted.release();
+        throw error;
+      }
+    }
+    try {
+      return await handler(ctx);
+    } finally {
+      admitted.release();
+    }
   };
 }
 

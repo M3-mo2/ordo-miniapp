@@ -259,3 +259,36 @@ describe("ordoStream", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("ordoFetch deadline (S-3)", () => {
+  it("maps a stalled upstream to OrdoError 504 within the deadline", async () => {
+    vi.stubEnv("ORDO_JSON_TIMEOUT_MS", "50");
+    // A stub that only settles when its signal aborts, like a real hung socket.
+    fetchMock.mockImplementationOnce(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        }),
+    );
+
+    await expect(ordoFetch("/api/me", { session: "s" })).rejects.toMatchObject({
+      code: "error",
+      status: 504,
+    });
+  });
+
+  it("still resolves a normal call before the deadline", async () => {
+    vi.stubEnv("ORDO_JSON_TIMEOUT_MS", "5000");
+    fetchMock.mockResolvedValueOnce(jsonResponse({ balance_cents: 1, balance_usd: 0.01 }));
+
+    await expect(ordoFetch("/api/me", { session: "s" })).resolves.toEqual({
+      balance_cents: 1,
+      balance_usd: 0.01,
+    });
+    // The deadline was cleaned up rather than firing later against another call.
+    const signal = fetchMock.mock.calls.at(-1)?.[1]?.signal as AbortSignal | undefined;
+    expect(signal?.aborted).toBe(false);
+  });
+});

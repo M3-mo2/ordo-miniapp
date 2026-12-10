@@ -100,7 +100,7 @@ describe("uploads: the multipart filename", () => {
     const res = await uploadsPost(uploadRequest("50%-off.txt"), context("c1"));
 
     expect(res.status).toBe(200);
-    const uploaded = forwardedForm().get("file");
+    const uploaded = (await forwardedForm()).get("file");
     expect(uploaded).not.toBeNull();
     expect((uploaded as File).name).toBe("50%-off.txt");
   });
@@ -145,14 +145,16 @@ function twoParts(second: { name: string; filename: string }): NextRequest {
 }
 
 /**
- * The multipart body the route actually handed to Ordo. `req.formData()` parses
- * with undici, so the value is undici's `FormData`, not this jsdom realm's — the
- * duck-typed check keeps the assertion honest without pinning the realm.
+ * The multipart body the route actually handed to Ordo. The route forwards the
+ * capped `Blob` (not a re-serialised `FormData`), so parse it here with the
+ * original boundary to assert what Ordo would receive.
  */
-function forwardedForm(): FormData {
-  const sent = fetchMock.mock.calls[0]?.[1]?.body as unknown;
-  expect(typeof (sent as FormData | undefined)?.get).toBe("function");
-  return sent as FormData;
+async function forwardedForm(): Promise<FormData> {
+  const sent = fetchMock.mock.calls[0]?.[1]?.body as Blob;
+  expect(sent).toBeInstanceOf(Blob);
+  return new Response(sent, {
+    headers: { "content-type": `multipart/form-data; boundary=${BOUNDARY}` },
+  }).formData();
 }
 
 describe("uploads: a second file part beside `file`", () => {
@@ -182,7 +184,7 @@ describe("uploads: a second file part beside `file`", () => {
     const res = await uploadsPost(uploadRequest("notes.txt"), context("c1"));
 
     expect(res.status).toBe(200);
-    const sent = forwardedForm();
+    const sent = await forwardedForm();
     expect([...sent.keys()]).toEqual(["file"]);
     const uploaded = sent.get("file");
     expect(uploaded).not.toBeNull();
