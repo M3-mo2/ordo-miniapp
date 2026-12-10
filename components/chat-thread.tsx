@@ -25,7 +25,12 @@ import {
   ConversationEmptyState,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import {
+  Message,
+  MessageContent,
+  MessageResponse,
+  preloadMarkdownRenderer,
+} from "@/components/ai-elements/message";
 import { LiveToolCard } from "@/components/live-tool-card";
 import { MessageActions } from "@/components/message-actions";
 import { SessionTimeline } from "@/components/session-timeline";
@@ -156,6 +161,17 @@ export function ChatThread({
   streaming,
   className,
 }: ChatThreadProps) {
+  // Warm the Markdown chunk as soon as the chat shell is on screen, so the
+  // first reply does not trade its plain-text fallback for formatted Markdown
+  // mid-answer. This is still below the first-load boundary: the chunk is not
+  // requested until the shell has hydrated, and an idle empty chat never needs
+  // it to be interactive.
+  useEffect(() => {
+    void preloadMarkdownRenderer().catch(() => {
+      // The fallback still renders the reply as plain text.
+    });
+  }, []);
+
   return (
     <Conversation data-testid="chat-thread" className={className}>
       <ConversationContent className="gap-5 py-6">
