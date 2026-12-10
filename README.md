@@ -49,6 +49,21 @@ npm run typecheck && npm run test` (see
 Only `NEXT_PUBLIC_BOT_URL` may carry the `NEXT_PUBLIC_` prefix. Never commit a
 real `.env`.
 
+## Security headers
+
+The app sends two CSP headers and the browser enforces their intersection. The
+enforcing `Content-Security-Policy` contains only `frame-ancestors` plus
+`base-uri 'none'`, `form-action 'self'`, `object-src 'none'` and
+`frame-src 'none'` — directives whose failure mode is a blocked navigation or
+plugin, never a broken page. Everything else (`default-src`, `script-src`,
+`style-src`, `connect-src`, `img-src`, `font-src`, `media-src`, `worker-src`,
+`manifest-src`, `upgrade-insecure-requests`) stays
+`Content-Security-Policy-Report-Only` until it can be promoted safely. Promoting
+`script-src` first needs a nonce or hash to replace Next's inline bootstrap, plus
+collected report data (`/api/csp-report`) showing no legitimate violations; only
+then can it be staged up. `X-Content-Type-Options`, `Referrer-Policy`,
+`Permissions-Policy` and a short HSTS max-age are sent alongside.
+
 ## Deploy & rotate
 
 The Mini App runs on **Railway** behind a **Cloudflare** CNAME. The Railway

@@ -11,7 +11,8 @@ import nextConfig from "@/next.config";
  * - no X-Frame-Options, ever: it only has DENY/SAMEORIGIN and Telegram renders
  *   the Mini App in a frame, so adding it breaks the product.
  * - frame-ancestors names Telegram and is delivered by header, never by meta.
- * - frame-ancestors is the one directive sent as an *enforcing* CSP; the rest of
+ * - the enforcing CSP carries exactly the safe set (frame-ancestors plus the
+ *   directives whose worst failure is a blocked navigation/plugin); the rest of
  *   the policy stays Report-Only until promotion is deliberate. A Report-Only
  *   `frame-ancestors` blocks nothing, so the app would be frameable by anyone.
  * - no 'strict-dynamic': it would drop the https://telegram.org allow-list that
@@ -34,35 +35,53 @@ function byKey(list: { key: string; value: string }[], key: string) {
   return list.find((h) => h.key.toLowerCase() === key.toLowerCase())?.value;
 }
 
+function directives(value: string): string[] {
+  return value
+    .split(";")
+    .map((d) => d.trim())
+    .filter((d) => d.length > 0);
+}
+
 describe("security headers", () => {
   it("never sets X-Frame-Options", async () => {
     const list = await headerList();
     expect(byKey(list, "X-Frame-Options")).toBeUndefined();
   });
 
-  it("enforces frame-ancestors while the full policy stays Report-Only", async () => {
+  it("enforces exactly the safe set while the rest stays Report-Only", async () => {
     const list = await headerList();
     const reportOnly = byKey(list, "Content-Security-Policy-Report-Only");
     const enforcing = byKey(list, "Content-Security-Policy");
 
     expect(reportOnly).toBeDefined();
     expect(enforcing).toBeDefined();
-    // Only the framing directive is enforced: promoting the whole policy blind
-    // is the larger change this deliberately does not make.
-    const directives = enforcing!
-      .split(";")
-      .map((d) => d.trim())
-      .filter((d) => d.length > 0);
-    expect(directives).toHaveLength(1);
-    expect(directives[0]).toContain("frame-ancestors");
-    expect(directives[0]).toContain("https://web.telegram.org");
-    expect(directives[0]).toContain("https://*.telegram.org");
-    expect(directives[0]).toContain("'self'");
-    expect(directives[0]).not.toContain("'none'");
+    // Exactly the directives whose failure mode is a blocked navigation or
+    // plugin. If a future edit adds script-src/style-src/etc. here, or drops one
+    // of these protections, this fails on purpose.
+    expect(directives(enforcing!)).toEqual([
+      "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
+      "base-uri 'none'",
+      "form-action 'self'",
+      "object-src 'none'",
+      "frame-src 'none'",
+    ]);
+
+    // The split is a split: the enforced directives must not also live in the
+    // Report-Only header, or the report stream stops showing their violations.
+    const reportOnlyNames = directives(reportOnly!).map((d) => d.split(" ")[0]);
+    for (const name of [
+      "frame-ancestors",
+      "base-uri",
+      "form-action",
+      "object-src",
+      "frame-src",
+    ]) {
+      expect(reportOnlyNames).not.toContain(name);
+    }
   });
 
   it("keeps Telegram in frame-ancestors and our own origin too", async () => {
-    const csp = byKey(await headerList(), "Content-Security-Policy-Report-Only")!;
+    const csp = byKey(await headerList(), "Content-Security-Policy")!;
     const frameAncestors = csp
       .split(";")
       .map((d) => d.trim())
@@ -92,15 +111,18 @@ describe("security headers", () => {
   });
 
   it("pins the directives that remove an exfiltration channel", async () => {
-    const csp = byKey(await headerList(), "Content-Security-Policy-Report-Only")!;
-    const directives = csp.split(";").map((d) => d.trim());
+    const list = await headerList();
+    const enforced = directives(byKey(list, "Content-Security-Policy")!);
+    const reportOnly = directives(
+      byKey(list, "Content-Security-Policy-Report-Only")!,
+    );
 
-    expect(directives).toContain("connect-src 'self'");
-    expect(directives).toContain("object-src 'none'");
-    expect(directives).toContain("base-uri 'none'");
-    expect(directives).toContain("form-action 'self'");
-    expect(directives).toContain("frame-src 'none'");
-    expect(directives).toContain("default-src 'self'");
+    expect(reportOnly).toContain("connect-src 'self'");
+    expect(reportOnly).toContain("default-src 'self'");
+    expect(enforced).toContain("object-src 'none'");
+    expect(enforced).toContain("base-uri 'none'");
+    expect(enforced).toContain("form-action 'self'");
+    expect(enforced).toContain("frame-src 'none'");
   });
 
   it("keeps img-src to our own origin only", async () => {
@@ -117,11 +139,14 @@ describe("security headers", () => {
     expect(imgSrc).toBe("img-src 'self'");
   });
 
-  it("sends the nosniff and referrer headers", async () => {
+  it("sends the nosniff, referrer and permissions headers", async () => {
     const list = await headerList();
     expect(byKey(list, "X-Content-Type-Options")).toBe("nosniff");
     expect(byKey(list, "Referrer-Policy")).toBe(
       "strict-origin-when-cross-origin",
+    );
+    expect(byKey(list, "Permissions-Policy")).toBe(
+      "camera=(), microphone=(), geolocation=(), usb=()",
     );
   });
 
