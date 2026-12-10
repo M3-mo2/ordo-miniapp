@@ -1,6 +1,9 @@
 import { cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { MessageResponse } from "@/components/ai-elements/message";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  MessageResponse,
+  preloadMarkdownRenderer,
+} from "@/components/ai-elements/message";
 
 // The markdown security story rests on Streamdown's DEFAULTS (hast-util-sanitize
 // for `src`/`href`, linkSafety on) plus our own `components` override in
@@ -24,6 +27,12 @@ import { MessageResponse } from "@/components/ai-elements/message";
 // afterEach exists). Every rendered tree would otherwise stay attached to
 // document.body for the rest of this file.
 afterEach(() => cleanup());
+
+// These pin the security outcome of the real renderer, so wait for the lazy
+// Markdown chunk once instead of making every case race the first download.
+beforeAll(async () => {
+  await preloadMarkdownRenderer();
+});
 
 const GOOD = "https://cdn.example.test/a.png";
 const GOOD_IMG = `![ok](${GOOD})`;

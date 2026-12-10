@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChatThread } from "@/components/chat-thread";
+import { preloadMarkdownRenderer } from "@/components/ai-elements/message";
 import { Composer } from "@/components/composer";
 import type { ChatMessage } from "@/lib/types";
 
@@ -15,6 +16,12 @@ import type { ChatMessage } from "@/lib/types";
 
 afterEach(() => {
   cleanup();
+});
+
+// The Markdown engine is lazy now; load it once so these presentational tests
+// exercise the real renderer rather than racing its first chunk.
+beforeAll(async () => {
+  await preloadMarkdownRenderer();
 });
 
 const THREAD: ChatMessage[] = [
