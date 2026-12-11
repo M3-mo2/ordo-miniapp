@@ -8,6 +8,7 @@ wallet, same subscription gate.
 - **Stack:** Next.js (App Router) + TypeScript, Tailwind CSS v4, shadcn/ui,
   Inter (`next/font`), Vitest + Testing Library (jsdom).
 - **Design:** always dark — near-black background, white text, blue accent.
+- **Errors:** render failures show an Arabic retry screen with a small `digest` (never `error.message`); unknown routes show a not-found page linking home.
 - The browser never calls Ordo directly; Next.js route handlers call Ordo
   server-to-server with the service key.
 
