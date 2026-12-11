@@ -278,12 +278,14 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/*
+ * Safe-area insets. This file is unlayered CSS, so it **beats Tailwind
+ * utilities**: a class here that sets `padding` will silently cancel `p-2` on
+ * the same element. Only apply these to elements that carry no padding
+ * utilities of their own, or write the inset into a Tailwind arbitrary value
+ * (`pb-[calc(0.5rem+env(safe-area-inset-bottom))]`) instead.
+ */
 .safe-inline {
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
-}
-
-/* The composer already has a base `p-2`; keep it and add the inset on top. */
-.composer-safe-bottom {
-  padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
 }
