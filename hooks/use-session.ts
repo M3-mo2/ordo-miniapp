@@ -200,6 +200,26 @@ function applyTelegramChrome(webApp: TelegramWebApp | undefined): void {
 }
 
 /**
+ * Applies the launch-time viewport fixes, right after `ready()`.
+ *
+ * - `expand()` when the client did not already open the Mini App expanded
+ *   (`isExpanded === false/undefined`). On web.telegram.org this is what turns
+ *   the partial-height window into the full thread.
+ * - `disableVerticalSwipes()` when the client provides it (Bot API 7.7+), so an
+ *   upward drag scrolls the conversation instead of minimizing the app on iOS.
+ *
+ * Every method is optional: a plain browser tab has no `window.Telegram`, and
+ * older clients expose only a subset. Deliberately never calls
+ * `enableVerticalSwipes` on teardown — that would re-enable the gesture while
+ * the Mini App is still open.
+ */
+function applyTelegramViewport(webApp: TelegramWebApp | undefined): void {
+  if (!webApp) return;
+  if (webApp.isExpanded !== true) webApp.expand?.();
+  webApp.disableVerticalSwipes?.();
+}
+
+/**
  * Waits for the Telegram webview to expose `initData`, polling up to
  * `INIT_DATA_TIMEOUT_MS`. Resolves the string once present, or `""` if it never
  * appears (a plain browser tab, or Telegram never attached its script). On
@@ -217,6 +237,7 @@ export async function waitForInitData(
     if (initData) {
       applyTelegramChrome(webApp);
       webApp?.ready?.();
+      applyTelegramViewport(webApp);
       return initData;
     }
     if (Date.now() >= deadline) return "";

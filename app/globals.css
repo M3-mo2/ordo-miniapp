@@ -261,3 +261,29 @@
     cursor: not-allowed;
   }
 }
+
+/*
+ * Telegram safe areas (iPhone notch / home indicator).
+ *
+ * Deliberately plain, unlayered CSS so it beats the utilities layer (`p-2`,
+ * `py-3`, …). The `0px` fallback means a non-Telegram browser computes exactly
+ * the same padding as before — only a client that actually reports an inset
+ * changes. Kept off `<body>` so the app's own canvas still fills the screen.
+ */
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.safe-inline {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* The composer already has a base `p-2`; keep it and add the inset on top. */
+.composer-safe-bottom {
+  padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
+}

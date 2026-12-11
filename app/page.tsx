@@ -32,6 +32,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useChatStream } from "@/hooks/use-chat-stream";
 import { useConversations } from "@/hooks/use-conversations";
 import { useBootstrap, type BootstrapState } from "@/hooks/use-session";
+import { useTelegramViewport } from "@/hooks/use-telegram-viewport";
 import {
   BLOCKED_COPY,
   bootstrapErrorCopy,
@@ -128,6 +129,9 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   } = useConversations();
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  // Telegram's stable viewport height (null outside Telegram / before the SDK
+  // attaches). Sizing the shell from it keeps a desktop resize in sync.
+  const viewportStableHeight = useTelegramViewport();
 
   // Fix round 1 (Task 12 review I1): a conversation-scoped reset token for the
   // composer. The composer holds the pending-upload *filename*, which exists
@@ -312,6 +316,39 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     setMessages([]);
   }, [cancel, resetPendingUpload, setMessages]);
 
+  /**
+   * Telegram's native back button: close the open conversation and reveal the
+   * conversation list (the sidebar). Clearing `currentId` also hides the
+   * button again, so the list is not a "back" destination.
+   */
+  const returnToList = useCallback(() => {
+    ++selectionGenRef.current;
+    resetPendingUpload();
+    cancel();
+    setCurrentId(null);
+    setMessages([]);
+    setSidebarOpen(true);
+  }, [cancel, resetPendingUpload, setMessages]);
+
+  // Show the native back button only while a conversation is open. Every method
+  // is optional: a plain browser tab has no `BackButton`, and older clients may
+  // expose only `show`/`hide`.
+  useEffect(() => {
+    const backButton = window.Telegram?.WebApp?.BackButton;
+    if (!backButton) return;
+    if (currentId) backButton.show?.();
+    else backButton.hide?.();
+  }, [currentId]);
+
+  // Wire the tap to `returnToList` once, unsubscribing on unmount. Registered
+  // separately from visibility so show/hide churn never re-registers it.
+  useEffect(() => {
+    const backButton = window.Telegram?.WebApp?.BackButton;
+    if (!backButton?.onClick) return;
+    backButton.onClick(returnToList);
+    return () => backButton.offClick?.(returnToList);
+  }, [returnToList]);
+
   // A live pre-chat failure from a send routes to the matching screen. The
   // bootstrap re-evaluation resolves the exact next state (`no_balance` ->
   // balance wall, `not_subscribed` -> gate, `bad_session` -> one re-exchange).
@@ -351,6 +388,14 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     <main
       data-testid="chat-shell"
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+      style={
+        viewportStableHeight !== null && viewportStableHeight > 0
+          ? // `flex-none` (not just `height`) because `flex-1` sets a 0% basis
+            // that would otherwise ignore the explicit height inside the body's
+            // flex column.
+            { height: viewportStableHeight, flex: "0 0 auto" }
+          : undefined
+      }
     >
       <TopBar
         title={title}

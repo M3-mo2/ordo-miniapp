@@ -140,7 +140,7 @@ export function Sidebar({
         role="dialog"
         aria-modal="true"
         aria-label="Conversations"
-        className="relative flex h-full w-80 max-w-[85%] flex-col overflow-hidden border-r border-border bg-background/95 shadow-2xl backdrop-blur-xl animate-in slide-in-from-left duration-300"
+        className="safe-top safe-bottom safe-inline relative flex h-full w-80 max-w-[85%] flex-col overflow-hidden border-r border-border bg-background/95 shadow-2xl backdrop-blur-xl animate-in slide-in-from-left duration-300"
         onClick={(event) => event.stopPropagation()}
       >
         <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
