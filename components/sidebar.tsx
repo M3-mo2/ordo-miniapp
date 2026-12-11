@@ -21,7 +21,7 @@
 // never reach the backdrop. `role="dialog"` + `aria-modal="true"` name the
 // sheet for screen readers.
 
-import { ArrowUpRight, MessageSquarePlus, Plus, X } from "lucide-react";
+import { MessageSquarePlus, Plus, X } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import type { Conversation } from "@/lib/types";
@@ -86,11 +86,32 @@ type SidebarProps = {
   className?: string;
 };
 
+/** Buckets a newest-first list by age so the sheet reads as sections, not a wall. */
+export function groupByAge(
+  ordered: Conversation[],
+  now: number = Date.now(),
+): { label: string; items: Conversation[] }[] {
+  const DAY = 86_400_000;
+  const buckets: { label: string; items: Conversation[] }[] = [
+    { label: "Today", items: [] },
+    { label: "Previous 7 days", items: [] },
+    { label: "Earlier", items: [] },
+  ];
+  for (const conversation of ordered) {
+    const then = Date.parse(conversation.updated_at);
+    // An unparsable date is treated as old rather than dropped.
+    const age = Number.isNaN(then) ? Infinity : now - then;
+    const bucket = age < DAY ? 0 : age < 7 * DAY ? 1 : 2;
+    buckets[bucket].items.push(conversation);
+  }
+  return buckets.filter((bucket) => bucket.items.length > 0);
+}
+
 /**
  * The conversations overlay: a dimmed chat behind a sliding panel with a
- * header, a `+ New` action, and a scrollable list of conversation rows. Each
- * row shows the title and a relative time from `updated_at`; the current
- * conversation is marked with `aria-current="true"`.
+ * header, a `+ New` action, and a scrollable list of conversation rows grouped
+ * by age. Each row shows the title and a relative time from `updated_at`; the
+ * current conversation is marked with `aria-current="true"`.
  */
 export function Sidebar({
   conversations,
@@ -109,6 +130,7 @@ export function Sidebar({
   const ordered = [...conversations].sort(
     (a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at),
   );
+  const groups = groupByAge(ordered);
 
   function handleSelect(id: string) {
     onSelect(id);
@@ -140,95 +162,117 @@ export function Sidebar({
         role="dialog"
         aria-modal="true"
         aria-label="Conversations"
-        className="safe-top safe-bottom safe-inline relative flex h-full w-80 max-w-[85%] flex-col overflow-hidden border-r border-border bg-background/95 shadow-2xl backdrop-blur-xl animate-in slide-in-from-left duration-300"
+        className="safe-top safe-bottom safe-inline relative flex h-full w-80 max-w-[85%] flex-col overflow-hidden border-r border-white/10 bg-[#070707]/[0.98] shadow-[8px_0_40px_-12px_rgba(0,0,0,0.9)] backdrop-blur-xl animate-in slide-in-from-left duration-300"
         onClick={(event) => event.stopPropagation()}
       >
-        <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold tracking-tight text-foreground">
-            Conversations
-          </h2>
+        <header className="flex items-center justify-between gap-2 px-4 pb-3 pt-4">
+          <div className="flex items-baseline gap-2">
+            <h2 className="text-base font-semibold tracking-tight text-foreground">
+              Chats
+            </h2>
+            <span
+              data-testid="sidebar-count"
+              className="text-xs tabular-nums text-white/30"
+            >
+              {ordered.length}
+            </span>
+          </div>
           <Button
             type="button"
             variant="ghost"
-            size="icon"
+            size="icon-sm"
             aria-label="Close conversations"
+            className="rounded-full text-white/50 hover:bg-white/10 hover:text-white"
             onClick={onClose}
           >
             <X aria-hidden="true" />
           </Button>
         </header>
 
-        <div className="border-b border-border p-3">
-          <Button
+        <div className="px-3 pb-3">
+          <button
             type="button"
             data-testid="sidebar-new"
-            variant="outline"
-            className="w-full justify-start"
             onClick={handleNew}
+            className="group flex w-full items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2.5 text-sm font-medium text-white/90 transition-[background-color,border-color,transform] duration-150 hover:border-white/20 hover:bg-white/[0.08] active:scale-[0.99]"
           >
-            <Plus aria-hidden="true" />
-            New
-          </Button>
+            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/25">
+              <Plus className="size-3.5" aria-hidden="true" />
+            </span>
+            New chat
+          </button>
         </div>
 
         <nav
           aria-label="Conversation history"
-          className="flex-1 overflow-y-auto p-2"
+          className="flex-1 overflow-y-auto px-2 pb-4"
         >
           {ordered.length === 0 ? (
             <div
               data-testid="sidebar-empty"
-              className="flex flex-col items-center gap-2 px-4 py-10 text-center"
+              className="flex flex-col items-center gap-3 px-6 py-12 text-center"
             >
-              <MessageSquarePlus
-                className="size-6 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <p className="text-sm font-medium text-foreground">
-                No conversations yet
-              </p>
-              <p className="text-xs text-muted-foreground">
-                Tap New to start your first chat.
-              </p>
+              <span className="flex size-12 items-center justify-center rounded-2xl bg-white/[0.04] text-white/40 ring-1 ring-white/10">
+                <MessageSquarePlus className="size-5" aria-hidden="true" />
+              </span>
+              <div className="flex flex-col gap-1">
+                <p className="text-sm font-medium text-foreground">
+                  No conversations yet
+                </p>
+                <p className="text-xs leading-relaxed text-white/40">
+                  Tap New chat to start your first one.
+                </p>
+              </div>
             </div>
           ) : (
-            <ul className="flex flex-col gap-0.5">
-              {ordered.map((conversation) => {
-                const isCurrent = conversation.id === currentId;
-                return (
-                  <li key={conversation.id}>
-                    <button
-                      type="button"
-                      data-testid="sidebar-conversation"
-                      aria-current={isCurrent ? "true" : undefined}
-                      onClick={() => handleSelect(conversation.id)}
-                      className={cn(
-                        "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-muted",
-                        isCurrent && "bg-amber-500/10",
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          "min-w-0 flex-1 truncate text-sm font-medium",
-                          isCurrent ? "text-amber-500" : "text-foreground",
-                        )}
-                      >
-                        {conversation.title}
-                      </span>
-                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                        {formatRelativeTime(conversation.updated_at)}
-                      </span>
-                      {isCurrent ? (
-                        <ArrowUpRight
-                          className="size-3.5 shrink-0 text-amber-500"
-                          aria-hidden="true"
-                        />
-                      ) : null}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            groups.map((group) => (
+              <div key={group.label}>
+                <p className="px-3 pb-1.5 pt-3 text-[11px] font-medium uppercase tracking-wider text-white/30">
+                  {group.label}
+                </p>
+                <ul className="flex flex-col gap-1">
+                  {group.items.map((conversation) => {
+                    const isCurrent = conversation.id === currentId;
+                    return (
+                      <li key={conversation.id}>
+                        <button
+                          type="button"
+                          data-testid="sidebar-conversation"
+                          aria-current={isCurrent ? "true" : undefined}
+                          onClick={() => handleSelect(conversation.id)}
+                          className={cn(
+                            "group relative flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left transition-colors duration-150",
+                            isCurrent
+                              ? "bg-amber-500/[0.10] ring-1 ring-inset ring-amber-500/25"
+                              : "hover:bg-white/[0.05]",
+                          )}
+                        >
+                          {isCurrent ? (
+                            <span
+                              aria-hidden="true"
+                              className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-r-full bg-amber-500"
+                            />
+                          ) : null}
+                          <span
+                            className={cn(
+                              "min-w-0 flex-1 truncate text-sm",
+                              isCurrent
+                                ? "font-semibold text-white"
+                                : "font-medium text-white/75 group-hover:text-white",
+                            )}
+                          >
+                            {conversation.title}
+                          </span>
+                          <span className="shrink-0 text-[11px] tabular-nums text-white/30">
+                            {formatRelativeTime(conversation.updated_at)}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))
           )}
         </nav>
       </div>
