@@ -33,6 +33,7 @@ import {
 } from "@/components/ai-elements/message";
 import { LiveToolCard } from "@/components/live-tool-card";
 import { MessageActions } from "@/components/message-actions";
+import { MessageAttachments } from "@/components/message-attachments";
 import { SessionTimeline } from "@/components/session-timeline";
 import { ThinkingPanel } from "@/components/thinking-panel";
 import { TypingIndicator } from "@/components/typing-indicator";
@@ -58,6 +59,8 @@ type ChatThreadProps = {
    * keep working.
    */
   liveTools?: readonly LiveTool[];
+  /** The conversation these messages belong to, used to link file attachments. */
+  conversationId?: string | null;
   /** True while a stream is open (shows the typing indicator). */
   streaming: boolean;
   className?: string;
@@ -154,6 +157,7 @@ const EMPTY_LIVE_TOOLS: readonly LiveTool[] = [];
 
 type MessageRowProps = {
   message: ChatMessage;
+  conversationId?: string | null;
   /** True for the newest message: the only row that can be live. */
   isLast: boolean;
   streaming: boolean;
@@ -170,6 +174,7 @@ type MessageRowProps = {
  */
 const MessageRow = memo(function MessageRow({
   message,
+  conversationId,
   isLast,
   streaming,
   thinking,
@@ -230,6 +235,11 @@ const MessageRow = memo(function MessageRow({
           )}
         </MessageContent>
       )}
+      <MessageAttachments
+        attachments={message.attachments}
+        conversationId={conversationId}
+        className={isUser ? "ml-auto justify-end" : undefined}
+      />
     </Message>
   );
 });
@@ -242,6 +252,7 @@ export function ChatThread({
   messages,
   thinking = "",
   liveTools = EMPTY_LIVE_TOOLS,
+  conversationId = null,
   streaming,
   className,
 }: ChatThreadProps) {
@@ -278,6 +289,7 @@ export function ChatThread({
             <MessageRow
               key={index}
               message={message}
+              conversationId={conversationId}
               isLast={isLast}
               streaming={streaming}
               thinking={isLast ? thinking : ""}

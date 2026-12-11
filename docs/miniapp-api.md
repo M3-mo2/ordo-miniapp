@@ -386,6 +386,19 @@ Meta plus stored message history for one conversation (for switching/rendering).
   raw `role:"tool"` entry. Rows that are not tools (`user`, `assistant`) are
   returned as stored (`{"role", "content"}`, plus `tool_calls` on an assistant
   row when present).
+  An assistant message may also carry `attachments`, the files that message
+  produced or worked on (see `GET /api/conversations/{cid}/files/{filename}`):
+
+  ```json
+  {
+    "role": "assistant",
+    "content": "Done — the report is attached.",
+    "attachments": [{ "filename": "report.pdf" }]
+  }
+  ```
+
+  Only `filename` is part of the presentation contract; any other fields in an
+  attachment object are opaque metadata that the Mini App must not rely on.
 
 ---
 
@@ -475,6 +488,37 @@ next `messages` call. This route does **not** contact the model.
     request text.
   - Filename rules are in §6; the returned name may differ from the sent name
     (see "unique naming" there) — always use the returned value.
+
+---
+
+### `GET /api/conversations/{cid}/files/{filename}`
+
+Download a file already stored in the conversation's workspace — either one the
+user uploaded through `POST .../uploads` or one the assistant produced. The
+filename is the one returned by the uploads route or carried in a stored
+message's `attachments[i].filename`.
+
+- **Auth:** `X-Api-Key` + bearer.
+- **Success:** `200` with the raw file bytes.
+  - `Content-Type` is `application/zip` for a bundle, otherwise a media type
+    guessed from the filename.
+  - `Content-Length` describes the bytes sent.
+  - The Mini App BFF adds `Content-Disposition: attachment; filename="…"` and
+    `Cache-Control: no-store`; the Ordo response itself is the raw file.
+- **Errors:** `401 bad_api_key`, `401 bad_session`, `403 banned`, and — for every
+  other failure — **`404 not_found`**. That includes a conversation the caller
+  does not own, a filename that is not referenced by the conversation history,
+  and a name that is not a bare, safe filename. The route deliberately reports
+  all of them the same way so it cannot be used to probe for files or foreign
+  conversations.
+- **Notes:**
+  - There is **no gate and no balance check**: reading back a file you already
+    own works even when the wallet is empty.
+  - The filename is a single path segment. The Mini App BFF rejects values
+    containing `/`, `\`, `..`, a NUL, or a percent-escape that changes the name
+    (with `404 not_found`) before forwarding it to Ordo.
+  - The BFF streams the response body rather than buffering it, so a bundle can
+    be tens of megabytes without being held in the Mini App process.
 
 ---
 
