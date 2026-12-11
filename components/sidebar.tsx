@@ -172,7 +172,7 @@ export function Sidebar({
             </h2>
             <span
               data-testid="sidebar-count"
-              className="text-xs tabular-nums text-white/45"
+              className="text-xs tabular-nums text-white/50"
             >
               {ordered.length}
             </span>
@@ -189,14 +189,14 @@ export function Sidebar({
           </Button>
         </header>
 
-        <div className="px-3 pb-1">
+        <div className="px-2 pb-2">
           <button
             type="button"
             data-testid="sidebar-new"
             onClick={handleNew}
             className="group flex w-full items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 py-2.5 text-sm font-medium text-white/90 transition-[background-color,border-color,transform] duration-150 hover:border-white/20 hover:bg-white/[0.08] active:scale-[0.99]"
           >
-            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/25">
+            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/35">
               <Plus className="size-3.5" aria-hidden="true" />
             </span>
             New chat
@@ -205,7 +205,7 @@ export function Sidebar({
 
         <nav
           aria-label="Conversation history"
-          className="flex-1 overflow-y-auto px-2 pb-4"
+          className="flex-1 overflow-y-auto px-2 pb-4 [scrollbar-color:rgba(255,255,255,0.18)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-white/20 [&::-webkit-scrollbar-track]:bg-transparent"
         >
           {ordered.length === 0 ? (
             <div
@@ -227,7 +227,7 @@ export function Sidebar({
           ) : (
             groups.map((group) => (
               <div key={group.label}>
-                <p className="px-3 pb-1.5 pt-2 text-[11px] font-medium uppercase tracking-wider text-white/40">
+                <p className="px-3 pb-1.5 pt-2.5 text-[11px] font-medium uppercase tracking-wider text-white/45">
                   {group.label}
                 </p>
                 <ul className="flex flex-col gap-1">
@@ -263,7 +263,7 @@ export function Sidebar({
                           >
                             {conversation.title}
                           </span>
-                          <span className="shrink-0 text-[11px] tabular-nums text-white/45">
+                          <span className="shrink-0 text-[11px] tabular-nums text-white/50">
                             {formatRelativeTime(conversation.updated_at)}
                           </span>
                         </button>
