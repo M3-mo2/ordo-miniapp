@@ -1,0 +1,49 @@
+zerops:
+  - setup: miniapp
+    build:
+      # package.json requires Node >= 24 < 25.
+      base: nodejs@24
+      buildCommands:
+        - npm ci
+        # `output: "standalone"` (next.config.ts) emits a self-contained server,
+        # but Next does not copy `public/` or the static chunks into it — do it
+        # here, or the deployed app serves HTML with no CSS/JS.
+        - npm run build
+        - cp -r public .next/standalone/public
+        - cp -r .next/static .next/standalone/.next/static
+      # Ship only the standalone bundle (~70 MB) instead of the whole repo plus
+      # node_modules (~350 MB). Never .git.
+      deployFiles:
+        - .next/standalone
+      envVariables:
+        NODE_ENV: production
+        NEXT_TELEMETRY_DISABLED: "1"
+    run:
+      base: nodejs@24
+      # `exec` so SIGTERM reaches node and the container stops cleanly.
+      start: sh -c 'exec node .next/standalone/server.js'
+      ports:
+        - port: 3000
+          http: true
+      envVariables:
+        NODE_ENV: production
+        PORT: "3000"
+        HOSTNAME: 0.0.0.0
+        # Reaches the Ordo API over Zerops' private network: the API service
+        # does not need a public port at all. Set the real hostname in the UI.
+        ORDO_API_URL: http://ordoapi:8000
+        # ORDO_API_KEY and APP_ORIGIN are secrets/deployment-specific — set them
+        # in the Zerops UI, never here. APP_ORIGIN must equal the URL users see
+        # (the Worker's URL once Cloudflare fronts this service).
+      healthCheck:
+        # Liveness: 200 without touching Ordo.
+        httpGet:
+          port: 3000
+          path: /api/health
+        failureTimeout: "120s"
+      readinessCheck:
+        # Readiness: 503 unless APP_ORIGIN and ORDO_API_URL are set.
+        httpGet:
+          port: 3000
+          path: /api/ready
+        failureTimeout: "120s"
