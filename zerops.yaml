@@ -9,41 +9,48 @@ zerops:
         # but Next does not copy `public/` or the static chunks into it — do it
         # here, or the deployed app serves HTML with no CSS/JS.
         - npm run build
-        - cp -r public .next/standalone/public
-        - cp -r .next/static .next/standalone/.next/static
-      # Ship only the standalone bundle (~70 MB) instead of the whole repo plus
-      # node_modules (~350 MB). Never .git.
+        # Collect the bundle into a plain (non dot-prefixed) directory: Zerops
+        # deploys paths as given, and a hidden path is an avoidable risk.
+        - mkdir -p app
+        - cp -r .next/standalone/. app/
+        - cp -r public app/public
+        - cp -r .next/static app/.next/static
+      # Ship only the standalone bundle (~40 MB) instead of the whole repo plus
+      # node_modules (~340 MB). Never .git.
       deployFiles:
-        - .next/standalone
+        - app/
       envVariables:
-        NODE_ENV: production
+        # NODE_ENV must NOT be set here: `npm ci` omits devDependencies when the
+        # build runs with NODE_ENV=production, and Tailwind/TypeScript/eslint live
+        # there — the build dies with "Cannot find module '@tailwindcss/turbopack'".
         NEXT_TELEMETRY_DISABLED: "1"
+        # NEXT_PUBLIC_* is inlined by Next **at build time**. Setting it only as a
+        # runtime env leaves it `undefined` in the browser (the "open in Telegram"
+        # button silently disappears) and no restart can fix that. Change this line
+        # when the deployment's bot changes, then redeploy.
+        NEXT_PUBLIC_BOT_URL: https://t.me/DemoStarTest_Bot
     run:
       base: nodejs@24
       # `exec` so SIGTERM reaches node and the container stops cleanly.
-      start: sh -c 'exec node .next/standalone/server.js'
+      start: sh -c 'exec node app/server.js'
       ports:
         - port: 3000
-          http: true
+          httpSupport: true
       envVariables:
         NODE_ENV: production
         PORT: "3000"
-        HOSTNAME: 0.0.0.0
-        # Reaches the Ordo API over Zerops' private network: the API service
-        # does not need a public port at all. Set the real hostname in the UI.
-        ORDO_API_URL: http://ordoapi:8000
-        # ORDO_API_KEY and APP_ORIGIN are secrets/deployment-specific — set them
-        # in the Zerops UI, never here. APP_ORIGIN must equal the URL users see
-        # (the Worker's URL once Cloudflare fronts this service).
+        # Reaches the Ordo API over Zerops' private network: the API service needs
+        # no public port at all. The value must match the `ordoapi` service name.
+        ORDO_API_URL: http://ordoapi:8080
+        # APP_ORIGIN and ORDO_API_KEY are deployment-specific secrets/values: set
+        # them in the Zerops UI (REST API), never here. APP_ORIGIN must equal the
+        # URL users see — the Zerops subdomain today, the Worker later.
       healthCheck:
         # Liveness: 200 without touching Ordo.
         httpGet:
           port: 3000
           path: /api/health
         failureTimeout: "120s"
-      readinessCheck:
-        # Readiness: 503 unless APP_ORIGIN and ORDO_API_URL are set.
-        httpGet:
-          port: 3000
-          path: /api/ready
-        failureTimeout: "120s"
+      # No readinessCheck yet: /api/ready returns 503 until APP_ORIGIN is set, and
+      # a failing readiness probe makes the first deploy of a fresh service look
+      # failed. Add it back once APP_ORIGIN carries the public URL.
