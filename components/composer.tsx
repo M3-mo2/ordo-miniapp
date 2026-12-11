@@ -183,7 +183,16 @@ export function Composer({
         submit();
       }}
       className={cn(
-        "composer-safe-bottom safe-inline shrink-0 border-t border-border bg-background p-2 sm:p-3",
+        // Padding lives here as layered utilities (not the unlayered
+        // `.safe-inline` class): an unlayered rule beats Tailwind utilities, so
+        // `.safe-inline` was resetting the horizontal padding to
+        // `env(safe-area-inset-*)` = 0px on a phone — the input sat flush
+        // against both screen edges. 12px (16px from `sm`) plus the inset.
+        "shrink-0 border-t border-border bg-background",
+        "pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))]",
+        "pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))]",
+        "sm:pt-3 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]",
+        "sm:pl-[calc(1rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1rem+env(safe-area-inset-right,0px))]",
         className,
       )}
     >
