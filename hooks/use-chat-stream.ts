@@ -46,6 +46,17 @@ import type { ChatMessage } from "@/lib/types";
 /** Fallback code for a call that never produced a `{ code }` envelope. */
 const GENERIC_ERROR = "error";
 
+/**
+ * The silence watchdog's thresholds, in milliseconds. A turn with no frame at
+ * all (data or `: keep-alive` comment) for `stillWorkingMs` is still running but
+ * worth telling the user about; after `timeoutMs` it is ended as `llm_timeout`
+ * instead of waiting forever. Exported so the hook test drives them directly.
+ */
+export const TURN_WATCHDOG = {
+  stillWorkingMs: 20_000,
+  timeoutMs: 90_000,
+} as const;
+
 export type UseChatStreamResult = {
   /** The thread for the current conversation. */
   messages: ChatMessage[];
@@ -64,10 +75,26 @@ export type UseChatStreamResult = {
   liveTools: LiveTool[];
   /** True while a turn's stream is open (drives the typing indicator/stop). */
   streaming: boolean;
+  /**
+   * True when a streaming turn has gone silent for `TURN_WATCHDOG.stillWorkingMs`.
+   * The shell shows "Still working…" so a slow provider is distinguishable from
+   * a frozen app. Cleared as soon as a frame arrives or the turn ends.
+   */
+  stillWorking: boolean;
   /** The §5/§3 error code for the last failed turn, if any. */
   error?: string;
-  /** Sends one turn: `POST /api/conversations/{cid}/messages`. */
-  send: (text: string, upload?: string, cidOverride?: string) => Promise<void>;
+  /**
+   * Sends one turn: `POST /api/conversations/{cid}/messages`.
+   *
+   * `appendUser: false` re-sends the text without adding a second user bubble —
+   * the retry path, where the message is already in the thread and on Ordo.
+   */
+  send: (
+    text: string,
+    upload?: string,
+    cidOverride?: string,
+    options?: { appendUser?: boolean },
+  ) => Promise<void>;
   /** Interrupts the in-flight turn: `POST /api/conversations/{cid}/stop`. */
   stop: () => Promise<void>;
   /**
@@ -106,6 +133,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   const [thinking, setThinkingState] = useState("");
   const [liveTools, setLiveToolsState] = useState<LiveTool[]>([]);
   const [streaming, setStreaming] = useState(false);
+  const [stillWorking, setStillWorking] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
   // Synchronous mirrors so async stream callbacks read the true current value,
@@ -116,6 +144,12 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   // The raw `tool_call` accumulator for the current round (keyed by wire index).
   const liveCallsRef = useRef<LiveToolCall[]>([]);
   const streamingRef = useRef(false);
+  const stillWorkingRef = useRef(false);
+  // The current turn's silence watchdog timers (see `TURN_WATCHDOG`).
+  const watchdogRef = useRef<{
+    stillWorking?: ReturnType<typeof setTimeout>;
+    timeout?: ReturnType<typeof setTimeout>;
+  }>({});
   // Set once the current turn has applied its single terminal frame; every
   // later event (and a later terminal frame) is then ignored.
   const terminalRef = useRef(false);
@@ -161,6 +195,16 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     [commit, commitThinking, commitLiveTools],
   );
 
+  /** Stops the current turn's watchdog timers and clears "Still working…". */
+  const clearWatchdog = useCallback(() => {
+    const timers = watchdogRef.current;
+    if (timers.stillWorking) clearTimeout(timers.stillWorking);
+    if (timers.timeout) clearTimeout(timers.timeout);
+    watchdogRef.current = {};
+    stillWorkingRef.current = false;
+    if (mountedRef.current) setStillWorking(false);
+  }, []);
+
   /** Aborts the in-flight reader and makes its frames inert. */
   const abandonTurn = useCallback(() => {
     generationRef.current += 1;
@@ -169,10 +213,11 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     terminalRef.current = true;
     streamingRef.current = false;
     liveCallsRef.current = [];
+    clearWatchdog();
     commitThinking("");
     commitLiveTools([]);
     if (mountedRef.current) setStreaming(false);
-  }, [commitThinking, commitLiveTools]);
+  }, [clearWatchdog, commitThinking, commitLiveTools]);
 
   const cancel = useCallback(() => {
     abandonTurn();
@@ -193,6 +238,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       text: string,
       upload?: string,
       cidOverride?: string,
+      options?: { appendUser?: boolean },
     ): Promise<void> => {
       const targetCid = cidOverride ?? cid;
       // No conversation yet, or a turn is already in flight: no-op (Review
@@ -206,6 +252,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
 
       streamingRef.current = true;
       terminalRef.current = false;
+      clearWatchdog();
       setStreaming(true);
       setError(undefined);
 
@@ -213,9 +260,13 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       abortRef.current = controller;
 
       // Snapshot the thread, append the user turn and an empty assistant turn
-      // (the typing indicator shows while `streaming`).
+      // (the typing indicator shows while `streaming`). A retry re-sends text
+      // that is already in the thread and on Ordo, so it skips the user bubble.
       const base = messagesRef.current;
-      const withUser: ChatMessage[] = [...base, { role: "user", content: text }];
+      const withUser: ChatMessage[] =
+        options?.appendUser === false
+          ? base
+          : [...base, { role: "user", content: text }];
       let assistant = "";
       commit([...withUser, { role: "assistant", content: "" }]);
       // Each turn starts with no thinking text and no live tool cards (a fresh
@@ -248,6 +299,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         terminalRef.current = true;
         streamingRef.current = false;
         abortRef.current = null;
+        clearWatchdog();
         commit(next);
         // Thinking and live tool cards are transient: once the turn ends the
         // answer (with its settled tool sections) stands alone.
@@ -259,6 +311,39 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           setError(code);
         }
       };
+
+      /**
+       * Restarts the silence watchdog. Every frame — including a `: keep-alive`
+       * comment, which `parseSseChunks` ignores — arrives as a read, so the
+       * clock resets on activity and only a truly silent turn trips it.
+       */
+      const armWatchdog = () => {
+        const timers = watchdogRef.current;
+        if (timers.stillWorking) clearTimeout(timers.stillWorking);
+        if (timers.timeout) clearTimeout(timers.timeout);
+        stillWorkingRef.current = false;
+        if (mountedRef.current) setStillWorking(false);
+        timers.stillWorking = setTimeout(() => {
+          if (stale() || terminalRef.current) return;
+          stillWorkingRef.current = true;
+          if (mountedRef.current) setStillWorking(true);
+        }, TURN_WATCHDOG.stillWorkingMs);
+        timers.timeout = setTimeout(() => {
+          if (stale() || terminalRef.current) return;
+          // Keep whatever the model already wrote, as with any failed turn.
+          const kept: ChatMessage[] =
+            assistant.length > 0
+              ? [...withUser, { role: "assistant", content: assistant }]
+              : withUser;
+          // Unblock the reader before ending: the next read would otherwise
+          // hang forever behind a turn the user already saw fail.
+          controller.abort();
+          endTurn("llm_timeout", kept);
+        }, TURN_WATCHDOG.timeoutMs);
+      };
+
+      // The watchdog covers the wait for headers as well as the stream body.
+      armWatchdog();
 
       let res: Response;
       try {
@@ -273,12 +358,15 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         });
       } catch {
         // A fetch abort (cancel/stop) rejects too; the stale guard drops it so
-        // no error is surfaced.
-        endTurn(GENERIC_ERROR, withUser);
+        // no error is surfaced. The watchdog's own abort already ended the turn.
+        if (!terminalRef.current) endTurn(GENERIC_ERROR, withUser);
         return;
       }
 
       if (stale()) return;
+
+      // Headers are activity too: restart the clock before waiting on the body.
+      armWatchdog();
 
       // Non-2xx before the stream starts (§4 pre-chat errors): surface the code
       // and drop the empty assistant reply, keeping the user message.
@@ -320,6 +408,9 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
             }
             break;
           }
+
+          // Any chunk is activity — a data frame or a bare `: keep-alive`.
+          armWatchdog();
 
           const parsed = parseSseChunks(
             decoder.decode(value, { stream: true }),
@@ -423,7 +514,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         if (!stale()) abortRef.current = null;
       }
     },
-    [cid, commit, commitThinking, commitLiveTools],
+    [cid, clearWatchdog, commit, commitThinking, commitLiveTools],
   );
 
   const stop = useCallback(async (): Promise<void> => {
@@ -501,6 +592,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     terminalRef.current = true;
     streamingRef.current = false;
     liveCallsRef.current = [];
+    clearWatchdog();
     commitThinking("");
     commitLiveTools([]);
     if (mountedRef.current) {
@@ -509,13 +601,14 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         code === "bad_session" || code === "not_found" ? code : "stopped",
       );
     }
-  }, [cid, commitThinking, commitLiveTools, fail]);
+  }, [cid, clearWatchdog, commitThinking, commitLiveTools, fail]);
 
   return {
     messages,
     thinking,
     liveTools,
     streaming,
+    stillWorking,
     error,
     send,
     stop,

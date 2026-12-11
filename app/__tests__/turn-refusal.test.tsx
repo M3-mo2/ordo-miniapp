@@ -112,10 +112,10 @@ describe("a mid-chat refusal", () => {
     expect(screen.queryByText(/try again/i)).not.toBeInTheDocument();
   });
 
-  it("still says 'try again' for a failure that retrying can fix", async () => {
+  it("still offers a retry for a failure that retrying can fix", async () => {
     // The contrast case: `busy` is a real failure, not a refusal, so the
-    // generic line stays correct there. Without this, the test above would pass
-    // even if the whole alert were replaced with the refusal copy.
+    // generic retryable copy stays correct there. Without this, the test above
+    // would pass even if the whole alert were replaced with the refusal copy.
     const user = userEvent.setup();
     setTelegram("auth_date=1&hash=abc");
     mockReadyFetch((url) => {
@@ -131,7 +131,13 @@ describe("a mid-chat refusal", () => {
     await user.type(screen.getByRole("textbox"), "hi{Enter}");
 
     await waitFor(() =>
-      expect(screen.getByText(/something went wrong\. try again\./i)).toBeInTheDocument(),
+      expect(screen.getByText("Something went wrong")).toBeInTheDocument(),
     );
+    expect(
+      screen.getByText(
+        "The reply did not finish. Your message is still here \u2014 try again.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("turn-retry")).toBeInTheDocument();
   });
 });
