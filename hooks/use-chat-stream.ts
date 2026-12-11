@@ -47,14 +47,22 @@ import type { ChatMessage } from "@/lib/types";
 const GENERIC_ERROR = "error";
 
 /**
- * The silence watchdog's thresholds, in milliseconds. A turn with no frame at
- * all (data or `: keep-alive` comment) for `stillWorkingMs` is still running but
- * worth telling the user about; after `timeoutMs` it is ended as `llm_timeout`
- * instead of waiting forever. Exported so the hook test drives them directly.
+ * The silence watchdog's thresholds, in milliseconds. It measures the *stream*,
+ * not the answer: every frame resets it — a `delta`, a `reasoning` delta, a
+ * `tool_*` event, or a bare `: keep-alive` comment.
+ *
+ * Ordo sends a `: keep-alive` comment every 15 s (`SSE_KEEPALIVE_SECONDS = 15`)
+ * precisely so a long silent phase cannot look like a dead connection. The
+ * thresholds are derived from that cadence, tolerating missed keep-alives:
+ *   20 s = 15 s + 5 s   (one missed keep-alive is normal jitter)
+ *   60 s = 4 × 15 s     (four missed keep-alives means the stream is dead)
+ * So the old 90 s threshold was wrong: a healthy two-minute thinking turn with
+ * keep-alives every 15 s must never be ended by the client. A turn that keeps
+ * receiving keep-alives may run indefinitely. Exported so the test drives them.
  */
 export const TURN_WATCHDOG = {
   stillWorkingMs: 20_000,
-  timeoutMs: 90_000,
+  timeoutMs: 60_000,
 } as const;
 
 export type UseChatStreamResult = {
