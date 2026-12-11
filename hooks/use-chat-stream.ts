@@ -38,8 +38,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { applyToolCall, toLiveTools, type LiveTool, type LiveToolCall } from "@/lib/live-tools";
-import { parseToolCalls } from "@/lib/tool-calls";
+import { applyToolCall, dropSettledLiveTools, toLiveTools, type LiveTool, type LiveToolCall } from "@/lib/live-tools";
 import { parseSseChunks } from "@/lib/sse";
 import type { ChatMessage } from "@/lib/types";
 
@@ -284,18 +283,14 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       commitLiveTools([]);
 
       /**
-       * Drops any live tool card whose completed `## Tool: <name>` section has
-       * now appeared in the accumulated reply, so the settled timeline owns it
-       * and the same tool never renders twice at the handover.
+       * Drops any live tool card whose settled `## Tool:` section has now
+       * appeared in the accumulated reply, so the settled timeline owns it and
+       * the same tool never renders twice at the handover. Identity is the same
+       * one the settled renderer uses (tool name + filename chip), so a batch of
+       * same-name calls settles one by one rather than all at the first section.
        */
       const dropCompletedLiveTools = (content: string) => {
-        const done = new Set(
-          parseToolCalls(content)
-            .filter((segment) => segment.type === "tool")
-            .map((segment) => segment.name),
-        );
-        if (done.size === 0) return;
-        const remaining = liveCallsRef.current.filter((call) => !done.has(call.name));
+        const remaining = dropSettledLiveTools(liveCallsRef.current, content);
         if (remaining.length === liveCallsRef.current.length) return;
         liveCallsRef.current = remaining;
         commitLiveTools(toLiveTools(remaining));

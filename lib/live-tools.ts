@@ -18,6 +18,9 @@
 // clears the list between rounds (a `## Tool:` section marks a round's end), so
 // `i` — which restarts at 0 each round — is a stable key for the live card.
 
+import { parseToolCalls } from "@/lib/tool-calls";
+import { fileNameFromBody } from "@/lib/tool-timeline";
+
 /** One tool call being assembled from streamed `tool_call` fragments. */
 export type LiveToolCall = {
   /** The tool-call index within the round (the wire `i`, stable across its
@@ -59,9 +62,12 @@ export function liveVerb(name: string): string {
 
 /**
  * Applies one `tool_call` fragment to the running list, returning a new list
- * (never mutating the input). Fragments are matched to a call by `index`; `name`
- * and `args` are concatenated onto that call's running values so a later
- * fragment that carries only a name (or only args) still accumulates correctly.
+ * (never mutating the input). Fragments are matched to a call by `index`.
+ *
+ * The wire sends the **complete** tool name on every fragment (the server
+ * forwards the SDK's accumulated name), so `name` is identity: first-wins —
+ * adopt it only while the stored name is still `""`, and keep it thereafter.
+ * `args` is a genuine fragment stream and is concatenated in arrival order.
  */
 export function applyToolCall(
   calls: readonly LiveToolCall[],
@@ -74,7 +80,11 @@ export function applyToolCall(
     return [...calls, { index, name, args }];
   }
   const next = calls.slice();
-  next[at] = { index, name: calls[at].name + name, args: calls[at].args + args };
+  next[at] = {
+    index,
+    name: calls[at].name === "" ? name : calls[at].name,
+    args: calls[at].args + args,
+  };
   return next;
 }
 
@@ -123,4 +133,51 @@ export function toLiveTools(calls: readonly LiveToolCall[]): LiveTool[] {
     name: call.name,
     filename: filenameFromPartialArgs(call.args),
   }));
+}
+
+/**
+ * Tools whose live card and settled `## Tool:` section share a filename
+ * identity. For these, matching by name alone is wrong: a round may create
+ * several files, and the first settled section must not drop the other cards
+ * that are still in flight.
+ */
+const FILENAME_IDENTITY = new Set([
+  "create_file",
+  "write_file",
+  "edit_file",
+  "read_file",
+]);
+
+/**
+ * Drops the live calls whose settled `## Tool:` section is already present in
+ * `content` (the accumulated reply), returning a new list. The match uses the
+ * same identity the settled renderer derives — the tool name plus the filename
+ * chip (`fileNameFromBody`, shared with `toTimelineBlocks`) — so four
+ * `create_file` calls settle one at a time instead of all at the first section.
+ * A file tool whose filename is not parseable yet matches by name (it can no
+ * longer be in flight once a section with its name has arrived); tools without
+ * a filename identity (grep, run, …) also match by name.
+ */
+export function dropSettledLiveTools(
+  calls: readonly LiveToolCall[],
+  content: string,
+): LiveToolCall[] {
+  const settled: Array<{ name: string; body: string }> = [];
+  for (const segment of parseToolCalls(content)) {
+    if (segment.type === "tool") {
+      settled.push({ name: segment.name, body: segment.body });
+    }
+  }
+  if (settled.length === 0) return calls.slice();
+
+  return calls.filter((call) => {
+    const liveFile = FILENAME_IDENTITY.has(call.name)
+      ? filenameFromPartialArgs(call.args)
+      : null;
+    return !settled.some((segment) => {
+      if (segment.name !== call.name) return false;
+      if (!FILENAME_IDENTITY.has(call.name)) return true;
+      return liveFile === null || fileNameFromBody(segment.body) === liveFile;
+    });
+  });
 }
