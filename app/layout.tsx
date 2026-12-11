@@ -11,7 +11,7 @@ const geist = Geist({
 
 const plexArabic = IBM_Plex_Sans_Arabic({
   variable: "--font-arabic-sans",
-  subsets: ["arabic", "latin"],
+  subsets: ["arabic"],
   weight: ["400", "500", "600", "700"],
   display: "swap",
 });
