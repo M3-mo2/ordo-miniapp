@@ -3,6 +3,8 @@
 
 import { NextResponse } from "next/server";
 
+const NO_STORE = { "Cache-Control": "no-store" } as const;
+
 export function GET() {
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true }, { headers: NO_STORE });
 }
