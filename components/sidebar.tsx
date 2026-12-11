@@ -172,7 +172,7 @@ export function Sidebar({
             </h2>
             <span
               data-testid="sidebar-count"
-              className="text-xs tabular-nums text-white/30"
+              className="text-xs tabular-nums text-white/45"
             >
               {ordered.length}
             </span>
@@ -189,7 +189,7 @@ export function Sidebar({
           </Button>
         </header>
 
-        <div className="px-3 pb-3">
+        <div className="px-3 pb-1">
           <button
             type="button"
             data-testid="sidebar-new"
@@ -212,14 +212,14 @@ export function Sidebar({
               data-testid="sidebar-empty"
               className="flex flex-col items-center gap-3 px-6 py-12 text-center"
             >
-              <span className="flex size-12 items-center justify-center rounded-2xl bg-white/[0.04] text-white/40 ring-1 ring-white/10">
+              <span className="flex size-12 items-center justify-center rounded-2xl bg-white/[0.04] text-white/45 ring-1 ring-white/10">
                 <MessageSquarePlus className="size-5" aria-hidden="true" />
               </span>
               <div className="flex flex-col gap-1">
                 <p className="text-sm font-medium text-foreground">
                   No conversations yet
                 </p>
-                <p className="text-xs leading-relaxed text-white/40">
+                <p className="text-xs leading-relaxed text-white/45">
                   Tap New chat to start your first one.
                 </p>
               </div>
@@ -227,7 +227,7 @@ export function Sidebar({
           ) : (
             groups.map((group) => (
               <div key={group.label}>
-                <p className="px-3 pb-1.5 pt-3 text-[11px] font-medium uppercase tracking-wider text-white/30">
+                <p className="px-3 pb-1.5 pt-2 text-[11px] font-medium uppercase tracking-wider text-white/40">
                   {group.label}
                 </p>
                 <ul className="flex flex-col gap-1">
@@ -263,7 +263,7 @@ export function Sidebar({
                           >
                             {conversation.title}
                           </span>
-                          <span className="shrink-0 text-[11px] tabular-nums text-white/30">
+                          <span className="shrink-0 text-[11px] tabular-nums text-white/45">
                             {formatRelativeTime(conversation.updated_at)}
                           </span>
                         </button>
