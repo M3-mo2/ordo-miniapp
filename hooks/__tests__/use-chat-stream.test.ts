@@ -1,6 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, renderHook, waitFor, act } from "@testing-library/react";
-import { useChatStream } from "@/hooks/use-chat-stream";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { cleanup, render, renderHook, screen, waitFor, act, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useChatStream, type UseChatStreamResult } from "@/hooks/use-chat-stream";
+import { ChatThread } from "@/components/chat-thread";
+import { preloadMarkdownRenderer } from "@/components/ai-elements/message";
 
 // Task 11: `useChatStream(cid)` — the client SSE turn state.
 //
@@ -948,6 +952,140 @@ describe("useChatStream", () => {
     expect(result.current.messages.at(-1)).toEqual({
       role: "assistant",
       content: "é",
+    });
+  });
+});
+
+describe("useChatStream — live tool card lifecycle (reported create_file wall)", () => {
+  beforeAll(async () => {
+    await preloadMarkdownRenderer();
+  });
+
+  /** Four file-writing calls, matching the reported "creating files" turn. */
+  const FILES = ["README.md", "requirements.txt", "main.py", "test_app.py"];
+
+  /** Splits an argument string into three streamed fragments. */
+  function fragments(text: string): string[] {
+    const a = Math.max(1, Math.floor(text.length / 3));
+    const b = Math.max(a + 1, Math.floor((2 * text.length) / 3));
+    return [text.slice(0, a), text.slice(a, b), text.slice(b)];
+  }
+
+  /** One complete settled `## Tool: create_file` section for a file. */
+  function toolSectionFor(file: string): string {
+    return `\n\n## Tool: create_file\n\nCreated '${file}' (1 characters).\n<!-- /tool -->\n\n`;
+  }
+
+  /**
+   * Renders the real thread from the hook's state, so assertions are about the
+   * DOM rows the user sees — not the hook's private live list.
+   */
+  function renderLiveTurn() {
+    let current!: UseChatStreamResult;
+    function Harness() {
+      current = useChatStream(CID);
+      return createElement(ChatThread, {
+        messages: current.messages,
+        liveTools: current.liveTools,
+        streaming: current.streaming,
+      });
+    }
+    render(createElement(Harness));
+    return { get: () => current };
+  }
+
+  /** Starts a turn that streams four create_file calls, full name on each frame. */
+  async function startFourFileTurn() {
+    const hanging = manualSse();
+    setFetch((url) => {
+      if (url.includes("/messages")) return hanging.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { get } = renderLiveTurn();
+    act(() => {
+      void get().send("make the files");
+    });
+    await waitFor(() => expect(get().streaming).toBe(true));
+
+    // The round starts before the arguments stream.
+    await act(async () => {
+      hanging.push(frame("status", { phase: "tools", tools: ["create_file"] }));
+    });
+
+    for (const [index, file] of FILES.entries()) {
+      const args = JSON.stringify({ filename: file, content: "x".repeat(24) });
+      for (const part of fragments(args)) {
+        await act(async () => {
+          hanging.push(frame("tool_call", { i: index, name: "create_file", a: part }));
+        });
+      }
+    }
+
+    await waitFor(() =>
+      expect(screen.getAllByTestId("live-tool-row")).toHaveLength(FILES.length),
+    );
+    return { hanging, get };
+  }
+
+  it("drops each settled file's live card and renders four files once", async () => {
+    const { hanging } = await startFourFileTurn();
+
+    for (const [index, file] of FILES.entries()) {
+      await act(async () => {
+        hanging.push(frame("delta", { t: toolSectionFor(file) }));
+      });
+      // Only the file whose settled section just arrived leaves the live card.
+      await waitFor(() =>
+        expect(screen.queryAllByTestId("live-tool-row")).toHaveLength(
+          FILES.length - index - 1,
+        ),
+      );
+    }
+
+    expect(screen.queryByTestId("live-tool-card")).not.toBeInTheDocument();
+
+    const assistant = screen.getByTestId("message-assistant");
+    const user = userEvent.setup();
+    await user.click(within(assistant).getByRole("button"));
+
+    const created = within(assistant).getAllByText("Created");
+    expect(created).toHaveLength(FILES.length);
+    const rowTexts = created.map((row) => row.parentElement?.textContent ?? "");
+    for (const file of FILES) {
+      expect(rowTexts.filter((text) => text.includes(file))).toHaveLength(1);
+    }
+
+    await act(async () => {
+      hanging.push(
+        frame("done", { reply: FILES.map(toolSectionFor).join("") }),
+      );
+      hanging.close();
+    });
+  });
+
+  it("never renders the concatenated create_filecreate_file regression string", async () => {
+    const { hanging, get } = await startFourFileTurn();
+
+    for (const file of FILES) {
+      await act(async () => {
+        hanging.push(frame("delta", { t: toolSectionFor(file) }));
+      });
+    }
+    await waitFor(() =>
+      expect(get().messages.at(-1)?.content).toContain(FILES.at(-1)!),
+    );
+
+    const text = screen.getByTestId("chat-thread").textContent ?? "";
+    expect(text).not.toContain("create_filecreate_file");
+    expect(text).not.toContain("create_file");
+    expect(screen.queryByTestId("live-tool-card")).not.toBeInTheDocument();
+
+    await act(async () => {
+      hanging.push(
+        frame("done", { reply: FILES.map(toolSectionFor).join("") }),
+      );
+      hanging.close();
     });
   });
 });
