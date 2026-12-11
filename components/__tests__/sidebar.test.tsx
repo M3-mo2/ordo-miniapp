@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Sidebar, formatRelativeTime } from "@/components/sidebar";
+import { Sidebar, formatRelativeTime, groupByAge } from "@/components/sidebar";
 import type { Conversation } from "@/lib/types";
 
 // Task 10: the conversation sidebar (spec §2 "Conversation sidebar": list of
@@ -199,5 +199,64 @@ describe("Sidebar", () => {
     });
 
     expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
+  });
+});
+
+
+describe("groupByAge", () => {
+  const NOW = Date.parse("2026-12-11T12:00:00Z");
+  const at = (hoursAgo: number) =>
+    new Date(NOW - hoursAgo * 3600 * 1000).toISOString();
+
+  it("buckets today, the last week and everything older", () => {
+    const groups = groupByAge(
+      [
+        conv("c_1", "Today", at(2)),
+        conv("c_2", "Four days", at(4 * 24)),
+        conv("c_3", "Last month", at(40 * 24)),
+      ],
+      NOW,
+    );
+
+    expect(groups.map((g) => g.label)).toEqual([
+      "Today",
+      "Previous 7 days",
+      "Earlier",
+    ]);
+    expect(groups.map((g) => g.items.map((i) => i.id))).toEqual([
+      ["c_1"],
+      ["c_2"],
+      ["c_3"],
+    ]);
+  });
+
+  it("drops empty buckets instead of rendering a bare heading", () => {
+    const groups = groupByAge([conv("c_1", "Old", at(30 * 24))], NOW);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].label).toBe("Earlier");
+  });
+
+  it("treats an unparsable date as old rather than dropping the row", () => {
+    const groups = groupByAge(
+      [{ ...conv("c_1", "Broken", ""), updated_at: "not-a-date" }],
+      NOW,
+    );
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].items).toHaveLength(1);
+  });
+
+  it("renders a heading per non-empty group", () => {
+    renderSidebar({
+      conversations: [
+        conv("c_1", "Morning notes", secondsAgoIso(60)),
+        conv("c_2", "Trip research", secondsAgoIso(3 * 24 * 60 * 60)),
+      ],
+    });
+
+    expect(screen.getByText("Today")).toBeInTheDocument();
+    expect(screen.getByText("Previous 7 days")).toBeInTheDocument();
+    expect(screen.getAllByTestId("sidebar-conversation")).toHaveLength(2);
   });
 });
