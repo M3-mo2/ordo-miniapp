@@ -64,6 +64,18 @@ collected report data (`/api/csp-report`) showing no legitimate violations; only
 then can it be staged up. `X-Content-Type-Options`, `Referrer-Policy`,
 `Permissions-Policy` and a short HSTS max-age are sent alongside.
 
+## Cache headers
+
+Cache policy is deliberate rather than inherited from Next's render defaults,
+because the app sits behind a Cloudflare Worker: `/` and every `/api/**` response
+carry `Cache-Control: no-store`, so neither the HTML shell nor one user's
+conversation state can be served to another from a shared cache. The SSE route
+overrides that default with `no-cache, no-transform` and `X-Accel-Buffering: no`
+so a turn is never buffered by an intermediary. `/_next/static/**` is left alone:
+Next already serves those fingerprinted files as
+`public, max-age=31536000, immutable`. The Worker forwards all of these headers
+(it strips only hop-by-hop plus `content-encoding`/`content-length`).
+
 ## Deploy & rotate
 
 The Mini App runs on **Railway** behind a **Cloudflare** CNAME. The Railway

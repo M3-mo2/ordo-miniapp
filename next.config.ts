@@ -139,6 +139,30 @@ const SECURITY_HEADERS = [
   { key: "X-DNS-Prefetch-Control", value: "off" },
 ];
 
+/**
+ * Cache policy, stated here instead of inherited from Next's render defaults.
+ *
+ * Two classes are wrong by default behind a shared proxy:
+ *
+ * - `/` is rendered from a cacheable app shell and was measured as
+ *   `s-maxage=31536000` — a year in Cloudflare's cache for the HTML entry point.
+ * - `/api/health` is a static handler, so it inherited the same year-long
+ *   `s-maxage`; a health answer frozen in an edge cache is not a health check.
+ *
+ * `/_next/static/**` is deliberately absent: Next already serves those files
+ * with `public, max-age=31536000, immutable`, and a second header would only
+ * risk replacing that. The API rule is the default for every present and future
+ * handler; the SSE route overrides it in the handler with its own
+ * `no-cache, no-transform` because a stream cannot be replayed from a cache.
+ */
+const CACHE_HEADERS = [
+  { source: "/", headers: [{ key: "Cache-Control", value: "no-store" }] },
+  {
+    source: "/api/:path*",
+    headers: [{ key: "Cache-Control", value: "no-store" }],
+  },
+];
+
 const nextConfig: NextConfig = {
   /* config options here */
   output: "standalone",
@@ -153,7 +177,10 @@ const nextConfig: NextConfig = {
     },
   },
   async headers() {
-    return [{ source: "/(.*)", headers: SECURITY_HEADERS }];
+    return [
+      { source: "/(.*)", headers: SECURITY_HEADERS },
+      ...CACHE_HEADERS,
+    ];
   },
 };
 

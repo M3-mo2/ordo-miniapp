@@ -129,8 +129,11 @@ export const POST = withRoute(
       status: 200,
       headers: {
         "Content-Type": "text/event-stream",
-        // SSE must not be buffered or transformed by an intermediary.
+        // SSE must not be buffered or transformed by an intermediary. The
+        // Worker in deploy/cloudflare-worker/ forwards both of these: its
+        // strip-list is hop-by-hop plus content-encoding/content-length only.
         "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
       },
     });
   },
