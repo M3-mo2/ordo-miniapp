@@ -72,6 +72,21 @@ function installFetch(handler: Handler): string[] {
   return calls;
 }
 
+// The blocked copy is the observable condition. Under a full suite running in
+// another process the session → /api/me → /api/gate → list sequence can take
+// longer than Testing Library's 1s default, so bind the wait explicitly. This
+// is still a wait on the screen the user sees, never a sleep: the assertions
+// only run once the heading is actually rendered.
+const RENDER_TIMEOUT_MS = 15_000;
+
+async function findBlockedScreen(): Promise<HTMLElement> {
+  return screen.findByRole(
+    "heading",
+    { name: /you are blocked/i },
+    { timeout: RENDER_TIMEOUT_MS },
+  );
+}
+
 function expectBlocked(): void {
   expect(screen.getByTestId("blocked-screen")).toHaveTextContent(/you are blocked/i);
   expect(screen.queryByTestId("chat-shell")).not.toBeInTheDocument();
@@ -85,7 +100,7 @@ afterEach(() => {
   delete window.Telegram;
 });
 
-describe("a ban on the conversation routes", () => {
+describe("a ban on the conversation routes", { timeout: 15_000 }, () => {
   it("the list: 403 banned replaces the shell with the blocked screen", async () => {
     setTelegram("auth_date=1&hash=abc");
     const calls = installFetch((url) =>
@@ -94,12 +109,14 @@ describe("a ban on the conversation routes", () => {
 
     render(<Home />);
 
-    await screen.findByTestId("blocked-screen");
+    await findBlockedScreen();
     expectBlocked();
     // One list attempt, and no bootstrap re-evaluation: /api/me would answer
     // 200 and put the composer back.
-    await waitFor(() =>
-      expect(calls.filter((u) => u === "/api/conversations")).toHaveLength(1),
+    await waitFor(
+      () =>
+        expect(calls.filter((u) => u === "/api/conversations")).toHaveLength(1),
+      { timeout: RENDER_TIMEOUT_MS },
     );
     expect(calls.filter((u) => u === "/api/me")).toHaveLength(1);
     expect(calls.filter((u) => u === "/api/gate")).toHaveLength(1);
@@ -116,12 +133,18 @@ describe("a ban on the conversation routes", () => {
     });
 
     render(<Home />);
-    await screen.findByTestId("chat-shell");
+    await screen.findByTestId("chat-shell", undefined, {
+      timeout: RENDER_TIMEOUT_MS,
+    });
 
     await user.click(screen.getByRole("button", { name: /conversations/i }));
-    await user.click(await screen.findByTestId("sidebar-new"));
+    await user.click(
+      await screen.findByTestId("sidebar-new", undefined, {
+        timeout: RENDER_TIMEOUT_MS,
+      }),
+    );
 
-    await screen.findByTestId("blocked-screen");
+    await findBlockedScreen();
     expectBlocked();
   });
 
@@ -136,13 +159,19 @@ describe("a ban on the conversation routes", () => {
     });
 
     render(<Home />);
-    await screen.findByTestId("chat-shell");
+    await screen.findByTestId("chat-shell", undefined, {
+      timeout: RENDER_TIMEOUT_MS,
+    });
 
     await user.click(screen.getByRole("button", { name: /conversations/i }));
-    const rows = await screen.findAllByTestId("sidebar-conversation");
+    const rows = await screen.findAllByTestId(
+      "sidebar-conversation",
+      undefined,
+      { timeout: RENDER_TIMEOUT_MS },
+    );
     await user.click(rows[1]);
 
-    await screen.findByTestId("blocked-screen");
+    await findBlockedScreen();
     expectBlocked();
   });
 
@@ -154,16 +183,23 @@ describe("a ban on the conversation routes", () => {
     );
 
     render(<Home />);
-    await screen.findByTestId("chat-shell");
+    await screen.findByTestId("chat-shell", undefined, {
+      timeout: RENDER_TIMEOUT_MS,
+    });
     // Give the list's rejection time to land before asserting it did nothing.
-    await waitFor(() =>
-      expect(screen.getByTestId("chat-shell")).toBeInTheDocument(),
+    await waitFor(
+      () => expect(screen.getByTestId("chat-shell")).toBeInTheDocument(),
+      { timeout: RENDER_TIMEOUT_MS },
     );
 
     expect(screen.queryByTestId("blocked-screen")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /conversations/i }));
-    expect(await screen.findByTestId("sidebar-empty")).toBeInTheDocument();
+    expect(
+      await screen.findByTestId("sidebar-empty", undefined, {
+        timeout: RENDER_TIMEOUT_MS,
+      }),
+    ).toBeInTheDocument();
   });
 });
