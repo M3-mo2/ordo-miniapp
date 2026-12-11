@@ -1,6 +1,13 @@
 import type { NextConfig } from "next";
 
 /**
+ * `standalone` emits a self-contained server (`.next/standalone`) with only the
+ * files it needs, so a deploy ships ~70 MB instead of ~350 MB of `node_modules`.
+ * `zerops.yaml` copies `public/` and `.next/static` into it at build time,
+ * because Next does not do that itself.
+ */
+
+/**
  * Telegram renders the Mini App inside a frame on web.telegram.org, so the app
  * cannot use `X-Frame-Options` (it only has DENY/SAMEORIGIN, both of which would
  * break Telegram). `frame-ancestors` is the equivalent with a name list.
@@ -134,6 +141,7 @@ const SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
   /* config options here */
+  output: "standalone",
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

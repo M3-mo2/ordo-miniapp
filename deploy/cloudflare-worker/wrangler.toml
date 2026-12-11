@@ -1,0 +1,12 @@
+name = "ordo-miniapp"
+main = "worker.js"
+# Bump deliberately: a newer date opts into newer runtime behaviour.
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[vars]
+# The Zerops-assigned public URL of the `miniapp` service.
+# Example: https://miniapp-1a2b-3000.prg1.zerops.app
+# This value is public in the Worker bundle; it is not a secret, it is the thing
+# the Worker is hiding from users.
+ORIGIN_URL = "https://REPLACE-ME.zerops.app"
