@@ -685,6 +685,10 @@ blank lines already skips a chunk whose first line starts with `:`). They exist
 only so a proxy idle timeout cannot close a silent stream. The interval is
 `SSE_KEEPALIVE_SECONDS` (default 15).
 
+The Mini App's turn watchdog is driven by these 15 s keep-alives: any frame,
+including this comment, resets its silence clock, so it never ends a live
+thinking turn.
+
 ### Literal example stream
 
 A normal turn that streamed two deltas and completed:

@@ -5,9 +5,11 @@ import {
   useChatStream,
 } from "@/hooks/use-chat-stream";
 
-// The silence watchdog: a turn that receives no frame at all (data or a bare
-// `: keep-alive` comment) for 20 s says "still working"; at 90 s it ends as
-// `llm_timeout` instead of hanging forever. Fake timers — no real sleeping.
+// The silence watchdog measures the *stream*, not the answer. Ordo sends a bare
+// `: keep-alive` comment every 15 s, so any frame — data, reasoning, tool, or
+// keep-alive — resets the clock. A turn with no frame at all for 20 s says
+// "still working"; at 60 s (four missed keep-alives) it ends as `llm_timeout`.
+// Fake timers — no real sleeping.
 
 const CID = "c_1";
 
@@ -49,6 +51,24 @@ async function startTurn(result: {
   expect(result.current.streaming).toBe(true);
 }
 
+/** Pushes one wire frame and lets the reader loop apply it. */
+async function pushFrame(
+  hanging: ReturnType<typeof manualSse>,
+  frame: string,
+): Promise<void> {
+  await act(async () => {
+    hanging.push(frame);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
 });
@@ -60,6 +80,30 @@ afterEach(() => {
 });
 
 describe("useChatStream — silence watchdog", () => {
+  it("stays streaming through 5 minutes of keep-alives every 15 s", async () => {
+    const hanging = manualSse();
+    setFetch(hanging.response);
+
+    const { result } = renderHook(() => useChatStream(CID));
+    await startTurn(result);
+
+    // 5 simulated minutes = 20 keep-alives. Each arrives before the 20 s
+    // "still working" threshold, so the turn only ever sees live-stream silence.
+    for (let i = 0; i < 20; i += 1) {
+      await advance(15_000);
+      expect(result.current.stillWorking).toBe(false);
+      expect(result.current.streaming).toBe(true);
+      await pushFrame(hanging, ": keep-alive\n\n");
+    }
+
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.error).toBeUndefined();
+    expect(result.current.stillWorking).toBe(false);
+
+    act(() => result.current.cancel());
+    hanging.close();
+  });
+
   it("flips to the still-working state after 20 s with no frame", async () => {
     const hanging = manualSse();
     setFetch(hanging.response);
@@ -68,9 +112,7 @@ describe("useChatStream — silence watchdog", () => {
     await startTurn(result);
     expect(result.current.stillWorking).toBe(false);
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(TURN_WATCHDOG.stillWorkingMs);
-    });
+    await advance(TURN_WATCHDOG.stillWorkingMs);
 
     expect(result.current.stillWorking).toBe(true);
     expect(result.current.streaming).toBe(true);
@@ -80,16 +122,14 @@ describe("useChatStream — silence watchdog", () => {
     hanging.close();
   });
 
-  it("ends a silent turn with llm_timeout at 90 s", async () => {
+  it("ends a silent turn with llm_timeout at 60 s", async () => {
     const hanging = manualSse();
     setFetch(hanging.response);
 
     const { result } = renderHook(() => useChatStream(CID));
     await startTurn(result);
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(TURN_WATCHDOG.timeoutMs);
-    });
+    await advance(TURN_WATCHDOG.timeoutMs);
     // The watchdog aborts the reader; let its rejection settle.
     await act(async () => {
       await Promise.resolve();
@@ -104,35 +144,54 @@ describe("useChatStream — silence watchdog", () => {
     hanging.close();
   });
 
-  it("resets the clock on a keep-alive comment at 19 s", async () => {
+  it("resets the clock on a reasoning delta at 19 s", async () => {
     const hanging = manualSse();
     setFetch(hanging.response);
 
     const { result } = renderHook(() => useChatStream(CID));
     await startTurn(result);
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(19_000);
-    });
+    await advance(19_000);
     expect(result.current.stillWorking).toBe(false);
 
-    // A comment frame is not an event, but it is activity: the clock restarts.
-    await act(async () => {
-      hanging.push(": keep-alive\n\n");
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(19_000);
-    });
+    // A reasoning delta is activity even though no answer text arrived.
+    await pushFrame(hanging, 'event: reasoning\ndata: {"t":"hmm"}\n\n');
 
+    // At t=20 the old clock would have flipped; the reset keeps it quiet.
+    await advance(1_000);
     expect(result.current.stillWorking).toBe(false);
+
+    await advance(18_000);
+    expect(result.current.stillWorking).toBe(false);
+
+    // 20 s after the reasoning frame, silence finally flips the UI.
+    await advance(1_000);
+    expect(result.current.stillWorking).toBe(true);
     expect(result.current.streaming).toBe(true);
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000);
-    });
-    expect(result.current.stillWorking).toBe(true);
+    act(() => result.current.cancel());
+    hanging.close();
+  });
+
+  it("keeps the turn alive past the old 90 s threshold after a keep-alive at 59 s", async () => {
+    const hanging = manualSse();
+    setFetch(hanging.response);
+
+    const { result } = renderHook(() => useChatStream(CID));
+    await startTurn(result);
+
+    await advance(59_000);
+    expect(result.current.streaming).toBe(true);
+
+    await pushFrame(hanging, ": keep-alive\n\n");
+    expect(result.current.stillWorking).toBe(false);
+
+    // t=99 s, well past the old 90 s fail-fast threshold, and only 40 s after
+    // the keep-alive — the live stream must not be ended.
+    await advance(40_000);
+
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.error).toBeUndefined();
 
     act(() => result.current.cancel());
     hanging.close();
