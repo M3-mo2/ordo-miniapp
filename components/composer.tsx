@@ -195,6 +195,18 @@ export function Composer({
         "sm:pl-[calc(1rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1rem+env(safe-area-inset-right,0px))]",
         className,
       )}
+      // The visible box. `InputGroup` ships flat defaults (`border-input` on a
+      // near-black fill), which reads as an empty grey rectangle until the caret
+      // appears; these are the same tokens lifted a step so the field looks
+      // finished at rest. The `!` suffix is deliberate: the base classes are
+      // `rounded-lg` / `border-input` / `dark:bg-input/30` on the same element.
+      controlClassName={cn(
+        "rounded-2xl! border-white/10! dark:bg-white/[0.045]!",
+        "shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_12px_32px_-22px_rgba(0,0,0,0.95)]",
+        "transition-[background-color,border-color,box-shadow] duration-200",
+        "hover:border-white/20! hover:dark:bg-white/[0.06]!",
+        "has-[[data-slot=input-group-control]:focus-visible]:border-primary/50!",
+      )}
     >
       <input
         ref={inputRef}
@@ -228,6 +240,7 @@ export function Composer({
       <PromptInputTextarea
         ref={textareaRef}
         aria-label="Message"
+        className="px-3.5 text-[15px] placeholder:text-white/35!"
         value={text}
         disabled={disabled}
         onChange={(event) => setText(event.target.value)}

@@ -30,15 +30,23 @@ export type PromptInputProps = Omit<
   "onSubmit" | "onError"
 > & {
   onSubmit?: ComponentProps<"form">["onSubmit"];
+  /**
+   * Extra classes for the rounded `InputGroup` frame — the box the user sees.
+   * Styling the form (`className`) only moves the padding around the box.
+   */
+  controlClassName?: string;
 };
 
 export const PromptInput = ({
   className,
+  controlClassName,
   children,
   ...props
 }: PromptInputProps) => (
   <form className={cn("w-full", className)} {...props}>
-    <InputGroup className="overflow-hidden">{children}</InputGroup>
+    <InputGroup className={cn("overflow-hidden", controlClassName)}>
+      {children}
+    </InputGroup>
   </form>
 );
 
