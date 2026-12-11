@@ -200,12 +200,20 @@ export function Composer({
       // appears; these are the same tokens lifted a step so the field looks
       // finished at rest. The `!` suffix is deliberate: the base classes are
       // `rounded-lg` / `border-input` / `dark:bg-input/30` on the same element.
+      //
+      // Focus is reset on purpose: the base is `ring-3 ring-ring/50`, a 3px
+      // half-transparent halo that reads as a wide, washed-out smear on a
+      // phone. One crisp 1px ring in the full accent colour plus a brighter
+      // border is the whole focus affordance.
       controlClassName={cn(
-        "rounded-2xl! border-white/10! dark:bg-white/[0.045]!",
-        "shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_12px_32px_-22px_rgba(0,0,0,0.95)]",
-        "transition-[background-color,border-color,box-shadow] duration-200",
-        "hover:border-white/20! hover:dark:bg-white/[0.06]!",
-        "has-[[data-slot=input-group-control]:focus-visible]:border-primary/50!",
+        "rounded-2xl! border-white/14! dark:bg-white/[0.06]!",
+        "shadow-[inset_0_1px_0_0_rgba(255,255,255,0.07),0_14px_36px_-24px_rgba(0,0,0,0.95)]",
+        "transition-[background-color,border-color,box-shadow] duration-150",
+        "hover:border-white/24! hover:dark:bg-white/[0.075]!",
+        "has-[[data-slot=input-group-control]:focus-visible]:border-primary!",
+        "has-[[data-slot=input-group-control]:focus-visible]:ring-1!",
+        "has-[[data-slot=input-group-control]:focus-visible]:ring-primary/60!",
+        "has-[[data-slot=input-group-control]:focus-visible]:dark:bg-white/[0.085]!",
       )}
     >
       <input
