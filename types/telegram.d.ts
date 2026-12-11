@@ -13,6 +13,23 @@
 
 export {};
 
+/** The native back button Telegram draws in the Mini App header. */
+interface TelegramBackButton {
+  isVisible?: boolean;
+  show?: () => void;
+  hide?: () => void;
+  onClick?: (callback: () => void) => void;
+  offClick?: (callback: () => void) => void;
+}
+
+/** Device safe-area insets in CSS pixels (Bot API 8.0+). */
+interface TelegramSafeAreaInset {
+  top?: number;
+  bottom?: number;
+  left?: number;
+  right?: number;
+}
+
 declare global {
   interface TelegramWebApp {
     initData: string;
@@ -35,6 +52,34 @@ declare global {
      * `setHeaderColor` so the header and the canvas read as one surface.
      */
     setBackgroundColor?: (color: string) => void;
+    /**
+     * Expands the Mini App to the full available height. `isExpanded` lets us
+     * skip the call when the client already opened it expanded. Both optional:
+     * older clients and plain browser tabs do not provide them.
+     */
+    isExpanded?: boolean;
+    expand?: () => void;
+    /**
+     * Stops an upward drag inside the app from minimizing/closing the Mini App
+     * (Bot API 7.7+). Optional for older clients.
+     */
+    disableVerticalSwipes?: () => void;
+    /** The stable viewport height in CSS pixels, ignoring transient chrome. */
+    viewportStableHeight?: number;
+    /** The current viewport height in CSS pixels. */
+    viewportHeight?: number;
+    /** Device safe-area insets (notch/home indicator). */
+    safeAreaInset?: TelegramSafeAreaInset;
+    /** Inset available for content inside the Telegram chrome. */
+    contentSafeAreaInset?: TelegramSafeAreaInset;
+    /**
+     * SDK event subscription (`viewportChanged`, `safeAreaChanged`, …). Pass
+     * the same handler to `offEvent` to unsubscribe.
+     */
+    onEvent?: (eventType: string, eventHandler: () => void) => void;
+    offEvent?: (eventType: string, eventHandler: () => void) => void;
+    /** The client's native back button. */
+    BackButton?: TelegramBackButton;
   }
 
   interface Window {

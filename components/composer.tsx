@@ -183,7 +183,7 @@ export function Composer({
         submit();
       }}
       className={cn(
-        "shrink-0 border-t border-border bg-background p-2 sm:p-3",
+        "composer-safe-bottom safe-inline shrink-0 border-t border-border bg-background p-2 sm:p-3",
         className,
       )}
     >
