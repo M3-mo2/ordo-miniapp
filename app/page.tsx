@@ -39,6 +39,7 @@ import {
   isBlockedCode,
   refusalMessage,
 } from "@/lib/refusal";
+import { turnErrorCopy } from "@/lib/turn-errors";
 import { UploadError, uploadDocument } from "@/lib/upload";
 import type { ConversationDetail } from "@/lib/types";
 
@@ -286,9 +287,13 @@ function ChatShell({ state, refresh }: ChatShellProps) {
    * row is left behind if the account already has conversations.
    */
   const handleSend = useCallback(
-    async (text: string, upload?: string) => {
+    async (
+      text: string,
+      upload?: string,
+      options?: { appendUser?: boolean },
+    ) => {
       if (currentId) {
-        void chat.send(text, upload);
+        void chat.send(text, upload, undefined, options);
         return;
       }
       const created = await create();
@@ -298,10 +303,24 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       ++selectionGenRef.current;
       setCurrentId(created.id);
       setMessages([]);
-      void chat.send(text, upload, created.id);
+      void chat.send(text, upload, created.id, options);
     },
     [chat, create, currentId, setMessages],
   );
+
+  /**
+   * Retry a failed turn through the composer's own send path. The user message
+   * is already in the thread and on Ordo, so it is re-sent without appending a
+   * second bubble; the partial answer stays where it was (a failed turn never
+   * deletes real output). A turn already streaming makes `send` a no-op.
+   */
+  const handleRetryTurn = useCallback(() => {
+    const lastUser = [...chat.messages]
+      .reverse()
+      .find((message) => message.role === "user");
+    if (!lastUser) return;
+    void handleSend(lastUser.content, undefined, { appendUser: false });
+  }, [chat.messages, handleSend]);
 
   /**
    * Drop a stale conversation id (M2): cancel any turn, clear the thread, and
@@ -384,6 +403,18 @@ function ChatShell({ state, refresh }: ChatShellProps) {
 
   if (chat.error === "banned") return <BlockedScreen />;
 
+  // `content_blocked`, `stopped` and the Mini-App refusals keep their one-line
+  // copy; every other turn failure is explained by the shared table.
+  const simpleErrorCopy =
+    chat.error === "content_blocked"
+      ? "That reply was blocked."
+      : chat.error === "stopped"
+        ? "Stopped."
+        : chat.error
+          ? refusalMessage(chat.error)
+          : null;
+  const turnCopy = turnErrorCopy(chat.error);
+
   return (
     <main
       data-testid="chat-shell"
@@ -412,23 +443,48 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         streaming={chat.streaming}
       />
 
+      {chat.streaming && chat.stillWorking ? (
+        <p
+          role="status"
+          data-testid="still-working"
+          className="mx-3 mb-2 flex items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs text-muted-foreground"
+        >
+          Still working…
+        </p>
+      ) : null}
+
       {chat.error &&
       chat.error !== "no_balance" &&
       chat.error !== "not_subscribed" &&
       chat.error !== "bad_session" &&
       chat.error !== "not_found" ? (
-        <p
+        <div
           role="alert"
+          data-testid="turn-error"
           className="mx-3 mb-2 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
         >
           <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
-          {chat.error === "content_blocked"
-            ? "That reply was blocked."
-            : chat.error === "stopped"
-              ? "Stopped."
-              : (refusalMessage(chat.error) ??
-                "Something went wrong. Try again.")}
-        </p>
+          {simpleErrorCopy ? (
+            <p className="min-w-0 flex-1">{simpleErrorCopy}</p>
+          ) : (
+            <>
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">{turnCopy.title}</p>
+                <p>{turnCopy.body}</p>
+              </div>
+              {turnCopy.retryable ? (
+                <button
+                  type="button"
+                  data-testid="turn-retry"
+                  onClick={handleRetryTurn}
+                  className="shrink-0 rounded-md border border-destructive/40 bg-background/60 px-2.5 py-1 font-medium text-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
+                >
+                  Try again
+                </button>
+              ) : null}
+            </>
+          )}
+        </div>
       ) : null}
 
       <Composer
