@@ -18,7 +18,7 @@
 // never reinterpreted as Markdown.
 
 import { Sparkles } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Conversation,
   ConversationContent,
@@ -150,6 +150,90 @@ function AssistantReply({
   );
 }
 
+const EMPTY_LIVE_TOOLS: readonly LiveTool[] = [];
+
+type MessageRowProps = {
+  message: ChatMessage;
+  /** True for the newest message: the only row that can be live. */
+  isLast: boolean;
+  streaming: boolean;
+  thinking: string;
+  liveTools: readonly LiveTool[];
+};
+
+/**
+ * One message row. Memoised because the streaming hook replaces the thread
+ * array on every token: only the last row's `message` object changes, so every
+ * settled row's props stay shallow-equal and its Markdown is never re-parsed.
+ * The transient props (`thinking`, `liveTools`) are only handed to the last row;
+ * the others get module-level constants so their props stay stable too.
+ */
+const MessageRow = memo(function MessageRow({
+  message,
+  isLast,
+  streaming,
+  thinking,
+  liveTools,
+}: MessageRowProps) {
+  const isUser = message.role === "user";
+  // A live tool card is itself the activity signal, so it replaces the typing
+  // indicator on an otherwise-empty live bubble.
+  const isLiveEmpty =
+    streaming &&
+    !isUser &&
+    message.content === "" &&
+    isLast &&
+    liveTools.length === 0;
+  // Only the last assistant message can be live: earlier ones are settled, so
+  // their timeline must not keep shimmering.
+  const isMessageStreaming = streaming && !isUser && isLast;
+
+  // Anchor an assistant turn to the start of its own written direction
+  // (English → left, Arabic → right). Without this an RTL reply is pinned to the
+  // left while its text right-aligns inside, stranding a long answer at the
+  // right with an empty band on the left.
+  const dir = isUser ? undefined : detectTextDirection(message.content);
+
+  return (
+    <Message
+      from={isUser ? "user" : "assistant"}
+      dir={dir}
+      data-testid={isUser ? "message-user" : "message-assistant"}
+    >
+      {isUser ? (
+        <UserMessage content={message.content} />
+      ) : (
+        <MessageContent>
+          {/* The live turn's reasoning, above the answer. Only the last
+              assistant bubble can be live; the hook clears `thinking`
+              when the turn ends, so this never persists into history. */}
+          {isLast && thinking ? (
+            <ThinkingPanel
+              text={thinking}
+              streaming={isMessageStreaming}
+              className="mb-2"
+            />
+          ) : null}
+          {/* Live tool cards: show the "creating <file>…" placeholder
+              while a tool's arguments still stream, before its settled
+              section lands in the reply. Only the live (last) bubble. */}
+          {isLast && liveTools.length > 0 ? (
+            <LiveToolCard tools={liveTools} className="mb-2" />
+          ) : null}
+          {isLiveEmpty ? (
+            <TypingIndicator />
+          ) : (
+            <AssistantReply
+              content={message.content}
+              streaming={isMessageStreaming}
+            />
+          )}
+        </MessageContent>
+      )}
+    </Message>
+  );
+});
+
 /**
  * The scrollable message list. The Conversation container keeps the view pinned
  * to the newest message while a turn streams.
@@ -157,7 +241,7 @@ function AssistantReply({
 export function ChatThread({
   messages,
   thinking = "",
-  liveTools = [],
+  liveTools = EMPTY_LIVE_TOOLS,
   streaming,
   className,
 }: ChatThreadProps) {
@@ -189,66 +273,16 @@ export function ChatThread({
         ) : null}
 
         {messages.map((message, index) => {
-          const isUser = message.role === "user";
-          // A live tool card is itself the activity signal, so it replaces the
-          // typing indicator on an otherwise-empty live bubble.
-          const isLiveEmpty =
-            streaming &&
-            !isUser &&
-            message.content === "" &&
-            index === messages.length - 1 &&
-            liveTools.length === 0;
-          // Only the last assistant message can be live: earlier ones are
-          // settled, so their timeline must not keep shimmering.
           const isLast = index === messages.length - 1;
-          const isMessageStreaming = streaming && !isUser && isLast;
-
-          // Anchor an assistant turn to the start of its own written direction
-          // (English → left, Arabic → right). Without this an RTL reply is
-          // pinned to the left while its text right-aligns inside, stranding a
-          // long answer at the right with an empty band on the left.
-          const dir = isUser
-            ? undefined
-            : detectTextDirection(message.content);
-
           return (
-            <Message
+            <MessageRow
               key={index}
-              from={isUser ? "user" : "assistant"}
-              dir={dir}
-              data-testid={isUser ? "message-user" : "message-assistant"}
-            >
-              {isUser ? (
-                <UserMessage content={message.content} />
-              ) : (
-                <MessageContent>
-                  {/* The live turn's reasoning, above the answer. Only the last
-                      assistant bubble can be live; the hook clears `thinking`
-                      when the turn ends, so this never persists into history. */}
-                  {isLast && thinking ? (
-                    <ThinkingPanel
-                      text={thinking}
-                      streaming={isMessageStreaming}
-                      className="mb-2"
-                    />
-                  ) : null}
-                  {/* Live tool cards: show the "creating <file>…" placeholder
-                      while a tool's arguments still stream, before its settled
-                      section lands in the reply. Only the live (last) bubble. */}
-                  {isLast && liveTools.length > 0 ? (
-                    <LiveToolCard tools={liveTools} className="mb-2" />
-                  ) : null}
-                  {isLiveEmpty ? (
-                    <TypingIndicator />
-                  ) : (
-                    <AssistantReply
-                      content={message.content}
-                      streaming={isMessageStreaming}
-                    />
-                  )}
-                </MessageContent>
-              )}
-            </Message>
+              message={message}
+              isLast={isLast}
+              streaming={streaming}
+              thinking={isLast ? thinking : ""}
+              liveTools={isLast ? liveTools : EMPTY_LIVE_TOOLS}
+            />
           );
         })}
 
