@@ -80,11 +80,23 @@ export type Conversation = {
   message_count: number;
 };
 
+// docs/miniapp-api.md §4 `GET /api/conversations/{cid}` — one file referenced by
+// a stored message. `filename` is the name served by the files route; the rest
+// of the object is Ordo's metadata and stays opaque here because the Mini App
+// does not render it (docs/miniapp-api.md §4 "attachments").
+export type ChatAttachment = {
+  filename: string;
+  [key: string]: unknown;
+};
+
 // docs/miniapp-api.md §4 `GET /api/conversations/{cid}` — `messages[i]` is a
 // stored OpenAI-style message dict, e.g. `{ "role": "user", "content": "hi" }`.
+// An assistant message may also carry `attachments` (files it produced, or the
+// uploaded file it worked on); a message without them renders as before.
 export type ChatMessage = {
   role: "user" | "assistant";
   content: string;
+  attachments?: ChatAttachment[];
 };
 
 // docs/miniapp-api.md §4 `GET /api/conversations/{cid}` — `{ meta, messages }`.

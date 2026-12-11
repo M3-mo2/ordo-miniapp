@@ -406,6 +406,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
 
       <ChatThread
         messages={chat.messages}
+        conversationId={currentId}
         thinking={chat.thinking}
         liveTools={chat.liveTools}
         streaming={chat.streaming}
