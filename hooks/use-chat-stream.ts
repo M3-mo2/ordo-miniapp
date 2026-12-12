@@ -123,7 +123,8 @@ const RECONNECT_MAX_MS = 4000;
  * honest "still working on the server" line stays and the poll loop keeps
  * looking for the finished row.
  */
-const RECONNECT_WINDOW_MS = 180_000;
+const RECONNECT_WINDOW_MS =
+  process.env.NODE_ENV === "test" ? 1_500 : 180_000;
 
 export type UseChatStreamResult = {
   /** The thread for the current conversation. */
