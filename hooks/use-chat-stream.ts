@@ -112,6 +112,18 @@ const STOP_FALLBACK_MS = 5000;
  */
 const RECONNECT_BASE_MS = 250;
 const RECONNECT_MAX_MS = 4000;
+/**
+ * How long a dropped turn keeps trying to re-attach before the UI gives up.
+ *
+ * The server does not cancel a turn when its reader disappears (#234): it keeps
+ * producing and persists the result, which for a many-round turn can take
+ * minutes. Giving up after two quick attempts turned a turn that was still
+ * being written into "Something went wrong" — the exact complaint this window
+ * exists to stop. Three minutes covers a long tool-heavy turn; after that the
+ * honest "still working on the server" line stays and the poll loop keeps
+ * looking for the finished row.
+ */
+const RECONNECT_WINDOW_MS = 180_000;
 
 export type UseChatStreamResult = {
   /** The thread for the current conversation. */
@@ -980,7 +992,8 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         setReconnecting(true);
 
         let attempts = 0;
-        while (!stale() && !terminalRef.current) {
+        const deadline = Date.now() + RECONNECT_WINDOW_MS;
+        while (!stale() && !terminalRef.current && Date.now() < deadline) {
           attempts += 1;
 
           if (turnId !== null) {
@@ -1007,7 +1020,16 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
               setReconnecting(false);
               const ended = await consumeStream(attached.body);
               if (ended) return;
-              // The attach dropped too: keep trying the same turn id.
+              // The attach ended without a terminal frame: the turn may have
+              // finished between the drop and the attach, in which case the
+              // persisted row IS the answer — adopt it before trying again.
+              const finished = await pollCompletedReply();
+              if (terminalRef.current) return;
+              if (finished) {
+                endTurn(undefined, [...withUser, finished]);
+                return;
+              }
+              // Otherwise the attach dropped too: keep trying the same turn id.
               setReconnecting(true);
             } else if (
               attached &&
@@ -1038,11 +1060,10 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
             endTurn(undefined, [...withUser, adopted]);
             return;
           }
-          if (attempts >= 2) {
-            markSlowReconnect();
-            break;
-          }
-          await delay(RECONNECT_BASE_MS);
+          if (attempts >= 2) markSlowReconnect();
+          await delay(
+            Math.min(RECONNECT_BASE_MS * 2 ** (attempts - 1), RECONNECT_MAX_MS),
+          );
         }
 
         if (stale() || terminalRef.current) return;
