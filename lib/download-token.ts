@@ -27,6 +27,33 @@ const TOKEN_TTL_SECONDS = 300;
 /** Query parameter the signed token travels in. */
 export const DOWNLOAD_TOKEN_PARAM = "t";
 
+function decodeOnce(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * The one shape a download filename may have, on **both** the cookie and token
+ * paths: a single bare segment, equal to its own decoded form, with no
+ * separator, traversal marker or control character. The token seals a filename,
+ * so a token minted for a crafted name must still be refused by the route.
+ */
+export function isSafeDownloadFilename(
+  raw: string | undefined,
+): raw is string {
+  if (typeof raw !== "string" || raw.length === 0) return false;
+  if (raw === "." || raw.includes("..")) return false;
+  if (raw.includes("/") || raw.includes("\\")) return false;
+  for (const character of raw) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code === 0 || code === 0x7f || code < 0x20) return false;
+  }
+  return decodeOnce(raw) === raw;
+}
+
 /** The fields sealed into a download token. */
 type DownloadTokenPayload = {
   /** Conversation the file belongs to (the route re-checks ownership via Ordo). */

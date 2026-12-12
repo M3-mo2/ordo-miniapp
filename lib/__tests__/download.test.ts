@@ -116,7 +116,9 @@ describe("downloadAttachment", () => {
     const downloadFile = vi.fn((_params, callback?: (ok: boolean) => void) =>
       callback?.(true),
     );
-    window.Telegram = { WebApp: { initData: "x", downloadFile } };
+    window.Telegram = {
+      WebApp: { initData: "x", downloadFile } as TelegramWebApp,
+    };
     fetchMock
       .mockResolvedValueOnce(new Response(new Blob(["hello"]), { status: 200 }))
       .mockResolvedValueOnce(
@@ -150,7 +152,9 @@ describe("downloadAttachment", () => {
 
   it("surfaces a probe 404 as a soft error without minting", async () => {
     const downloadFile = vi.fn();
-    window.Telegram = { WebApp: { initData: "x", downloadFile } };
+    window.Telegram = {
+      WebApp: { initData: "x", downloadFile } as TelegramWebApp,
+    };
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ code: "not_found" }), {
         status: 404,

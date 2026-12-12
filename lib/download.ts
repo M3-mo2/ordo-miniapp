@@ -21,6 +21,16 @@
 // "file no longer available" instead of handing Telegram a URL that fails
 // inside its own prompt.
 
+/**
+ * The Bot API 8.0+ native downloader. Declared locally so the download feature
+ * does not have to widen the shared `TelegramWebApp` ambient type; the SDK may
+ * not expose `downloadFile` on older clients, so it stays optional here too.
+ */
+type NativeDownloadFile = (
+  params: { url: string; file_name?: string },
+  callback?: (accepted: boolean) => void,
+) => void;
+
 /** A failed download, carrying the §3 `{ code }` (or `"error"` when none). */
 export class DownloadError extends Error {
   readonly code: string;
@@ -117,7 +127,11 @@ export async function downloadAttachment(
   cid: string,
   filename: string,
 ): Promise<void> {
-  const downloadFile = window.Telegram?.WebApp?.downloadFile;
+  const downloadFile = (
+    window.Telegram?.WebApp as
+      | { downloadFile?: NativeDownloadFile }
+      | undefined
+  )?.downloadFile;
 
   // Native path: probe with the cookie first so `not_found`/auth surface as a
   // soft note, then hand Telegram a cookie-less signed URL it can actually

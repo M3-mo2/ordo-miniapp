@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DOWNLOAD_TOKEN_PARAM,
+  isSafeDownloadFilename,
   mintDownloadToken,
   readDownloadSession,
   readDownloadToken,
@@ -89,8 +90,37 @@ describe("readDownloadSession", () => {
     expect(readDownloadSession(req, "c_1", "main.py", null)).toBeNull();
   });
 
+  it("rejects a token minted for a different conversation", () => {
+    const req = requestWithToken(mintDownloadToken("c_1", "main.py", "sealed.sig"));
+    expect(readDownloadSession(req, "c_2", "main.py", null)).toBeNull();
+  });
+
   it("returns null when there is neither cookie nor token", () => {
     const req = { nextUrl: new URL("http://localhost/x") } as NextRequest;
     expect(readDownloadSession(req, "c_1", "main.py", null)).toBeNull();
+  });
+});
+
+describe("isSafeDownloadFilename", () => {
+  it.each(["main.py", "notes report.txt", "files-abc123.zip", "ümlaut.txt"])(
+    "accepts the bare name %j",
+    (name) => {
+      expect(isSafeDownloadFilename(name)).toBe(true);
+    },
+  );
+
+  it.each([
+    "",
+    ".",
+    "..",
+    "../etc/passwd",
+    "..\\etc\\passwd",
+    "a/b",
+    "a\\b",
+    "a\0b",
+    "notes%2Etxt",
+    "%252e%252e%252fetc%252fpasswd",
+  ])("refuses the unsafe name %j", (name) => {
+    expect(isSafeDownloadFilename(name)).toBe(false);
   });
 });

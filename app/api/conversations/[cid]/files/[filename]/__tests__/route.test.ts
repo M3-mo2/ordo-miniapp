@@ -213,4 +213,78 @@ describe("GET /api/conversations/[cid]/files/[filename]", () => {
     expect(await res.json()).toEqual({ code: "bad_session" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("rejects a token minted for a different conversation", async () => {
+    const token = mintDownloadToken("c1", "main.py", TOKEN);
+
+    const res = await fileGet(
+      request("c2", "main.py", { withSession: false, token }),
+      context("c2", "main.py"),
+    );
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ code: "bad_session" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an expired token with bad_session, not a 500", async () => {
+    const token = mintDownloadToken("c1", "main.py", TOKEN);
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 301_000);
+    try {
+      const res = await fileGet(
+        request("c1", "main.py", { withSession: false, token }),
+        context("c1", "main.py"),
+      );
+
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ code: "bad_session" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects a garbage token with bad_session, not a 500", async () => {
+    const res = await fileGet(
+      request("c1", "main.py", { withSession: false, token: "not-a-token" }),
+      context("c1", "main.py"),
+    );
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ code: "bad_session" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["../etc/passwd", "..\\etc\\passwd", "a/b", "notes%2Etxt"])(
+    "refuses a sealed traversal name %j before Ordo",
+    async (name) => {
+      const token = mintDownloadToken("c1", name, TOKEN);
+
+      const res = await fileGet(
+        request("c1", name, { withSession: false, token }),
+        context("c1", name),
+      );
+
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ code: "not_found" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("never writes the minted token to the log", async () => {
+    const token = mintDownloadToken("c1", "main.py", TOKEN);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    fetchMock.mockRejectedValueOnce(new Error("connect ECONNREFUSED"));
+
+    const res = await fileGet(
+      request("c1", "main.py", { withSession: false, token }),
+      context("c1", "main.py"),
+    );
+    log.mockRestore();
+
+    expect(res.status).toBe(502);
+    const logged = log.mock.calls.flat().map(String).join("\n");
+    expect(logged).not.toContain(token);
+  });
 });

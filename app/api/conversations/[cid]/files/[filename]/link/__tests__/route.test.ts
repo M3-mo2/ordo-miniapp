@@ -15,7 +15,10 @@ function request(withSession = true): NextRequest {
     "http://localhost/api/conversations/c_1/files/main.py/link",
     {
       method: "POST",
-      headers: withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}` } : {},
+      headers: {
+        "sec-fetch-site": "same-origin",
+        ...(withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}` } : {}),
+      },
     },
   );
 }
@@ -56,5 +59,24 @@ describe("POST /api/conversations/[cid]/files/[filename]/link", () => {
       filename: "main.py",
       session: TOKEN,
     });
+  });
+
+  it.each(["../etc/passwd", "..\\etc\\passwd", "a/b", "notes%2Etxt"])(
+    "refuses to mint a token for the unsafe name %j",
+    async (filename) => {
+      const res = await linkPost(request(), {
+        params: Promise.resolve({ cid: "c_1", filename }),
+      });
+
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ code: "not_found" });
+    },
+  );
+
+  it("answers 502, not a 500, when the signing key is missing", async () => {
+    vi.stubEnv("ORDO_API_KEY", "");
+    const res = await linkPost(request(), context);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ code: "error" });
   });
 });
