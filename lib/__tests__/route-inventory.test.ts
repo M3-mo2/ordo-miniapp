@@ -33,7 +33,13 @@ const OUTSIDE: Record<string, string> = {
 };
 
 /** The exports that *are* the pipeline: a handler built by one of these. */
-const ENTRY_POINTS = ["withRoute", "withPublicRoute", "proxyJson", "proxyJsonForCid"];
+const ENTRY_POINTS = [
+  "withRoute",
+  "withPublicRoute",
+  "proxyJson",
+  "proxyJsonForCid",
+  "proxyJsonForTurn",
+];
 
 // Next serves a handler from `route.ts`, `route.js`, `route.tsx` or
 // `route.jsx`. The walk only knew `route.ts`, so a hand-rolled `route.js` was

@@ -118,6 +118,30 @@ function toStreamEvent(
   const payload = data as Record<string, unknown>;
 
   switch (name) {
+    case "turn":
+    case "turn_started":
+    case "turn_info": {
+      // The turn id can be a top-level string field (`turn_id` in the contract)
+      // or nested under `turn`. Accept the documented shape plus the obvious
+      // aliases so a contract spelling change cannot silently disable re-attach.
+      const nested =
+        typeof payload.turn === "object" && payload.turn !== null
+          ? (payload.turn as Record<string, unknown>)
+          : undefined;
+      const candidates = [
+        payload.turn_id,
+        payload.turnId,
+        payload.id,
+        payload.turn,
+        nested?.id,
+        nested?.turn_id,
+        nested?.turnId,
+      ];
+      const turnId = candidates.find(
+        (value): value is string => typeof value === "string" && value.length > 0,
+      );
+      return turnId ? { type: "turn", turnId } : null;
+    }
     case "reasoning":
       return { type: "reasoning", t: typeof payload.t === "string" ? payload.t : "" };
     case "tool_call":

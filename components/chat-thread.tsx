@@ -76,6 +76,16 @@ type ChatThreadProps = {
   /** True while a stream is open (shows the typing indicator). */
   streaming: boolean;
   /**
+   * True while a dropped stream is being re-attached. Renders one quiet line
+   * above the thread; the partial answer and live cards stay untouched.
+   */
+  reconnecting?: boolean;
+  /**
+   * True once re-attaching has failed twice: the quiet line becomes the honest
+   * "Still working on the server" copy.
+   */
+  stillWorkingOnServer?: boolean;
+  /**
    * True when the current thread was reopened because its old conversation id
    * no longer exists on the server. Rendered once, above the kept user turn.
    */
@@ -396,6 +406,8 @@ export function ChatThread({
   liveTools = EMPTY_LIVE_TOOLS,
   conversationId = null,
   streaming,
+  reconnecting = false,
+  stillWorkingOnServer = false,
   reopened = false,
   className,
 }: ChatThreadProps) {
@@ -435,6 +447,21 @@ export function ChatThread({
             This chat no longer exists on the server, so it was reopened as a
             new one. Your message below was kept.
           </p>
+        ) : null}
+
+        {reconnecting ? (
+          <div
+            role="status"
+            data-testid="chat-reconnecting"
+            className="flex items-center gap-2 text-xs text-muted-foreground"
+          >
+            <TypingIndicator className="py-0" />
+            <span>
+              {stillWorkingOnServer
+                ? "Still working on the server. The answer will appear here."
+                : "Reconnecting\u2026"}
+            </span>
+          </div>
         ) : null}
 
         {messages.map((message, index) => {
