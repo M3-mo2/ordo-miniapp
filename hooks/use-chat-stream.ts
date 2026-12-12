@@ -55,7 +55,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { applyToolCall, applyToolDelta, toLiveTools, type LiveTool, type LiveToolCall } from "@/lib/live-tools";
+import {
+  applyToolCall,
+  applyToolDelta,
+  liveToolIdentity,
+  settledToolIdentity,
+  toLiveTools,
+  type LiveTool,
+  type LiveToolCall,
+} from "@/lib/live-tools";
 import {
   alignToolResults,
   parseToolCalls,
@@ -398,11 +406,11 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       // so live cards from different rounds can never collide or merge.
       const scopedIndex = (wireIndex: number) => liveRoundRef.current * 1000 + wireIndex;
 
-      // How many settled `## Tool: <name>` sections of each name have already
-      // been redeemed against a live card this turn. Compared against the
-      // running total in `assistant`, so replaying the whole (cumulative) reply
-      // on every delta never re-debits an earlier round's sections against a
-      // later round's still-live cards.
+      // How many settled `## Tool:` sections of each identity (name + filename
+      // for file tools) have already been redeemed against a live card this
+      // turn. Compared against the running total in `assistant`, so replaying
+      // the whole (cumulative) reply on every delta never re-debits an earlier
+      // round's sections against a later round's still-live cards.
       const redeemed = new Map<string, number>();
 
       /**
@@ -430,7 +438,8 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         const totals = new Map<string, number>();
         for (const segment of parseToolCalls(content)) {
           if (segment.type === "tool") {
-            totals.set(segment.name, (totals.get(segment.name) ?? 0) + 1);
+            const identity = settledToolIdentity(segment.name, segment.body);
+            totals.set(identity, (totals.get(identity) ?? 0) + 1);
           }
         }
         let changed = false;
@@ -439,10 +448,14 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           // An unnamed call can never match a section by name (a `## Tool:`
           // section always carries a name); it is redeemed positionally below.
           if (call.name === "") return true;
-          const seen = redeemed.get(call.name) ?? 0;
-          if (seen < (totals.get(call.name) ?? 0)) {
+          // Match by the same identity the settled renderer derives — name plus
+          // filename for file tools — so reversed results drop the file whose
+          // section actually landed, not whichever call happened to be first.
+          const identity = liveToolIdentity(call.name, call.args);
+          const seen = redeemed.get(identity) ?? 0;
+          if (seen < (totals.get(identity) ?? 0)) {
             // This call's section has settled: consume one occurrence.
-            redeemed.set(call.name, seen + 1);
+            redeemed.set(identity, seen + 1);
             matchedNamed += 1;
             changed = true;
             return false;

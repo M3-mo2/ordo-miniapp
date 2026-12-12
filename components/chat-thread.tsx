@@ -166,9 +166,34 @@ function AssistantReply({
     [content, tools, streaming],
   );
 
+  // A live file tool whose settled section already rendered must never appear
+  // again: match it by the same identity the settled card carries (name +
+  // filename), consuming one settled occurrence per live card. This drops a
+  // stale card left behind if the stream failed to redeem it (so one file can
+  // never show as both done and running) while still allowing the same tool to
+  // run the same file again later in the turn.
+  const settledFileCounts = new Map<string, number>();
+  blocks.forEach((block) => {
+    if (block.type === "toolFileCard") {
+      const identity = `${block.name}\u0000${block.display.filename}`;
+      settledFileCounts.set(identity, (settledFileCounts.get(identity) ?? 0) + 1);
+    }
+  });
+  const unredeemedSettled = new Map(settledFileCounts);
+  const visibleLiveTools = (liveTools ?? []).filter((tool) => {
+    if (!isFileToolCall(tool)) return true;
+    const identity = `${tool.name}\u0000${tool.filename ?? ""}`;
+    const remaining = unredeemedSettled.get(identity) ?? 0;
+    if (remaining > 0) {
+      unredeemedSettled.set(identity, remaining - 1);
+      return false;
+    }
+    return true;
+  });
+
   // The one file tool still being written (at most one rendered active, see
   // `LiveToolCard`).
-  const active = activeFileTool(liveTools ?? []);
+  const active = activeFileTool(visibleLiveTools);
 
   let lastToolsIndex = -1;
   blocks.forEach((block, index) => {
@@ -186,7 +211,11 @@ function AssistantReply({
   // React reconciles the SAME DOM node (no remount, no entrance re-fire, no
   // position hop). Every other live tool folds into one tail `LiveToolCard`
   // (`live:rest`).
-  type Item = { key: string; node: ReactNode };
+  // Each item carries whether it is the one in-progress file card, so the
+  // final order is decided by state (a stable partition) rather than by push
+  // order. A future block insertion can therefore never put a running card
+  // above a finished one again.
+  type Item = { key: string; node: ReactNode; running: boolean };
   const items: Item[] = [];
   let fileOrdinal = 0;
 
@@ -195,6 +224,7 @@ function AssistantReply({
       items.push({
         key: `prose:${index}`,
         node: <MessageResponse dir="auto">{block.text}</MessageResponse>,
+        running: false,
       });
       return;
     }
@@ -214,6 +244,7 @@ function AssistantReply({
             language={display.language}
           />
         ),
+        running: false,
       });
       return;
     }
@@ -227,6 +258,7 @@ function AssistantReply({
           streaming={streaming && index === lastToolsIndex}
         />
       ),
+      running: false,
     });
   });
 
@@ -236,7 +268,7 @@ function AssistantReply({
   // concurrent file tools settle beneath it — and equals its final settled
   // ordinal, so its key collides with its settled successor and React keeps the
   // DOM node (no remount, no entrance re-fire, no position hop).
-  const liveFileCount = (liveTools ?? []).filter(isFileToolCall).length;
+  const liveFileCount = visibleLiveTools.filter(isFileToolCall).length;
   const activeFileOrdinal = active ? fileOrdinal + liveFileCount - 1 : -1;
 
   // The active live file card, keyed by its own file-card ordinal. It is
@@ -258,21 +290,37 @@ function AssistantReply({
           entered={false}
         />
       ),
+      running: true,
     });
   }
 
-  // The tail live activity: every generic tool, plus any file tool that is not
-  // the active one (already rendered above). `LiveToolCard` skips `activeTool`.
-  if (liveTools && liveTools.length > 0) {
+  // The remaining live activity: every generic tool, plus any file tool that is
+  // not the active one. `LiveToolCard` renders earlier file tools as resting
+  // (done-looking) cards above the active one. The stable partition below keeps
+  // them there even if a settled block is later pushed in between.
+  if (visibleLiveTools.length > 0) {
     items.push({
       key: "live:rest",
-      node: <LiveToolCard tools={liveTools} activeTool={active ?? null} />,
+      node: <LiveToolCard tools={visibleLiveTools} activeTool={active ?? null} />,
+      running: false,
     });
   }
+
+  // State, not arrival, decides the order: every non-running child keeps its
+  // chronological position, and the one running card is appended last. The
+  // stable sort (with the original index as the tie-break) makes this
+  // independent of how the items were pushed.
+  const orderedItems = items
+    .map((item, index) => ({ item, index }))
+    .sort(
+      (a, b) =>
+        Number(a.item.running) - Number(b.item.running) || a.index - b.index,
+    )
+    .map(({ item }) => item);
 
   return (
     <div className="flex flex-col gap-3">
-      {items.map((item) => (
+      {orderedItems.map((item) => (
         <Fragment key={item.key}>{item.node}</Fragment>
       ))}
     </div>
