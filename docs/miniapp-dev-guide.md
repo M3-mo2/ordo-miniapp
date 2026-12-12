@@ -220,6 +220,41 @@ and the service key.
 - **`403 no_balance`** — the wallet is empty. This is **not** an error to retry:
   show the balance wall and **send the user back to the bot** to top up. There is
   no top-up flow in the Mini App.
+- **Downloads need the Next.js backend too.** When the agent produces files, the
+  turn's stream ends with `attachment` frames carrying metadata only (never
+  bytes). Fetch each file from `GET /api/conversations/{cid}/files/{filename}`
+  through your Next.js route handler — the browser still never calls Ordo
+  directly, and the download URL is meaningless without `X-Api-Key` + the
+  session bearer. The same payloads are persisted on the assistant message as
+  `attachments` and returned by `GET /api/conversations/{cid}`, so render the
+  download list from history after a reload too (live frames and history agree).
+  This holds for a turn the **user stopped** as well: the `attachment` frames
+  arrive live just before the terminal `error {"code":"stopped"}` (only when
+  files were produced before the stop), and the same payloads are persisted, so
+  a reload shows them too. An errored/blocked turn emits none.
+- **The download route is allow-listed.** `GET .../files/{filename}` only serves
+  a name the conversation actually references (an `attachments` entry or a
+  received upload). A file that exists in the workspace but was never offered is
+  `404` — do not build UI that lets users type arbitrary filenames; only render
+  buttons for the `attachments` the server gave you.
+- **Tool cards: the `## Tool:` section is the model's summary, not the user's.**
+  Do not show the raw `## Tool: <name>` section text to the user — for file tools
+  it is boilerplate ("Created 'main.py' (2450 characters)…"). When a `tool_result`
+  frame carries a `display`, render that structured card instead and hide the
+  section. The same `display` is persisted and returned as `tools[]` on the
+  assistant message (`GET /api/conversations/{cid}` §4), so a reload shows the
+  same card. `tools[k]` maps to the k-th `## Tool:` section in `content`.
+- **Live code arrives decoded — don't parse JSON.** For `create_file`/`edit_file`
+  the server emits `tool_delta` frames whose `t` is already the real (un-escaped)
+  text; concatenate `t` per `i` and render. You never need to decode the partial
+  JSON in `tool_call.a`.
+- **Reset live tool state on every `status` frame.** The tool-call index `i`
+  restarts at 0 each tool round, so `tool_delta`/`tool_call`/`tool_result` for a
+  new round must not be appended to the previous round's card. Clear your live
+  accumulator when `status` arrives.
+- **A settled `tool_result` may have no preceding live card.** An empty-arguments
+  call emits no `tool_call`/`tool_delta`, so handle a card that appears settled
+  without a live phase.
 
 ## 7. Watching Content-Security-Policy violations
 

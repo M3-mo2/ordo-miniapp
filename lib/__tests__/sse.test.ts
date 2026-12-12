@@ -118,6 +118,47 @@ describe("parseSseChunks", () => {
     ]);
   });
 
+  it("parses a tool_delta frame with its decoded text", () => {
+    // docs §5 "Live tool calls": `t` is the already-un-escaped code.
+    const chunk =
+      'event: tool_delta\ndata: {"i":0,"name":"create_file","f":"content","t":"def add(a, b):\\n"}\n\n';
+
+    const { events } = parseSseChunks(chunk, "");
+
+    expect(events).toEqual([
+      { type: "tool_delta", i: 0, name: "create_file", f: "content", t: "def add(a, b):\n" },
+    ]);
+  });
+
+  it("defaults a tool_delta's missing fields rather than throwing", () => {
+    const chunk = "event: tool_delta\ndata: {}\n\n";
+    const { events } = parseSseChunks(chunk, "");
+    expect(events).toEqual([{ type: "tool_delta", i: 0, name: "", f: "", t: "" }]);
+  });
+
+  it("parses an attachment bundle frame", () => {
+    // docs/miniapp-api.md §5: 3+ produced files arrive as one zipped bundle,
+    // now named per-turn-unique (`files-<token>.zip`) and treated as opaque.
+    const chunk =
+      'event: attachment\ndata: {"filename":"files-a1b2c3.zip","size":12288,"zipped":true,"count":3}\n\n';
+
+    const { events } = parseSseChunks(chunk, "");
+
+    expect(events).toEqual([
+      { type: "attachment", filename: "files-a1b2c3.zip", size: 12288, zipped: true, count: 3 },
+    ]);
+  });
+
+  it("defaults an attachment's missing fields rather than throwing", () => {
+    const chunk = "event: attachment\ndata: {}\n\n";
+
+    const { events } = parseSseChunks(chunk, "");
+
+    expect(events).toEqual([
+      { type: "attachment", filename: "", size: 0, zipped: false, count: 1 },
+    ]);
+  });
+
   it("defaults a tool_call's missing fields rather than throwing", () => {
     const chunk = "event: tool_call\ndata: {}\n\n";
 
@@ -156,5 +197,123 @@ describe("parseSseChunks", () => {
     const { events } = parseSseChunks(chunk, "");
 
     expect(events).toEqual([{ type: "done", reply: "ok" }]);
+  });
+});
+
+describe("tool_result display", () => {
+  /** The single parsed `tool_result` event's display. */
+  function displayFrom(data: unknown) {
+    const chunk = `event: tool_result\ndata: ${JSON.stringify(data)}\n\n`;
+    const [event] = parseSseChunks(chunk, "").events;
+    if (event.type !== "tool_result") throw new Error("not a tool_result");
+    return event.display;
+  }
+
+  it("parses a create display", () => {
+    expect(
+      displayFrom({
+        i: 0,
+        name: "create_file",
+        display: {
+          action: "create",
+          filename: "main.py",
+          language: "python",
+          content: "x = 1\n",
+          chars: 6,
+          lines: 1,
+          truncated: false,
+        },
+      }),
+    ).toEqual({
+      action: "create",
+      filename: "main.py",
+      language: "python",
+      content: "x = 1\n",
+      chars: 6,
+      lines: 1,
+      truncated: false,
+    });
+  });
+
+  it("parses an edit display", () => {
+    expect(
+      displayFrom({
+        i: 0,
+        name: "edit_file",
+        display: {
+          action: "edit",
+          filename: "main.py",
+          language: "python",
+          old_string: "return a - b",
+          new_string: "return a + b",
+          replace_all: false,
+          start_line: 12,
+          occurrences: 1,
+          preview: "12: ...",
+          truncated: false,
+        },
+      }),
+    ).toEqual({
+      action: "edit",
+      filename: "main.py",
+      language: "python",
+      old_string: "return a - b",
+      new_string: "return a + b",
+      replace_all: false,
+      start_line: 12,
+      occurrences: 1,
+      preview: "12: ...",
+      truncated: false,
+    });
+  });
+
+  it("parses a read display", () => {
+    expect(
+      displayFrom({
+        i: 0,
+        name: "read_file",
+        display: {
+          action: "read",
+          filename: "main.py",
+          language: "python",
+          content: "import os\n",
+          start_line: 1,
+          end_line: 1,
+          total_lines: 240,
+          truncated: true,
+        },
+      }),
+    ).toEqual({
+      action: "read",
+      filename: "main.py",
+      language: "python",
+      content: "import os\n",
+      start_line: 1,
+      end_line: 1,
+      total_lines: 240,
+      truncated: true,
+    });
+  });
+
+  it("omits the display when the frame has none (non-file tool)", () => {
+    const chunk = 'event: tool_result\ndata: {"i":0,"name":"web_search"}\n\n';
+    const [event] = parseSseChunks(chunk, "").events;
+    expect(event).toEqual({ type: "tool_result", i: 0, name: "web_search", display: undefined });
+  });
+
+  it("omits the display for an unknown action rather than throwing", () => {
+    expect(displayFrom({ i: 0, name: "x", display: { action: "bogus" } })).toBeUndefined();
+  });
+
+  it("coerces missing display fields and defaults an unknown language to text", () => {
+    expect(displayFrom({ i: 0, name: "create_file", display: { action: "create" } })).toEqual({
+      action: "create",
+      filename: "",
+      language: "text",
+      content: "",
+      chars: 0,
+      lines: 0,
+      truncated: false,
+    });
   });
 });

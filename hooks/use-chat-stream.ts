@@ -14,8 +14,21 @@
 //
 //   reasoning → append `t` to the live "thinking" text (shown in a separate
 //               panel; NEVER part of the answer or the final `done.reply`)
+//   tool_call → accumulate a tool call's streamed arguments into a live
+//               "creating <file>…" card (shown while they arrive and kept
+//               through execution; NEVER part of the answer)
+//   tool_delta → append the already-decoded code of a file tool (create/edit)
+//               onto its live card, so the code streams in highlighted. NEVER
+//               part of the answer.
+//   tool_result → the settled structured `display` for a tool; kept and aligned
+//               to the reply's `## Tool:` sections at turn end so the finalized
+//               message carries a `tools[]` array (docs §4/§5). NEVER part of
+//               the answer.
 //   delta  → append `t` to the live assistant message
-//   status → a tool round started (the typing indicator stays up)
+//   status → the tool round is now executing; the live cards from `tool_call`
+//            MUST persist through it (not be cleared), each dropping only as
+//            its own `## Tool:` result section streams in
+//   attachment → collect a produced file for download (never part of the reply)
 //   notice → a `sonner` toast (e.g. the balance ran out during the turn)
 //   error  → terminal failure; discard the partial when `content_blocked`
 //   done   → terminal success; finalize with `reply`
@@ -32,15 +45,25 @@
 //   or starts a new one mid-stream). Every turn now carries a **generation id**
 //   (`generationRef`, incremented at the start of each `send`) plus its own
 //   **`AbortController`**. Every state commit and terminal transition is guarded
-//   by `myGen === generationRef.current`, and `cancel()` / `stop()` abort the
-//   in-flight reader and bump the generation — so a late frame from an abandoned
+//   by `myGen === generationRef.current`, so a late frame from an abandoned
 //   turn is inert and cannot overwrite the new thread or end the next turn.
+//   `cancel()` (conversation switch / new chat) aborts the reader and bumps the
+//   generation. `stop()` deliberately does NOT: the server answers a stop with
+//   trailing `attachment` frames and a terminal `error {"code":"stopped"}`
+//   (docs §5), so the reader stays open until that terminal (or a bounded
+//   fallback timer) ends the turn.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { applyToolCall, dropSettledLiveTools, toLiveTools, type LiveTool, type LiveToolCall } from "@/lib/live-tools";
+import { applyToolCall, applyToolDelta, toLiveTools, type LiveTool, type LiveToolCall } from "@/lib/live-tools";
+import {
+  alignToolResults,
+  parseToolCalls,
+  TOOL_SECTION_END,
+  type SettledToolResult,
+} from "@/lib/tool-calls";
 import { parseSseChunks } from "@/lib/sse";
-import type { ChatMessage } from "@/lib/types";
+import type { Attachment, ChatMessage } from "@/lib/types";
 
 /** Fallback code for a call that never produced a `{ code }` envelope. */
 const GENERIC_ERROR = "error";
@@ -63,6 +86,14 @@ export const TURN_WATCHDOG = {
   stillWorkingMs: 20_000,
   timeoutMs: 60_000,
 } as const;
+
+/**
+ * How long `stop()` waits for the server's terminal frame before ending the
+ * turn locally. The server answers a stop with trailing `attachment` frames and
+ * a terminal `error {"code":"stopped"}` (docs §5); this bounds the wait so a
+ * dropped stream can never leave the UI hanging on the typing indicator.
+ */
+const STOP_FALLBACK_MS = 5000;
 
 export type UseChatStreamResult = {
   /** The thread for the current conversation. */
@@ -148,8 +179,19 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   const messagesRef = useRef<ChatMessage[]>([]);
   const thinkingRef = useRef("");
   const liveToolsRef = useRef<LiveTool[]>([]);
-  // The raw `tool_call` accumulator for the current round (keyed by wire index).
+  // The raw `tool_call` accumulator (keyed by a round-scoped index; see below).
   const liveCallsRef = useRef<LiveToolCall[]>([]);
+  // The tool round counter for this turn. The wire `i` restarts at 0 each round
+  // (docs §5), and live cards now survive `status` (execution), so two rounds
+  // could otherwise both own index 0 and a new round's fragments would
+  // concatenate onto a lingering card. Scoping the key by round keeps every
+  // call distinct across the whole turn.
+  const liveRoundRef = useRef(0);
+  // The round whose cards were seeded from `status` alone (no `tool_call`
+  // fragments), or -1. If `tool_call` fragments later arrive for that same
+  // round, the seeds are discarded and the real fragments take over, so a name
+  // is never doubled.
+  const seededRoundRef = useRef(-1);
   const streamingRef = useRef(false);
   const stillWorkingRef = useRef(false);
   // The current turn's silence watchdog timers (see `TURN_WATCHDOG`).
@@ -165,12 +207,19 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   const generationRef = useRef(0);
   // The in-flight turn's abort handle, so `cancel`/`stop` can cancel the reader.
   const abortRef = useRef<AbortController | null>(null);
+  // The pending `stop()` safety-fallback timer (< 0 while none). Cleared as soon
+  // as the turn's terminal frame (or a cancel/unmount) lands.
+  const stopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (stopTimerRef.current) {
+        clearTimeout(stopTimerRef.current);
+        stopTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -219,8 +268,14 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     abortRef.current = null;
     terminalRef.current = true;
     streamingRef.current = false;
+    // A pending stop fallback is moot once the turn is abandoned.
+    if (stopTimerRef.current) {
+      clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = null;
+    }
     liveCallsRef.current = [];
     clearWatchdog();
+    seededRoundRef.current = -1;
     commitThinking("");
     commitLiveTools([]);
     if (mountedRef.current) setStreaming(false);
@@ -275,25 +330,142 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           ? base
           : [...base, { role: "user", content: text }];
       let assistant = "";
+      // The turn's produced files from `attachment` frames (§5 "Attachments").
+      // Metadata only; they ride on the finalized assistant message. The server
+      // persists the same payloads, so a reloaded thread renders the same list.
+      let attachments: Attachment[] = [];
+      // This turn's `tool_result` frames, in arrival order. Kept locally so the
+      // finalized message carries the aligned `tools[]` (docs §4/§5).
+      let toolResults: SettledToolResult[] = [];
       commit([...withUser, { role: "assistant", content: "" }]);
+
+      // The number of `<!-- /tool -->` terminators already seen in the reply. A
+      // section is settled by its terminator, not by its heading, so this is
+      // both the redemption gate (below) and the alignment cache key.
+      let lastSectionEndCount = 0;
+
+      // The `tools[]` aligned to the reply's `## Tool:` sections, recomputed only
+      // when the inputs that can change the mapping do: a `tool_result` landed
+      // (`toolResults` identity) or a section boundary was crossed
+      // (`lastSectionEndCount`). `assistantTurn` runs on EVERY `delta`, so
+      // re-running `alignToolResults` — a full `parseToolCalls` over the whole
+      // cumulative reply — on each of them made the turn O(n²). Keyed here (not
+      // module-wide) so it resets per turn.
+      let aligned: {
+        results: readonly SettledToolResult[];
+        ends: number;
+        value: SettledToolResult[];
+      } | null = null;
+      const alignedTools = (content: string): SettledToolResult[] => {
+        if (
+          !aligned ||
+          aligned.results !== toolResults ||
+          aligned.ends !== lastSectionEndCount
+        ) {
+          aligned = {
+            results: toolResults,
+            ends: lastSectionEndCount,
+            value: alignToolResults(content, toolResults),
+          };
+        }
+        return aligned.value;
+      };
+
+      /**
+       * The finalized assistant message. `attachments` (files produced) and
+       * `tools` (structured tool displays) are attached only when the turn
+       * produced them, so a plain turn's message stays `{role, content}` (keeps
+       * stored-history shapes and existing assertions equal). `tools` is aligned
+       * to the reply's `## Tool:` sections positionally, so the renderer can map
+       * `tools[k]` to the k-th section (docs §4).
+       */
+      const assistantTurn = (content: string): ChatMessage => {
+        const tools = alignedTools(content);
+        const message: ChatMessage = { role: "assistant", content };
+        if (attachments.length > 0) message.attachments = attachments;
+        if (tools.length > 0) message.tools = tools;
+        return message;
+      };
       // Each turn starts with no thinking text and no live tool cards (a fresh
       // turn replaces the previous turn's, even for the same conversation).
       commitThinking("");
       liveCallsRef.current = [];
+      liveRoundRef.current = 0;
+      seededRoundRef.current = -1;
       commitLiveTools([]);
 
+      // Keys a wire `i` (which restarts at 0 each round) as a turn-scoped index,
+      // so live cards from different rounds can never collide or merge.
+      const scopedIndex = (wireIndex: number) => liveRoundRef.current * 1000 + wireIndex;
+
+      // How many settled `## Tool: <name>` sections of each name have already
+      // been redeemed against a live card this turn. Compared against the
+      // running total in `assistant`, so replaying the whole (cumulative) reply
+      // on every delta never re-debits an earlier round's sections against a
+      // later round's still-live cards.
+      const redeemed = new Map<string, number>();
+
       /**
-       * Drops any live tool card whose settled `## Tool:` section has now
-       * appeared in the accumulated reply, so the settled timeline owns it and
-       * the same tool never renders twice at the handover. Identity is the same
-       * one the settled renderer uses (tool name + filename chip), so a batch of
-       * same-name calls settles one by one rather than all at the first section.
+       * Drops the live tool cards whose completed `## Tool: <name>` sections have
+       * now appeared in the accumulated reply, so the settled timeline owns them
+       * and a tool never renders twice at the handover.
+       *
+       * Matched by **occurrence**, not by name alone: a round may call the same
+       * tool several times (`read_file` on several files, several `create_file`s),
+       * and each call needs its own card until its own section lands. A
+       * name-only set suppressed every repeat the instant the first section
+       * appeared — so the later live cards never showed and the whole round
+       * looked silent until it finished. Occurrence matching is also cumulative-
+       * safe: only the sections not yet redeemed are counted.
+       *
+       * A section counts as settled only once its `<!-- /tool -->` terminator has
+       * arrived, so the live card is not dropped a few frames early (at the
+       * heading) and the handover lands exactly when the section is complete.
        */
       const dropCompletedLiveTools = (content: string) => {
-        const remaining = dropSettledLiveTools(liveCallsRef.current, content);
-        if (remaining.length === liveCallsRef.current.length) return;
-        liveCallsRef.current = remaining;
-        commitLiveTools(toLiveTools(remaining));
+        const endCount = content.split(TOOL_SECTION_END).length - 1;
+        if (endCount === lastSectionEndCount) return;
+        const newlySettled = endCount - lastSectionEndCount;
+        lastSectionEndCount = endCount;
+        const totals = new Map<string, number>();
+        for (const segment of parseToolCalls(content)) {
+          if (segment.type === "tool") {
+            totals.set(segment.name, (totals.get(segment.name) ?? 0) + 1);
+          }
+        }
+        let changed = false;
+        let matchedNamed = 0;
+        const remaining = liveCallsRef.current.filter((call) => {
+          // An unnamed call can never match a section by name (a `## Tool:`
+          // section always carries a name); it is redeemed positionally below.
+          if (call.name === "") return true;
+          const seen = redeemed.get(call.name) ?? 0;
+          if (seen < (totals.get(call.name) ?? 0)) {
+            // This call's section has settled: consume one occurrence.
+            redeemed.set(call.name, seen + 1);
+            matchedNamed += 1;
+            changed = true;
+            return false;
+          }
+          return true;
+        });
+        // Unnamed cards (a provider that streams `name: ""` on every fragment and
+        // emits no `tool_delta`/seed) are redeemed positionally: each newly
+        // settled section that no named card absorbed consumes the oldest
+        // remaining unnamed card, so it does not linger as a ghost "Working" row
+        // until the turn ends (docs tool-component-conflict.md Conflict 8).
+        let unnamedBudget = newlySettled - matchedNamed;
+        const pruned = remaining.filter((call) => {
+          if (call.name === "" && unnamedBudget > 0) {
+            unnamedBudget -= 1;
+            changed = true;
+            return false;
+          }
+          return true;
+        });
+        if (!changed) return;
+        liveCallsRef.current = pruned;
+        commitLiveTools(toLiveTools(pruned));
       };
 
       /** Applies the single terminal state of the turn (stale-guarded). */
@@ -302,12 +474,18 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         terminalRef.current = true;
         streamingRef.current = false;
         abortRef.current = null;
+        // The terminal frame landed: a pending stop safety fallback is moot.
+        if (stopTimerRef.current) {
+          clearTimeout(stopTimerRef.current);
+          stopTimerRef.current = null;
+        }
         clearWatchdog();
         commit(next);
         // Thinking and live tool cards are transient: once the turn ends the
         // answer (with its settled tool sections) stands alone.
         commitThinking("");
         liveCallsRef.current = [];
+        seededRoundRef.current = -1;
         commitLiveTools([]);
         if (mountedRef.current) {
           setStreaming(false);
@@ -335,8 +513,8 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           if (stale() || terminalRef.current) return;
           // Keep whatever the model already wrote, as with any failed turn.
           const kept: ChatMessage[] =
-            assistant.length > 0
-              ? [...withUser, { role: "assistant", content: assistant }]
+            assistant.length > 0 || attachments.length > 0
+              ? [...withUser, assistantTurn(assistant)]
               : withUser;
           // Unblock the reader before ending: the next read would otherwise
           // hang forever behind a turn the user already saw fail.
@@ -412,8 +590,8 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
             // record just the stream metadata needed to diagnose it.
             if (!terminalRef.current) {
               const kept: ChatMessage[] =
-                assistant.length > 0
-                  ? [...withUser, { role: "assistant", content: assistant }]
+                assistant.length > 0 || attachments.length > 0
+                  ? [...withUser, assistantTurn(assistant)]
                   : withUser;
               console.warn(
                 `stream_lost: conversation ${targetCid}, ${Date.now() - lastFrameAt}ms since last frame, ${framesSeen} frames seen`,
@@ -451,29 +629,107 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
               case "tool_call":
                 // A live fragment of a tool call's arguments (§5 "Live tool
                 // calls"). Accumulate it so a "creating <file>…" card can appear
-                // while the arguments still stream. It is NOT appended to
-                // `assistant`, so it can never reach the answer or `done.reply`.
+                // while the arguments still stream — and keep showing it through
+                // the round's execution. It is NOT appended to `assistant`, so it
+                // can never reach the answer or `done.reply`.
+                //
+                // If this round was seeded from `status` alone (no arguments, no
+                // code), real fragments supersede the guess: drop those placeholder
+                // cards. A card seeded from a `tool_delta` keeps its streamed code
+                // (only its `seeded` flag clears, so the first fragment adopts the
+                // name instead of doubling it).
+                if (seededRoundRef.current === liveRoundRef.current) {
+                  liveCallsRef.current = liveCallsRef.current.filter(
+                    (call) => !(call.seeded && call.code === ""),
+                  );
+                  seededRoundRef.current = -1;
+                }
                 liveCallsRef.current = applyToolCall(
                   liveCallsRef.current,
-                  event.i,
+                  scopedIndex(event.i),
                   event.name,
                   event.a,
                 );
                 commitLiveTools(toLiveTools(liveCallsRef.current));
                 break;
+              case "tool_delta":
+                // docs §5 "Live tool calls": the already-decoded code of a file
+                // tool (create/edit) as it is written. Concatenate `t` per index
+                // (no JSON parsing) so the live card can stream highlighted code.
+                // It is NOT appended to `assistant` (never in the reply).
+                liveCallsRef.current = applyToolDelta(
+                  liveCallsRef.current,
+                  scopedIndex(event.i),
+                  event.name,
+                  event.t,
+                );
+                commitLiveTools(toLiveTools(liveCallsRef.current));
+                break;
+              case "tool_result":
+                // docs §5 "Structured tool results": the settled rich card for
+                // one tool, emitted just before its `## Tool:` section. Keep its
+                // `display` (in arrival order) so the finalized reply can carry
+                // the aligned `tools[]` (docs §4). It never enters the answer.
+                toolResults = [...toolResults, { name: event.name, display: event.display }];
+                break;
               case "delta":
                 assistant += event.t;
-                commit([...withUser, { role: "assistant", content: assistant }]);
                 // A tool's result section may have just completed: drop the
                 // matching live card so the settled timeline owns it and the
-                // tool never shows twice.
+                // tool never shows twice. This must run BEFORE the commit so
+                // the same render can attach the settled `tools[]` (below): the
+                // live card must hand its DOM node straight to the settled card,
+                // never disappear for a frame and remount at `done`.
                 dropCompletedLiveTools(assistant);
+                // Carry the aligned `tools[]` while the turn is still streaming
+                // (not only on the finalized message). At the section terminator
+                // the live card is dropped and this commit renders its settled
+                // successor at the same key/position — the same React element —
+                // so the handover neither re-fires the entrance animation nor
+                // loses the card's local state.
+                commit([...withUser, assistantTurn(assistant)]);
+                break;
+              case "attachment":
+                // A produced file, offered for download (§5 "Attachments").
+                // Metadata only; it rides on the finalized assistant message.
+                attachments = [
+                  ...attachments,
+                  {
+                    filename: event.filename,
+                    size: event.size,
+                    zipped: event.zipped,
+                    count: event.count,
+                  },
+                ];
                 break;
               case "status":
-                // A tool round started; `streaming` already shows the indicator.
-                // Any tool card from the previous round is now settled in prose.
-                liveCallsRef.current = [];
-                commitLiveTools([]);
+                // The tool round is executing (`status` arrives "when the tool
+                // actually runs", docs §5). The cards built from the `tool_call`
+                // fragments MUST keep showing through execution — clearing here
+                // blanked them for the whole (long) run and the row only
+                // reappeared once the result `delta` landed, which is exactly
+                // the "silent, then everything at once" bug. Each card is
+                // removed individually by `dropCompletedLiveTools` as its own
+                // result section streams in.
+                //
+                // Advance the round first so this round's `tool_call` indices
+                // (which restart at 0) never collide with a still-visible card
+                // from the previous round.
+                liveRoundRef.current += 1;
+                // If no `tool_call` fragments preceded this round (a provider
+                // that streams no arguments), seed a plain "working" card from
+                // the round's tool names so activity is never silent.
+                if (liveCallsRef.current.length === 0 && event.tools.length > 0) {
+                  liveCallsRef.current = event.tools.map((name, index) => ({
+                    index: scopedIndex(index),
+                    name,
+                    args: "",
+                    code: "",
+                    seeded: true,
+                  }));
+                  seededRoundRef.current = liveRoundRef.current;
+                  commitLiveTools(toLiveTools(liveCallsRef.current));
+                }
                 break;
               case "notice":
                 toast("You've run out of balance. Top up to keep chatting.");
@@ -486,21 +742,19 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
                 if (event.code === "content_blocked") {
                   // The offending text must never be rendered: drop the partial.
                   endTurn(event.code, withUser);
-                } else if (assistant.length > 0) {
-                  // Keep the partial as the stopped/failed answer.
-                  endTurn(event.code, [
-                    ...withUser,
-                    { role: "assistant", content: assistant },
-                  ]);
+                } else if (assistant.length > 0 || attachments.length > 0) {
+                  // Keep the partial as the stopped/failed answer. Files
+                  // produced before a user stop (attachment frames precede the
+                  // terminal `error {"code":"stopped"}`, docs §5) ride on the
+                  // finalized message even when no prose was emitted yet (the
+                  // stop landed during the silent tool phase).
+                  endTurn(event.code, [...withUser, assistantTurn(assistant)]);
                 } else {
                   endTurn(event.code, withUser);
                 }
                 break;
               case "done":
-                endTurn(undefined, [
-                  ...withUser,
-                  { role: "assistant", content: event.reply },
-                ]);
+                endTurn(undefined, [...withUser, assistantTurn(event.reply)]);
                 break;
             }
           }
@@ -516,8 +770,8 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         // ended.
         if (!stale() && !terminalRef.current) {
           const kept: ChatMessage[] =
-            assistant.length > 0
-              ? [...withUser, { role: "assistant", content: assistant }]
+            assistant.length > 0 || attachments.length > 0
+              ? [...withUser, assistantTurn(assistant)]
               : withUser;
           endTurn(GENERIC_ERROR, kept);
         }
@@ -526,6 +780,10 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         // streaming flag; a stale turn must not clear a newer turn's state.
         if (!stale() && !terminalRef.current) {
           streamingRef.current = false;
+          if (stopTimerRef.current) {
+            clearTimeout(stopTimerRef.current);
+            stopTimerRef.current = null;
+          }
           if (mountedRef.current) setStreaming(false);
         }
         if (!stale()) abortRef.current = null;
@@ -535,7 +793,10 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   );
 
   const stop = useCallback(async (): Promise<void> => {
-    if (!cid) return;
+    // No conversation, or no turn has ever been started: nothing to stop.
+    // (A stop may still arrive after a turn ended on its own — N9 — so the
+    // terminal/streaming flags are deliberately not part of this guard.)
+    if (!cid || generationRef.current === 0) return;
     const myGen = generationRef.current;
 
     // The stop answer is normally best-effort: a failed stop still ends the
@@ -552,11 +813,13 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     //     effects, so the error only has to carry the code.
     // The route forwards Ordo's envelope verbatim, so the code is readable here.
     let code: string | undefined;
+    let stopAccepted = false;
     try {
       const res = await fetch(`/api/conversations/${cid}/stop`, {
         method: "POST",
         credentials: "include",
       });
+      stopAccepted = res.ok;
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as {
           code?: string;
@@ -598,17 +861,52 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       return;
     }
 
-    // End the turn locally, keeping the partial text visible (docs §5(c)), and
-    // abort the reader so its remaining frames are inert. The error carries the
-    // recovery for a stale session or conversation; anything else — including
-    // `401 bad_api_key`, a server misconfiguration the user cannot act on — is
-    // an ordinary best-effort stop.
+    // A stop the server accepted leaves the reader open: the server answers it
+    // with trailing `attachment` frames and a terminal `error {"code":"stopped"}`
+    // (docs §5), so we stay `streaming` until that terminal lands. This keeps
+    // the partial text and surfaces any files produced before the stop.
+    //
+    // Safety fallback: if the terminal never arrives (a dropped stream), end the
+    // turn locally as `stopped` after a short grace period so the UI can never
+    // hang on the typing indicator.
+    if (stopAccepted) {
+      if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = setTimeout(() => {
+        stopTimerRef.current = null;
+        if (myGen !== generationRef.current || terminalRef.current) return;
+        abortRef.current?.abort();
+        abortRef.current = null;
+        terminalRef.current = true;
+        streamingRef.current = false;
+        liveCallsRef.current = [];
+        seededRoundRef.current = -1;
+        clearWatchdog();
+        commitThinking("");
+        commitLiveTools([]);
+        if (mountedRef.current) {
+          setStreaming(false);
+          setError("stopped");
+        }
+      }, STOP_FALLBACK_MS);
+      return;
+    }
+
+    // The stop request itself failed (or was refused): end the turn locally,
+    // keeping the partial text visible (docs §5(c)), and abort the reader so its
+    // remaining frames are inert. A stale session or conversation keeps its
+    // recovery code; anything else — including `401 bad_api_key`, a server
+    // misconfiguration the user cannot act on — is an ordinary best-effort stop.
     abortRef.current?.abort();
     abortRef.current = null;
     generationRef.current += 1;
     terminalRef.current = true;
     streamingRef.current = false;
     liveCallsRef.current = [];
+    seededRoundRef.current = -1;
+    if (stopTimerRef.current) {
+      clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = null;
+    }
     clearWatchdog();
     commitThinking("");
     commitLiveTools([]);

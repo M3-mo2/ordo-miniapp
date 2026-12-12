@@ -14,7 +14,8 @@ import { preloadMarkdownRenderer } from "@/components/ai-elements/message";
 // body with a reader + `TextDecoder({stream:true})`, feeds `parseSseChunks`, and
 // applies the events:
 //   delta  → append `t` to the live assistant message
-//   status → the turn is in a tool round (the typing indicator stays up)
+//   tool_call → accumulate a tool call's streamed args into a live card
+//   status → the tool round is executing; the live cards persist through it
 //   notice → a toast
 //   error  → the turn failed (terminal); discard the partial on content_blocked
 //   done   → finalize with `reply` (terminal)
@@ -23,6 +24,20 @@ import { preloadMarkdownRenderer } from "@/components/ai-elements/message";
 //   - buffered/cross-chunk parsing works through the whole hook,
 //   - exactly ONE terminal state per turn (done xor error),
 //   - a 409 busy surfaces a toast and never opens a second stream.
+
+// A recording wrapper around the real `parseToolCalls`, so a test can assert the
+// hook does not re-parse the whole cumulative reply on every delta.
+const { parseSpy } = vi.hoisted(() => ({ parseSpy: vi.fn() }));
+vi.mock("@/lib/tool-calls", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/tool-calls")>();
+  return {
+    ...actual,
+    parseToolCalls: (content: string) => {
+      parseSpy(content);
+      return actual.parseToolCalls(content);
+    },
+  };
+});
 
 // `toast` is a real dependency (sonner); the hook's toasts are asserted via a
 // module mock so no DOM toaster is needed.
@@ -132,7 +147,15 @@ function manualSse(): {
     }),
     push: (data) =>
       controller.enqueue(typeof data === "string" ? encoder.encode(data) : data),
-    close: () => controller.close(),
+    // Idempotent: on a terminal frame the hook cancels the reader, which closes
+    // the underlying stream, so a later test cleanup `close()` must not throw.
+    close: () => {
+      try {
+        controller.close();
+      } catch {
+        // Already closed by `reader.cancel()`.
+      }
+    },
   };
 }
 
@@ -173,6 +196,7 @@ function setFetch(handler: (url: string, init?: RequestInit) => Response) {
 beforeEach(() => {
   vi.mocked(toast).mockClear();
   vi.mocked(toast.error).mockClear();
+  parseSpy.mockClear();
 });
 
 afterEach(() => {
@@ -398,18 +422,252 @@ describe("useChatStream", () => {
       {
         role: "assistant",
         content: `Let me check. ${toolSection}Done.`,
+        // A folded section with no `tool_result` frame still yields a positional
+        // `tools[]` entry (name only → the renderer keeps the generic card).
+        tools: [{ name: "create_file" }],
       },
     ]);
     expect(result.current.error).toBeUndefined();
     expect(result.current.streaming).toBe(false);
   });
 
+  it("streams decoded tool_delta code into the live card", async () => {
+    // docs §5 "Live tool calls": alongside raw `tool_call` fragments the server
+    // emits `tool_delta` frames with already-decoded code; the card shows it as
+    // it arrives, and it never enters the answer.
+    const hanging = manualSse();
+    setFetch((url) => {
+      if (url.includes("/messages")) return hanging.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("make a file");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    await act(async () => {
+      hanging.push(frame("tool_delta", { i: 0, name: "create_file", f: "content", t: "def add(a, b):\n" }));
+      hanging.push(frame("tool_delta", { i: 0, name: "create_file", f: "content", t: "    return a + b\n" }));
+    });
+    await waitFor(() =>
+      expect(result.current.liveTools).toEqual([
+        { index: 0, name: "create_file", filename: null, code: "def add(a, b):\n    return a + b\n", isFile: true, action: "create" },
+      ]),
+    );
+    // The decoded code is never appended to the answer.
+    expect(result.current.messages.at(-1)?.content).not.toContain("return a + b");
+
+    hanging.close();
+  });
+
+  it("carries a tool_result display onto the finalized message's tools[]", async () => {
+    // docs §4/§5: the settled `display` is persisted and returned as `tools[]`,
+    // so a reloaded (or just-finished) turn renders the same rich card.
+    const display = {
+      action: "create",
+      filename: "main.py",
+      language: "python",
+      content: "def add(a, b):\n    return a + b\n",
+      chars: 34,
+      lines: 2,
+      truncated: false,
+    };
+    const toolSection =
+      '\n\n## Tool: create_file\n\nCreated \'main.py\'.\n<!-- /tool -->\n\n';
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        return sseResponse([
+          'event: tool_call\ndata: {"i":0,"name":"create_file","a":"{\\"filename\\":\\"main.py\\"}"}\n\n',
+          'event: tool_delta\ndata: {"i":0,"name":"create_file","f":"content","t":"def add(a, b):\\n"}\n\n',
+          'event: status\ndata: {"phase":"tools","tools":["create_file"]}\n\n',
+          `event: tool_result\ndata: ${JSON.stringify({ i: 0, name: "create_file", display })}\n\n`,
+          `event: delta\ndata: ${JSON.stringify({ t: toolSection })}\n\n`,
+          `event: done\ndata: ${JSON.stringify({ reply: toolSection })}\n\n`,
+        ]);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("make a file");
+    });
+
+    const last = result.current.messages.at(-1);
+    expect(last?.tools).toEqual([{ name: "create_file", display }]);
+    // The display never leaks into the visible reply.
+    expect(last?.content).not.toContain("language");
+  });
+
+  it("keeps a live card until its section terminator lands, not its heading", async () => {
+    // P6: a section counts as settled only after `<!-- /tool -->`, so the live
+    // card is not dropped a few frames early at the heading.
+    const hanging = manualSse();
+    setFetch((url) => {
+      if (url.includes("/messages")) return hanging.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("make a file");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    await act(async () => {
+      hanging.push(frame("tool_call", { i: 0, name: "create_file", a: '{"filename":"main.py"' }));
+    });
+    await waitFor(() => expect(result.current.liveTools).toHaveLength(1));
+
+    // The heading alone must NOT redeem the card…
+    await act(async () => {
+      hanging.push(frame("delta", { t: "\n\n## Tool: create_file\n\nCreated 'main.py'." }));
+    });
+    expect(result.current.liveTools).toHaveLength(1);
+
+    // …the terminator does.
+    await act(async () => {
+      hanging.push(frame("delta", { t: "\n<!-- /tool -->\n\n" }));
+    });
+    await waitFor(() => expect(result.current.liveTools).toEqual([]));
+
+    hanging.close();
+  });
+
+  it("does not re-parse the whole reply on every delta (P9)", async () => {
+    // `alignToolResults` (a full `parseToolCalls`) must only be recomputed when
+    // a `tool_result` lands, not on every delta; and `dropCompletedLiveTools`
+    // only when a section terminator lands.
+    const toolSection =
+      '\n\n## Tool: create_file\n\nCreated \'main.py\'.\n<!-- /tool -->\n\n';
+    const display = {
+      action: "create",
+      filename: "main.py",
+      language: "python",
+      content: "x = 1\n",
+      chars: 6,
+      lines: 1,
+      truncated: false,
+    };
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        return sseResponse([
+          `event: tool_result\ndata: ${JSON.stringify({ i: 0, name: "create_file", display })}\n\n`,
+          'event: delta\ndata: {"t":"a"}\n\n',
+          'event: delta\ndata: {"t":"b"}\n\n',
+          'event: delta\ndata: {"t":"c"}\n\n',
+          `event: delta\ndata: ${JSON.stringify({ t: toolSection })}\n\n`,
+          'event: delta\ndata: {"t":"d"}\n\n',
+          'event: delta\ndata: {"t":"e"}\n\n',
+          `event: done\ndata: ${JSON.stringify({ reply: `abc${toolSection}de` })}\n\n`,
+        ]);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("make a file");
+    });
+
+    expect(result.current.messages.at(-1)?.tools?.[0]?.name).toBe("create_file");
+    // 6 delta frames, but at most a couple of parse passes — not one per delta.
+    expect(parseSpy.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
+  it("attaches produced files to the finalized assistant message", async () => {
+    // docs/miniapp-api.md §5 "Attachments": attachment frames arrive just
+    // before `done` on a clean-success turn. They are never part of the reply,
+    // but ride on the message for the download list (the server persists the
+    // same payloads, so reloaded history renders the same list).
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        return sseResponse([
+          'event: delta\ndata: {"t":"Created hello.py."}\n\n',
+          'event: attachment\ndata: {"filename":"hello.py","size":812,"zipped":false,"count":1}\n\n',
+          'event: done\ndata: {"reply":"Created hello.py."}\n\n',
+        ]);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("make a file");
+    });
+
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "Created hello.py.",
+      attachments: [{ filename: "hello.py", size: 812, zipped: false, count: 1 }],
+    });
+    // The attachment metadata never leaks into the visible reply.
+    expect(result.current.messages.at(-1)?.content).not.toContain("hello.py\":812");
+  });
+
+  it("collects a zipped bundle frame", async () => {
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        return sseResponse([
+          'event: delta\ndata: {"t":"Done."}\n\n',
+          'event: attachment\ndata: {"filename":"files-a1b2c3.zip","size":12288,"zipped":true,"count":3}\n\n',
+          'event: done\ndata: {"reply":"Done."}\n\n',
+        ]);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("make files");
+    });
+
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "Done.",
+      attachments: [
+        { filename: "files-a1b2c3.zip", size: 12288, zipped: true, count: 3 },
+      ],
+    });
+  });
+
+  it("leaves a plain turn's message free of an attachments key", async () => {
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        return sseResponse([
+          'event: delta\ndata: {"t":"hi"}\n\n',
+          'event: done\ndata: {"reply":"hi"}\n\n',
+        ]);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("hi");
+    });
+
+    // No `attachments` key at all (not `attachments: []`), so stored-history
+    // shapes and existing equality assertions stay unchanged.
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "hi",
+    });
+    expect(result.current.messages.at(-1)).not.toHaveProperty("attachments");
+  });
+
   it("accumulates tool_call fragments into liveTools mid-stream", async () => {
     // docs/miniapp-api.md §5 "Live tool calls": fragments arrive before the tool
     // runs; the hook concatenates `a` per `i` so a "creating <file>…" card can
     // show the filename while the body still streams. It is never part of the
-    // answer. Reset at `status` (the round boundary): the settled tool section
-    // then takes over.
+    // answer.
     const hanging = manualSse();
     setFetch((url) => {
       if (url.includes("/messages")) return hanging.response;
@@ -428,7 +686,7 @@ describe("useChatStream", () => {
     });
     await waitFor(() =>
       expect(result.current.liveTools).toEqual([
-        { index: 0, name: "create_file", filename: null },
+        { index: 0, name: "create_file", filename: null, code: "", isFile: true, action: "create" },
       ]),
     );
 
@@ -438,28 +696,236 @@ describe("useChatStream", () => {
     });
     await waitFor(() =>
       expect(result.current.liveTools).toEqual([
-        { index: 0, name: "create_file", filename: "main.py" },
+        { index: 0, name: "create_file", filename: "main.py", code: "", isFile: true, action: "create" },
       ]),
     );
     // The live tool is never appended to the answer.
     expect(result.current.messages.at(-1)?.content).not.toContain("main.py");
 
-    // The round boundary clears the live card; the settled section takes over.
+    // Every `tool_call` frame carries the full accumulated name (docs §5), so a
+    // later frame must REPLACE it, never concatenate it. The reported bug: the
+    // name doubled into `create_filecreate_file…`, which no longer matched the
+    // file-tool set (so it rendered as a generic row) and never got redeemed by
+    // its settled section (so the rows piled up).
+    await act(async () => {
+      hanging.push(frame("tool_call", { i: 0, name: "create_file", a: "" }));
+    });
+    expect(result.current.liveTools[0].name).toBe("create_file");
+
+    // `status` means the tool is now *executing* — the card MUST stay up through
+    // that (potentially long) phase, not vanish until the result lands.
+    await act(async () => {
+      hanging.push(frame("status", { phase: "tools", tools: ["create_file"] }));
+    });
+    expect(result.current.liveTools).toEqual([
+      { index: 0, name: "create_file", filename: "main.py", code: "", isFile: true, action: "create" },
+    ]);
+
+    // Only the settled section, when it streams in, takes the card's place.
     const toolSection =
       '\n\n## Tool: create_file\n\nCreated \'main.py\'.\n<!-- /tool -->\n\n';
     await act(async () => {
-      hanging.push(frame("status", { phase: "tools", tools: ["create_file"] }));
+      hanging.push(frame("delta", { t: toolSection }));
     });
     await waitFor(() => expect(result.current.liveTools).toEqual([]));
 
     await act(async () => {
-      hanging.push(frame("delta", { t: toolSection }));
       hanging.push(frame("done", { reply: `Making it.\n${toolSection}` }));
       hanging.close();
     });
 
     expect(result.current.liveTools).toEqual([]);
     expect(result.current.messages.at(-1)?.content).toContain("## Tool: create_file");
+  });
+
+  it("seeds a live card from `status` when no tool_call fragments arrive", async () => {
+    // A provider that streams no argument fragments: without a seed the tool
+    // round would be entirely silent until its result. The round's tool names
+    // give the card something to show throughout execution.
+    const hanging = manualSse();
+    setFetch((url) => {
+      if (url.includes("/messages")) return hanging.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("do work");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    await act(async () => {
+      hanging.push(
+        frame("status", { phase: "tools", tools: ["create_file", "read_file"] }),
+      );
+    });
+    // Indices are round-scoped (round 1 → 1000+), so they can never collide
+    // with a card from another round.
+    await waitFor(() =>
+      expect(result.current.liveTools).toEqual([
+        { index: 1000, name: "create_file", filename: null, code: "", isFile: true, action: "create" },
+        { index: 1001, name: "read_file", filename: null, code: "", isFile: true, action: "read" },
+      ]),
+    );
+
+    // Real fragments for this round replace the seed (never double the name).
+    await act(async () => {
+      hanging.push(
+        frame("tool_call", { i: 0, name: "create_file", a: '{"filename":"a.py"' }),
+      );
+    });
+    await waitFor(() =>
+      expect(result.current.liveTools).toEqual([
+        { index: 1000, name: "create_file", filename: "a.py", code: "", isFile: true, action: "create" },
+      ]),
+    );
+
+    hanging.close();
+  });
+
+  it("keeps live cards for repeated same-name tools until each result lands", async () => {
+    // A round may call the same tool many times (the "9 steps" case). Each call
+    // needs its own card; only the call whose section has settled is removed.
+    const hanging = manualSse();
+    setFetch((url) => {
+      if (url.includes("/messages")) return hanging.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("make files");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    await act(async () => {
+      hanging.push(frame("tool_call", { i: 0, name: "create_file", a: '{"filename":"a.py"' }));
+      hanging.push(frame("tool_call", { i: 1, name: "create_file", a: '{"filename":"b.py"' }));
+    });
+    await waitFor(() => expect(result.current.liveTools).toHaveLength(2));
+
+    await act(async () => {
+      hanging.push(
+        frame("delta", {
+          t: '\n\n## Tool: create_file\n\nCreated \'a.py\'.\n<!-- /tool -->\n\n',
+        }),
+      );
+    });
+    // Only the first call's card is consumed; the second stays live.
+    await waitFor(() =>
+      expect(result.current.liveTools).toEqual([
+        { index: 1, name: "create_file", filename: "b.py", code: "", isFile: true, action: "create" },
+      ]),
+    );
+
+    await act(async () => {
+      hanging.push(
+        frame("delta", {
+          t: '\n\n## Tool: create_file\n\nCreated \'b.py\'.\n<!-- /tool -->\n\n',
+        }),
+      );
+    });
+    await waitFor(() => expect(result.current.liveTools).toEqual([]));
+
+    hanging.close();
+  });
+
+  it("shows a fresh live card in each round, never suppressing repeats", async () => {
+    // The reported "9 steps" case: several sequential single-tool rounds, all
+    // the same tool name. Each round must show its own card as soon as its
+    // fragments stream, and a settled section from an earlier round must not
+    // suppress (or delete) a later round's card.
+    const hanging = manualSse();
+    setFetch((url) => {
+      if (url.includes("/messages")) return hanging.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("do steps");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    // Round 1: fragments, status, result section.
+    await act(async () => {
+      hanging.push(frame("tool_call", { i: 0, name: "create_file", a: '{"filename":"a.py"' }));
+    });
+    await waitFor(() => expect(result.current.liveTools).toHaveLength(1));
+    await act(async () => {
+      hanging.push(frame("status", { phase: "tools", tools: ["create_file"] }));
+    });
+    expect(result.current.liveTools).toHaveLength(1);
+    await act(async () => {
+      hanging.push(
+        frame("delta", {
+          t: '\n\n## Tool: create_file\n\nCreated \'a.py\'.\n<!-- /tool -->\n\n',
+        }),
+      );
+    });
+    await waitFor(() => expect(result.current.liveTools).toEqual([]));
+
+    // Round 2 (same tool name): a new card must appear — not suppressed because
+    // a `create_file` section already settled.
+    await act(async () => {
+      hanging.push(frame("tool_call", { i: 0, name: "create_file", a: '{"filename":"b.py"' }));
+    });
+    await waitFor(() =>
+      expect(result.current.liveTools).toEqual([
+        { index: 1000, name: "create_file", filename: "b.py", code: "", isFile: true, action: "create" },
+      ]),
+    );
+    await act(async () => {
+      hanging.push(frame("status", { phase: "tools", tools: ["create_file"] }));
+    });
+    expect(result.current.liveTools).toHaveLength(1);
+    await act(async () => {
+      hanging.push(
+        frame("delta", {
+          t: '\n\n## Tool: create_file\n\nCreated \'b.py\'.\n<!-- /tool -->\n\n',
+        }),
+      );
+    });
+    await waitFor(() => expect(result.current.liveTools).toEqual([]));
+
+    hanging.close();
+  });
+
+  it("redeems an unnamed live card when its section settles", async () => {
+    // Regression (Conflict 8): a provider that streams `name: ""` on every
+    // fragment (and emits no `tool_delta`/seed) produced a live card that could
+    // never match a `## Tool:` section by name, so it lingered as a ghost
+    // "Working" row until the turn ended. It is now redeemed positionally.
+    const hanging = manualSse();
+    setFetch((url) => {
+      if (url.includes("/messages")) return hanging.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("do work");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    await act(async () => {
+      hanging.push(frame("tool_call", { i: 0, name: "", a: '{"filename":"a.py"' }));
+    });
+    await waitFor(() => expect(result.current.liveTools).toHaveLength(1));
+    expect(result.current.liveTools[0].name).toBe("");
+
+    // The section settles (a named `## Tool:` section) — the unnamed card is
+    // consumed positionally even though its name never resolved.
+    await act(async () => {
+      hanging.push(
+        frame("delta", {
+          t: '\n\n## Tool: create_file\n\nCreated \'a.py\'.\n<!-- /tool -->\n\n',
+        }),
+      );
+    });
+    await waitFor(() => expect(result.current.liveTools).toEqual([]));
+
+    hanging.close();
   });
 
   it("clears liveTools when the turn is cancelled", async () => {
@@ -516,22 +982,15 @@ describe("useChatStream", () => {
     });
   });
 
-  it("stop posts to /stop and ends the turn as stopped", async () => {
-    const encoder = new TextEncoder();
-    let controller!: ReadableStreamDefaultController<Uint8Array>;
-    const stream = new ReadableStream<Uint8Array>({
-      start(c) {
-        controller = c;
-        c.enqueue(encoder.encode('event: delta\ndata: {"t":"d0 "}\n\n'));
-      },
-    });
+  it("stop posts to /stop, then the server's attachment + error{stopped} finalize with the file", async () => {
+    // docs/miniapp-api.md §5: a stopped turn that produced files emits the
+    // `attachment` frame(s) immediately before the terminal
+    // `error {"code":"stopped"}`. The client must keep reading after `/stop` so
+    // those frames land live — the file shows without a reload.
+    const hanging = manualSse();
     const fetchMock = setFetch((url) => {
       if (url.includes("/stop")) return jsonResponse({ stopped: true });
-      if (url.includes("/messages"))
-        return new Response(stream, {
-          status: 200,
-          headers: { "content-type": "text/event-stream" },
-        });
+      if (url.includes("/messages")) return hanging.response;
       throw new Error(`unexpected fetch: ${url}`);
     });
 
@@ -539,6 +998,11 @@ describe("useChatStream", () => {
 
     act(() => {
       void result.current.send("hi");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    await act(async () => {
+      hanging.push(frame("delta", { t: "d0 " }));
     });
     // Wait for the partial delta to render before stopping.
     await waitFor(() =>
@@ -556,15 +1020,71 @@ describe("useChatStream", () => {
     expect(stopCalls).toHaveLength(1);
     expect(stopCalls[0][1]?.method).toBe("POST");
 
-    // The partial text is kept as the stopped answer (docs/miniapp-api.md §5).
+    // The turn stays open: the terminal frame has not arrived yet, so the
+    // trailing attachment/error frames can still be read.
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.error).toBeUndefined();
+
+    // The server then offers the produced file and ends the turn as stopped.
+    await act(async () => {
+      hanging.push(
+        frame("attachment", { filename: "hello.py", size: 812, zipped: false, count: 1 }),
+      );
+      hanging.push(frame("error", { code: "stopped" }));
+    });
+
+    await waitFor(() => expect(result.current.error).toBe("stopped"));
+    // The partial text is kept AND the produced file rides on the finalized
+    // message (docs §5, so a reloaded history renders the same list).
     expect(result.current.messages.at(-1)).toEqual({
       role: "assistant",
       content: "d0 ",
+      attachments: [{ filename: "hello.py", size: 812, zipped: false, count: 1 }],
     });
-    expect(result.current.error).toBe("stopped");
     expect(result.current.streaming).toBe(false);
 
-    controller.close();
+    hanging.close();
+  });
+
+  it("surfaces a file produced before a stop during the silent tool phase", async () => {
+    // If Stop lands while the agent is still in the tool phase (no `delta` prose
+    // yet) the server still emits the `attachment` before the terminal
+    // `error {"code":"stopped"}`. With no partial text, the finalized assistant
+    // message must still carry the file — the old client dropped it because the
+    // empty-`assistant` error branch finalized with `withUser` only.
+    const hanging = manualSse();
+    setFetch((url) => {
+      if (url.includes("/stop")) return jsonResponse({ stopped: true });
+      if (url.includes("/messages")) return hanging.response;
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    await act(async () => {
+      hanging.push(
+        frame("attachment", { filename: "out.txt", size: 4, zipped: false, count: 1 }),
+      );
+      hanging.push(frame("error", { code: "stopped" }));
+    });
+
+    await waitFor(() => expect(result.current.error).toBe("stopped"));
+    expect(result.current.messages.at(-1)).toEqual({
+      role: "assistant",
+      content: "",
+      attachments: [{ filename: "out.txt", size: 4, zipped: false, count: 1 }],
+    });
+    expect(result.current.streaming).toBe(false);
+
+    hanging.close();
   });
 
   it("escalates a 403 banned from /stop instead of ending as stopped", async () => {
@@ -1056,7 +1576,7 @@ describe("useChatStream — live tool card lifecycle (reported create_file wall)
     }
 
     await waitFor(() =>
-      expect(screen.getAllByTestId("live-tool-row")).toHaveLength(FILES.length),
+      expect(screen.getAllByTestId("tool-file-card")).toHaveLength(FILES.length),
     );
     return { hanging, get };
   }
@@ -1070,7 +1590,7 @@ describe("useChatStream — live tool card lifecycle (reported create_file wall)
       });
       // Only the file whose settled section just arrived leaves the live card.
       await waitFor(() =>
-        expect(screen.queryAllByTestId("live-tool-row")).toHaveLength(
+        expect(screen.queryAllByTestId("tool-file-card")).toHaveLength(
           FILES.length - index - 1,
         ),
       );
@@ -1242,7 +1762,10 @@ describe("useChatStream — stale turn isolation (Fix round 1)", () => {
     expect(callsTo(fetchMock, "/messages")).toHaveLength(2);
   });
 
-  it("cancels the in-flight stream when stop is called", async () => {
+  it("stop posts /stop but keeps the reader open for the terminal frame", async () => {
+    // A stop no longer aborts the reader: the server sends trailing frames
+    // (attachments, then the terminal `error {"code":"stopped"}`), so the stream
+    // must stay open until that terminal lands (docs §5).
     const hanging = manualSse();
     let capturedSignal: AbortSignal | undefined;
     setFetch((url, init) => {
@@ -1265,11 +1788,72 @@ describe("useChatStream — stale turn isolation (Fix round 1)", () => {
       await result.current.stop();
     });
 
-    // The in-flight reader was actively aborted…
-    expect(capturedSignal?.aborted).toBe(true);
-    expect(result.current.streaming).toBe(false);
+    // Still streaming, reader not aborted — waiting for the terminal frame.
+    expect(capturedSignal?.aborted).toBe(false);
+    expect(result.current.streaming).toBe(true);
+
+    // The server's terminal frame ends the turn.
+    await act(async () => {
+      hanging.push('event: error\ndata: {"code":"stopped"}\n\n');
+    });
     expect(result.current.error).toBe("stopped");
+    expect(result.current.streaming).toBe(false);
     // …and the abort did not surface as a toast.
+    hanging.close();
+  });
+
+  it("stop is a no-op when no turn is in flight", async () => {
+    const fetchMock = setFetch(() => {
+      throw new Error("fetch must not be called");
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("stop ends the turn locally after the fallback if no terminal frame arrives", async () => {
+    // Safety fallback: a dropped stream must never leave the UI hanging on the
+    // typing indicator. After the bounded grace period the turn ends as
+    // `stopped` and the reader is aborted.
+    const hanging = manualSse();
+    let capturedSignal: AbortSignal | undefined;
+    setFetch((url, init) => {
+      if (url.includes("/stop")) return jsonResponse({ stopped: true });
+      if (url.includes("/messages")) {
+        capturedSignal = init?.signal ?? undefined;
+        return hanging.response;
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+    act(() => {
+      void result.current.send("hi");
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    // Fake timers only for the stop() grace window (the send itself is not
+    // timer-driven).
+    vi.useFakeTimers();
+    await act(async () => {
+      await result.current.stop();
+    });
+    // No terminal frame yet: the turn is still live.
+    expect(result.current.streaming).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+
+    expect(result.current.error).toBe("stopped");
+    expect(result.current.streaming).toBe(false);
+    expect(capturedSignal?.aborted).toBe(true);
+
+    vi.useRealTimers();
     hanging.close();
   });
 
@@ -1328,11 +1912,14 @@ describe("useChatStream — stale turn isolation (Fix round 1)", () => {
     await act(async () => {
       await result.current.stop();
     });
+    // The server's terminal frame ends the stopped turn…
+    await act(async () => {
+      first.push('event: error\ndata: {"code":"stopped"}\n\n');
+    });
     expect(result.current.error).toBe("stopped");
 
-    // The first turn's late terminal frame must not touch the second turn.
-    first.push('event: error\ndata: {"code":"stopped"}\n\n');
-
+    // …and a fresh turn then streams on its own (the old bug: a stale `stopped`
+    // frame from the first turn ended the *next* turn).
     await act(async () => {
       await result.current.send("second");
     });

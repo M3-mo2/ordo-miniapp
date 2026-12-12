@@ -523,14 +523,16 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         onNewChat={() => void handleNewChat()}
       />
 
-      <ChatThread
-        messages={chat.messages}
-        conversationId={currentId}
-        thinking={chat.thinking}
-        liveTools={chat.liveTools}
-        streaming={chat.streaming}
-        reopened={chatReopened}
-      />
+      <div className="flex min-h-0 flex-1 flex-col">
+        <ChatThread
+          messages={chat.messages}
+          conversationId={currentId}
+          thinking={chat.thinking}
+          liveTools={chat.liveTools}
+          streaming={chat.streaming}
+          reopened={chatReopened}
+        />
+      </div>
 
       {chat.streaming && chat.stillWorking ? (
         <p

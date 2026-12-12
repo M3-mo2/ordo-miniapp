@@ -182,6 +182,13 @@ export function Composer({
         event.preventDefault();
         submit();
       }}
+      // Clicking anywhere in the frame (the empty space around the textarea
+      // included) focuses the textarea, so the user doesn't have to aim at the
+      // placeholder text. Buttons keep their own click behavior.
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest("button")) return;
+        textareaRef.current?.focus();
+      }}
       className={cn(
         // Padding lives here as layered utilities (not the unlayered
         // `.safe-inline` class): an unlayered rule beats Tailwind utilities, so
@@ -248,7 +255,7 @@ export function Composer({
       <PromptInputTextarea
         ref={textareaRef}
         aria-label="Message"
-        className="px-3.5 text-[15px] placeholder:text-white/35!"
+        className="px-3.5 py-2.5 text-[15px] placeholder:text-white/35!"
         value={text}
         disabled={disabled}
         onChange={(event) => setText(event.target.value)}

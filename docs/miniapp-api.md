@@ -400,6 +400,40 @@ Meta plus stored message history for one conversation (for switching/rendering).
   Only `filename` is part of the presentation contract; any other fields in an
   attachment object are opaque metadata that the Mini App must not rely on.
 
+  An assistant message that produced files also carries an **`attachments`**
+  array — the exact payloads the live `attachment` frames carried (§5
+  "Attachments"), so a reloaded thread shows the same download list:
+
+  ```json
+  { "role": "assistant", "content": "...", "attachments": [
+    { "filename": "main.py", "size": 812, "zipped": false, "count": 1 }
+  ] }
+  ```
+
+  The key is **omitted entirely** on messages that produced no files (never
+  `[]`).
+
+  An assistant message whose `content` folded one or more tool rows also carries
+  a **`tools`** array — the structured display for each folded `## Tool:`
+  section, in the same order, so a reload renders the same rich cards the live
+  `tool_result` frame did (§5 "Structured tool results"):
+
+  ```json
+  { "role": "assistant", "content": "... ## Tool: create_file ...", "tools": [
+    { "name": "create_file", "display": { "action": "create", "filename": "main.py", ... } },
+    { "name": "read_file" }
+  ] }
+  ```
+
+  - **Positional contract:** `tools[k]` corresponds to the **k-th `## Tool:`
+    section** in that message's `content` (same order, same count).
+  - An entry whose row had no structured display (a non-file tool, an error)
+    carries `{"name": "<tool>"}` only — keep your existing card for that section.
+  - The key is **omitted entirely** on messages that folded no tool rows (never
+    `[]`).
+  - The `## Tool:` sections remain in `content` (backward compatible); render
+    the `tools[]` card and hide the section when a `display` is present.
+
 ---
 
 ### `POST /api/conversations/{cid}/messages`
@@ -519,6 +553,12 @@ message's `attachments[i].filename`.
     (with `404 not_found`) before forwarding it to Ordo.
   - The BFF streams the response body rather than buffering it, so a bundle can
     be tens of megabytes without being held in the Mini App process.
+  - Telegram's native `WebApp.downloadFile` fetches the URL without cookies, so
+    the BFF also accepts a short-lived signed `?t=` token minted by
+    `POST .../files/{filename}/link`. The token seals `{cid, filename, session,
+    exp}`; the GET compares its `cid`/`filename` to the request path, so it can
+    only ever read the one file it was minted for (and an expired or garbage
+    token is `401 bad_session`). The cookie path is unchanged.
 
 ---
 
@@ -582,6 +622,9 @@ data: <compact JSON object>\n
 | `delta` | `{"t": "<text chunk>"}` | A chunk of the assistant reply. Append `t` to the rendered message. A `delta` may also carry a **tool section** — a `## Tool: <name>` heading at a line start (preceded by a blank line if the pre-tool prose did not end in one), terminated by `<!-- /tool -->` — emitted once per tool result right after its `status` frame (see "Tool rounds" below). A client that renders Markdown can split those sections out into tool cards. |
 | `status` | `{"phase": "tools", "tools": ["<tool name>", ...]}` | The model entered a tool round; show a transient "working" indicator. `tools` lists the tool names in that round. Currently `phase` is always `"tools"`. Followed by one tool-section `delta` per executed tool. |
 | `tool_call` | `{"i": <int>, "name": "<tool name>", "a": "<args fragment>"}` | A live fragment of a tool call's **streamed arguments**, emitted while they arrive and **before** the tool runs. `i` is the tool-call index within the round (stable); `name` is the accumulated function name (may be `""` on the first fragments); `a` is a raw piece of the JSON arguments string — concatenate `a` per `i` to reconstruct the arguments. **Never** part of the reply: not in `done.reply`, history, guards, or billing. See "Live tool calls" below. |
+| `tool_delta` | `{"i": <int>, "name": "<tool name>", "f": "<field>", "t": "<decoded text>"}` | A **decoded** fragment of a file tool's streaming argument — the code as it is written. `f` is the field being written (`"content"` for `create_file`, `"new_string"` for `edit_file`); `t` is the already-un-escaped text. Concatenate `t` per `i` and render it live (no JSON parsing). Emitted only for `create_file`/`edit_file`. **Never** part of the reply: not in `done.reply`, history, guards, or billing. See "Live tool calls" below. |
+| `tool_result` | `{"i": <int>, "name": "<tool name>", "display": { ... }}` | The **settled, structured result** of one tool, once per tool result, emitted immediately **before** that result's `## Tool:` section `delta`. `display` describes what to render (code / diff / file contents); its shape is discriminated by `display.action`. `display` is **omitted** when the tool has no rich card (a non-file tool, a tool error, a skipped call) — the client keeps its generic card. `i` is the tool-call index within the round. **Never** part of the reply: not in `done.reply`, history, guards, or billing. See "Structured tool results" below. |
+| `attachment` | `{"filename": "<name>", "size": <int>, "zipped": <bool>, "count": <int>}` | A file the agent **created or modified this turn**, offered for download. Metadata only — the client fetches the bytes from `GET /api/conversations/{cid}/files/{filename}`. Emitted once (or twice) immediately **before** the terminal frame: on the clean-success (`done`) path, **and** on a user-`stopped` path when files were produced before the stop. Never emitted on an errored/blocked turn. `zipped` marks a bundle; `count` is how many agent files it represents. **Never** part of the reply: not in `done.reply`, history, guards, or billing. See "Attachments" below. |
 | `notice` | `{"code": "insufficient_funds"}` | The balance was spent down to zero during this turn. Show the balance wall after the turn. (Currently the only `notice` code.) |
 | `error` | `{"code": "<code>"}` | Terminal failure. `code` is one of `busy`, `ai_unavailable`, `error`, `empty_reply`, `content_blocked`, `stopped`. |
 | `done` | `{"reply": "<full final reply>"}` | Terminal success. `reply` is the complete assembled assistant message, **including** any `## Tool:` sections. **Never** includes reasoning. |
@@ -596,6 +639,18 @@ data: <compact JSON object>\n
 - `reasoning` frames are **not** part of the reply: they never appear in
   `done.reply` and never appear in `GET /api/conversations/{cid}` history.
   They are a transient, live-only signal.
+- `tool_delta` and `tool_result` frames are **not** part of the reply: never in
+  `done.reply`, never in the assistant `content`. `tool_delta` is live-only; the
+  `tool_result` **`display` payload is persisted** on the tool row and resurfaced
+  as `tools[]` in history (§4), so a reload renders the same cards.
+- `attachment` frames, when present, are emitted immediately **before** the
+  terminal frame, and only for a turn that produced files. On the clean-success
+  path they precede the terminal `done`; on a user-`stopped` turn they precede
+  the terminal `error {"code": "stopped"}` (when files were produced before the
+  stop). An errored/blocked turn (`error`, `content_blocked`, `ai_unavailable`,
+  `empty_reply`, `busy`) emits none. They carry metadata only and are
+  **never** part of the reply. The same payloads **are** persisted on the
+  assistant message (as `attachments`) so history can re-render the list (§4).
 
 ### Reasoning / thinking
 
@@ -630,7 +685,9 @@ client must treat them as optional.
 When the model calls tools, the frames for one round arrive in order:
 
 1. `status` — `{"phase": "tools", "tools": [...]}` (the round started).
-2. one `delta` **per tool result**. The `t` starts on its own line with the
+2. for each executed tool, in call order: an optional `tool_result` frame
+   (when the result has a structured `display`), then one `delta` **per tool
+   result**. The `t` starts on its own line with the
    `## Tool: <name>\n\n<result text>` section and **ends with the explicit
    terminator `<!-- /tool -->`** (an HTML comment, invisible when rendered).
    When the model's pre-tool prose does not already end in a newline, the
@@ -648,6 +705,13 @@ the same content is stored in the conversation and returned by
 `GET /api/conversations/{cid}` (folded into assistant `content` in the identical
 `## Tool:` shape). This makes live streaming and history reload render
 identically. Tool sections are never evaluated by the system-prompt guard.
+
+**Rendering recommendation (backward compatible).** The `## Tool:` section is
+the *model-facing* summary (e.g. `Created 'main.py' (2450 characters)…`). When a
+`tool_result` frame with a `display` is present for the same index, render the
+structured card (below) and **hide** that section's raw text; otherwise keep
+your existing tool card built from the section. A client that ignores
+`tool_result` entirely still works exactly as before.
 
 ### Live tool calls
 
@@ -672,6 +736,74 @@ data: {"i":0,"name":"create_file","a":"{\"filename\":\"main.py\",\"content\":\".
   The existing `status` frame still arrives when the tool actually runs, followed
   by the tool-section `delta` with the result.
 
+For `create_file` and `edit_file`, the server additionally emits `tool_delta`
+frames carrying the **already-decoded** text of the code as it is written, so
+the client renders the code live **without parsing partial JSON**:
+
+```
+event: tool_delta
+data: {"i":0,"name":"create_file","f":"content","t":"def add(a, b):\n"}
+```
+
+- `f` is the field being written: `"content"` (`create_file`) or `"new_string"`
+  (`edit_file`). `t` is a fragment of the real, un-escaped text (newlines and
+  quotes already decoded); concatenate `t` per `i` (arrival order).
+- Emitted only for those two tools; every other tool emits no `tool_delta`.
+- `tool_delta` frames are interleaved with the `tool_call` frames of the same
+  call, before that round's `status`/result frames. Like `tool_call`, they are
+  **never** reply text (not in `done.reply`, history, guards, or billing).
+- **Reset the live card's accumulated text on each `status` frame**: `i` restarts
+  at 0 every round, so a round-2 call does not continue round 1's text.
+
+### Structured tool results
+
+When a file tool finishes, the server emits one `tool_result` frame just before
+that result's `## Tool:` section, carrying a `display` object so the client can
+show a real code / diff / read card:
+
+```
+event: tool_result
+data: {"i":0,"name":"create_file","display":{"action":"create", ...}}
+```
+
+`display` is discriminated by `action` — `"create"` / `"edit"` / `"read"`.
+`language` is a Shiki/Streamdown language id derived from the extension (unknown
+extensions → `"text"`). Long text is capped at 50 000 characters with
+`truncated: true` (the live `tool_delta` stream is not capped). `display`
+documents only — the bytes are still fetched via
+`GET /api/conversations/{cid}/files/{filename}` (§4).
+
+`create_file`:
+```json
+{ "action": "create", "filename": "main.py", "language": "python",
+  "content": "def add(a, b):\n    return a + b\n", "chars": 2450, "lines": 84,
+  "truncated": false }
+```
+`chars` is a **character** count (not bytes).
+
+`edit_file` (`old_string`/`new_string` are the validated before/after text):
+```json
+{ "action": "edit", "filename": "main.py", "language": "python",
+  "old_string": "return a - b", "new_string": "return a + b", "replace_all": false,
+  "start_line": 12, "occurrences": 1, "preview": "11: ...\n12: ..." }
+```
+
+`read_file` (`content` is the raw text, **without** the `N: ` line prefixes):
+```json
+{ "action": "read", "filename": "main.py", "language": "python",
+  "content": "import os\nprint(os.getcwd())\n", "start_line": 1, "end_line": 2,
+  "total_lines": 240, "truncated": true }
+```
+
+`display` is **omitted** for every other tool (web_search, grep, list_files, …)
+and for a file tool whose result is not a plain-text success (a tool error, a
+skipped call, a `.zip`/binary/empty `read_file`). In those cases the client keeps
+its existing card from the `## Tool:` section.
+
+`tool_result` is UI-only: `display` never appears in `done.reply`, the guards, or
+billing. The same `display` **is** persisted on the tool row and returned as
+`tools[]` in history (§4), so a reload renders the same card.
+
 During silent phases — notably tool execution, where no `delta`/`tool_call`
 frames are produced — the server may send SSE **comment** frames:
 
@@ -688,6 +820,47 @@ only so a proxy idle timeout cannot close a silent stream. The interval is
 The Mini App's turn watchdog is driven by these 15 s keep-alives: any frame,
 including this comment, resets its silence clock, so it never ends a live
 thinking turn.
+
+### Attachments
+
+When a turn's tools **create or modify files** (`create_file`, `edit_file`),
+the turn offers them for download. The rule, by how many distinct files the
+**turn** produced (newest version per filename; files from earlier turns or the
+rest of the workspace never count):
+
+| Files produced this turn | What the client receives |
+|---|---|
+| 0 | no `attachment` frame |
+| 1 | one `attachment` frame, `zipped:false`, `count:1` |
+| 2 | two `attachment` frames, each `zipped:false`, `count:1` |
+| 3 or more | one `attachment` frame, `zipped:true`, `count:N`, `filename:"files-<token>.zip"` |
+
+Each `attachment` frame is metadata only:
+
+```
+event: attachment
+data: {"filename":"main.py","size":812,"zipped":false,"count":1}
+```
+
+To get the bytes, `GET /api/conversations/{cid}/files/{filename}` (§4). For a
+bundle, `filename` is a uniquely-named `files-<token>.zip` that already contains
+every produced file (the client downloads the one archive; it does not fetch
+each file). Each bundle name is **per-turn unique**, so an older message keeps
+pointing at its exact archive even after a later 3+-file turn.
+
+- Frames are emitted once, immediately **before** the terminal frame, on a
+  turn that produced files. An errored/blocked turn emits none; a stopped turn
+  emits the files produced before the stop.
+- `attachment` is **never** part of the reply: not in `done.reply`, not
+  evaluated by the content guard, and never billed. A client that ignores it is
+  unaffected.
+- **Persisted.** The same payloads are stored on the assistant message this turn
+  produced and returned by `GET /api/conversations/{cid}` (§4) as
+  `attachments`, so the download list survives a reload, a conversation switch,
+  and reopening the app days later. The live frame and the stored history are
+  built from one source, so they can never diverge.
+- The single-file and two-file cases reference the real filenames, which — like
+  all workspace files — hold their latest version.
 
 ### Literal example stream
 
@@ -728,6 +901,34 @@ data: {"reply":"Let me check. \n\n## Tool: web_search\n\nFound 3 results for \"o
 
 The `data:` line above is shown with a rendered `\n` only for readability — on
 the wire the JSON encoder escapes it, so the frame still contains no blank line.
+
+A turn that wrote a file: the arguments stream live (`tool_call` raw fragments +
+`tool_delta` decoded code), then the round runs (`status`), then the settled
+`tool_result` (with `display`) lands just before the `## Tool:` section:
+
+```
+event: tool_call
+data: {"i":0,"name":"create_file","a":"{\"filename\":\"main.py\",\"content\":\"de"}
+
+event: tool_delta
+data: {"i":0,"name":"create_file","f":"content","t":"def add(a, b):\n"}
+
+event: status
+data: {"phase":"tools","tools":["create_file"]}
+
+event: tool_result
+data: {"i":0,"name":"create_file","display":{"action":"create","filename":"main.py","language":"python","content":"def add(a, b):\n    return a + b\n","chars":34,"lines":2,"truncated":false}}
+
+event: delta
+data: {"t":"\n\n## Tool: create_file\n\nCreated 'main.py' (34 characters), saved it in this conversation's workspace and delivered it to the user.\n<!-- /tool -->\n\n"}
+
+event: done
+data: {"reply":"\n\n## Tool: create_file\n\nCreated 'main.py' (34 characters), saved it in this conversation's workspace and delivered it to the user.\n<!-- /tool -->\n\n"}
+
+```
+
+The client hides the raw `## Tool:` prose when it has the `tool_result.display`,
+and renders the code from the decoded `tool_delta` text as it arrives.
 
 A reasoning-capable turn: the model thinks first (`reasoning` frames), then the
 answer streams as `delta` frames. Note `done.reply` contains **only** the answer:
@@ -778,7 +979,8 @@ data: {"code":"error"}
 
 ```
 
-A turn the user stopped:
+A turn the user stopped after the agent had written a file (the `attachment`
+frame appears only when files were produced before the stop):
 
 ```
 event: delta
@@ -786,6 +988,9 @@ data: {"t":"d0 "}
 
 event: delta
 data: {"t":"d1 "}
+
+event: attachment
+data: {"filename":"hello.py","size":812,"zipped":false,"count":1}
 
 event: error
 data: {"code":"stopped"}
@@ -826,7 +1031,11 @@ const reader = res.body.getReader();
   the error, not render the partial text as a successful reply.
 - **User stop:** a `POST .../stop` makes the in-flight turn end with
   `error {"code": "stopped"}` (never `done`). The partial text already streamed
-  should be shown as the stopped answer.
+  should be shown as the stopped answer. If the agent had already produced files
+  before the stop, the turn offers them for download first: the server emits the
+  `attachment` frame(s) immediately before the terminal `error {"code":
+  "stopped"}`, and the same payloads are persisted on the assistant message, so a
+  later reload renders the same download list.
 - **Provider failure:** `error {"code": "ai_unavailable"}` for transient/provider
   errors; `error {"code": "error"}` for a generic failure (including a vendor
   tool-syntax leak, which is a provider defect). `error {"code": "empty_reply"}`
@@ -980,6 +1189,20 @@ uploaded — do not tell the user to try the same upload again against a dead
 cookie. `403 banned` renders the blocked screen; `401 bad_api_key` is a server
 misconfiguration and is not actionable.
 
+### (e) Download a file the agent produced
+
+1. While consuming the stream (§5(b)), collect every `attachment` frame: each
+   has `filename`, `size`, `zipped`, and `count`.
+2. Render them under the finished reply as a download list (e.g. one row per
+   frame, "hello.py · 812 B", or a single "files-<token>.zip (3 files)" row when
+   `zipped` is true).
+3. On tap, `GET /api/conversations/{cid}/files/{filename}` (through the Next.js
+   backend, as always) and save the returned bytes.
+4. On reload, render the same list from each assistant message's `attachments`
+   array (§4) — the persisted counterpart of the live frames — so the list
+   survives switching conversations, reloads, and reopening days later. A 404
+   for an entry (the file was removed) is a soft "no longer available".
+
 ---
 
 ## 9. What the client must NOT assume
@@ -993,9 +1216,11 @@ them:
   and blocks on zero; deep-link the user back to the bot to top up.
 - **English only.** No i18n.
 - **Documents only.** Images are not supported.
-- **No file downloads.** v1 responses are text; file support is upload-only.
-  (Tool results may *describe* a generated file, and are streamed as `## Tool:`
-  sections — but the Mini App does not fetch the file itself.)
+- **Downloads are limited to files the agent produced and uploads.** The agent
+  creates/modifies files, which are offered as `attachment` frames and recorded
+  in history `attachments`; the client can download those, plus its own uploads
+  by name. There is no broad file browser, no directory listing, and the
+  download route refuses any name the conversation does not reference (see §4).
 - **No admin, Reports Agent, or Invictus surfaces.**
 - **No settings panel functionality** in v1.
 - **No conversation rename/delete/archive.** The sidebar is list / switch / new.

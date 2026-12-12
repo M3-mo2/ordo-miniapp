@@ -1,3 +1,30 @@
+// GET /api/conversations/[cid]/files/[filename] — the file-download pipe-through.
+//
+// docs/miniapp-api.md §4: the browser cannot call Ordo's files route directly
+// (no CORS, and the service key is server-only). This route authenticates the
+// caller, calls Ordo server-to-server, and streams the raw file bytes back —
+// including `Content-Disposition` and the content type — so a plain
+// `<a download>` / `fetch` on the client can save the file.
+//
+// The session comes from the cookie for a normal browser fetch, or from the
+// signed `?t=` token for Telegram's **cookie-less** native download (minted by
+// the sibling `link` route; see `lib/download-token.ts`). The token is only a
+// second way to carry the session: it never replaces the cookie path.
+//
+// Ownership is the only pre-check on Ordo's side: there is **no** subscription
+// gate and **no** balance check, so this route must not impose one either
+// (reading back a file the user already produced is never blocked by a spent
+// wallet).
+//
+// Errors are the §3 `{ code }` envelope:
+//   - no cookie **and** no valid `?t=` token → 401 `{ code: "bad_session" }`
+//     **without** calling Ordo (an expired/garbage token is this case, never a
+//     500),
+//   - a bad/foreign filename → 404 `{ code: "not_found" }` before Ordo,
+//   - an `OrdoError` (bad_api_key, banned, `404 not_found`, …) → the mapped
+//     §3 envelope,
+//   - any non-Ordo failure (network, missing env) → 502 `{ code: "error" }`.
+
 import { NextResponse, type NextRequest } from "next/server";
 import {
   API_ERROR_CODES,
@@ -5,12 +32,24 @@ import {
   type ApiErrorCode,
 } from "@/lib/types";
 import { errorBody, NO_STORE } from "@/lib/route-helpers";
-import { withRoute, type RouteArgs } from "@/lib/route-pipeline";
+import { withPublicRoute, type RouteArgs } from "@/lib/route-pipeline";
+import {
+  isSafeDownloadFilename,
+  readDownloadSession,
+} from "@/lib/download-token";
+import { SESSION_COOKIE } from "@/lib/session";
 
 const FILE_NAMES = new WeakMap<NextRequest, string>();
 
 function notFound(): NextResponse {
   return NextResponse.json({ code: "not_found" }, { status: 404, headers: NO_STORE });
+}
+
+function badSession(): NextResponse {
+  return NextResponse.json(
+    { code: "bad_session" },
+    { status: 401, headers: NO_STORE },
+  );
 }
 
 function decodeOnce(value: string): string {
@@ -19,17 +58,6 @@ function decodeOnce(value: string): string {
   } catch {
     return value;
   }
-}
-
-function isSafeFileName(raw: string | undefined): raw is string {
-  if (typeof raw !== "string" || raw.length === 0) return false;
-  if (raw === "." || raw.includes("..")) return false;
-  if (raw.includes("/") || raw.includes("\\")) return false;
-  for (const character of raw) {
-    const code = character.codePointAt(0) ?? 0;
-    if (code === 0 || code === 0x7f || code < 0x20) return false;
-  }
-  return decodeOnce(raw) === raw;
 }
 
 function fileNameFromPath(pathname: string): string | undefined {
@@ -80,10 +108,26 @@ async function upstreamError(upstream: Response): Promise<NextResponse> {
   });
 }
 
-const handle = withRoute({ cid: true }, async ({ req, session, cid }) => {
+const handle = withPublicRoute({ cid: true }, async ({ req, cid }) => {
+  // A valid filename is required before we even look at the token: the token
+  // seals a name, but a sealed `../../etc/passwd` must not become a download.
   const name =
     FILE_NAMES.get(req) ?? fileNameFromPath(req.nextUrl.pathname);
-  if (!isSafeFileName(name)) return notFound();
+  if (!isSafeDownloadFilename(name)) return notFound();
+
+  // The cookie is the normal path and is preferred. Only when it is absent do
+  // we accept the signed token — and `readDownloadSession` compares the sealed
+  // cid/filename against this request's own path, so a token minted for another
+  // conversation or file cannot be replayed here.
+  const cookieSession = req.cookies.get(SESSION_COOKIE)?.value ?? null;
+  let session: string | null;
+  try {
+    session = readDownloadSession(req, cid, name, cookieSession);
+  } catch {
+    // The signing key is missing or unusable; that is a refusal, not a 500.
+    session = null;
+  }
+  if (session === null) return badSession();
 
   const baseUrl = process.env.ORDO_API_URL;
   const apiKey = process.env.ORDO_API_KEY;
@@ -127,10 +171,25 @@ const handle = withRoute({ cid: true }, async ({ req, session, cid }) => {
   const headers = new Headers();
   const contentType = upstream.headers.get("content-type");
   if (contentType !== null) headers.set("content-type", contentType);
-  const contentLength = upstream.headers.get("content-length");
-  if (contentLength !== null) headers.set("content-length", contentLength);
+  // Preserve the upstream framing/caching headers. `Content-Length` matters
+  // most: without it Next re-frames the body as chunked, and Telegram's native
+  // `downloadFile` then cannot tell where the file ends (the saved archive is
+  // truncated). `ETag`/`Last-Modified` let the native downloader revalidate.
+  for (const header of [
+    "content-length",
+    "content-encoding",
+    "etag",
+    "last-modified",
+    "accept-ranges",
+  ]) {
+    const value = upstream.headers.get(header);
+    if (value !== null) headers.set(header, value);
+  }
   headers.set("content-disposition", contentDisposition(name));
   headers.set("cache-control", "no-store");
+  // Telegram's `WebApp.downloadFile` fetches this URL from the web client
+  // origin, so the token-bearing response must be readable there.
+  headers.set("Access-Control-Allow-Origin", "https://web.telegram.org");
 
   return new Response(upstream.body, { status: 200, headers });
 });
@@ -142,7 +201,7 @@ export function GET(
   if (args !== undefined) {
     return (async () => {
       const params = await args.params;
-      if (typeof params.name === "string") FILE_NAMES.set(req, params.name);
+      if (typeof params.filename === "string") FILE_NAMES.set(req, params.filename);
       return handle(req, args);
     })();
   }

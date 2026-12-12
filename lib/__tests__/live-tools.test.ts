@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   applyToolCall,
+  applyToolDelta,
   dropSettledLiveTools,
   filenameFromPartialArgs,
+  isFileCall,
   liveVerb,
   toLiveTools,
   type LiveToolCall,
@@ -11,10 +13,12 @@ import { toTimelineBlocks } from "@/lib/tool-timeline";
 
 // docs/miniapp-api.md §5 "Live tool calls": `tool_call` frames carry a raw
 // fragment `a` of a tool call's JSON arguments that the client concatenates per
-// index. This module is the pure accumulator; these tests pin its contract:
-// `name` is the wire's already-accumulated identity (first-wins, never
-// concatenated), `a` fragments concatenate per index, and the filename is only
-// shown once its value is complete (never truncated or guessed).
+// index, and `tool_delta` frames carry the already-decoded code. This module is
+// the pure accumulator; these tests pin its contract: fragments concatenate per
+// index, decoded code accumulates per index, the name is the wire's
+// already-accumulated identity (latest non-empty wins, never concatenated), and
+// the filename is only shown once its value is complete (never truncated or
+// guessed).
 
 /** Four file-writing calls, matching the reported "creating files" turn. */
 const FILES = ["README.md", "requirements.txt", "main.py", "test_app.py"];
@@ -32,7 +36,7 @@ function sectionFor(file: string): string {
 }
 
 describe("applyToolCall", () => {
-  it("appends a new call and concatenates later fragments by index", () => {
+  it("appends a new call and concatenates later argument fragments by index", () => {
     let calls: LiveToolCall[] = [];
     calls = applyToolCall(calls, 0, "create_file", '{"file');
     calls = applyToolCall(calls, 0, "", 'name":"m');
@@ -67,6 +71,20 @@ describe("applyToolCall", () => {
     expect(calls[0].args).toBe('{"filename":"main.py","content":"x"}');
   });
 
+  it("keeps the latest accumulated name, never concatenating it", () => {
+    // The server sends `name` as the full function name so far on *every*
+    // frame (docs §5). Appending it repeated the name into
+    // `create_filecreate_file…`; the latest non-empty value must win, and an
+    // empty name must not clobber a known one.
+    let calls: LiveToolCall[] = [];
+    calls = applyToolCall(calls, 0, "create_file", "a");
+    calls = applyToolCall(calls, 0, "create_file", "b");
+    calls = applyToolCall(calls, 0, "", "c");
+
+    expect(calls[0].name).toBe("create_file");
+    expect(calls[0].args).toBe("abc");
+  });
+
   it("keeps multiple calls separate and never mutates the input", () => {
     const base = applyToolCall([], 1, "grep", '{"q":"a"}');
     const next = applyToolCall(base, 0, "read_file", '{"filename":"a.py"}');
@@ -75,6 +93,53 @@ describe("applyToolCall", () => {
     // Insertion (arrival) order is preserved; the new call is appended.
     expect(next.map((c) => c.index)).toEqual([1, 0]);
     expect(next[1].name).toBe("read_file");
+  });
+
+  it("preserves decoded code when a later tool_call fragment lands", () => {
+    // A tool_delta first (name authoritative), then tool_call fragments whose
+    // accumulated name agrees.
+    let calls = applyToolDelta([], 0, "create_file", "def f():\n");
+    calls = applyToolCall(calls, 0, "create_file", '{"filename":"m');
+    calls = applyToolCall(calls, 0, "create_file", 'ain.py","content":"x"}');
+
+    expect(calls[0].code).toBe("def f():\n");
+    expect(calls[0].name).toBe("create_file");
+    expect(calls[0].args).toBe('{"filename":"main.py","content":"x"}');
+  });
+});
+
+describe("applyToolDelta", () => {
+  it("concatenates decoded text per index without JSON parsing", () => {
+    let calls = applyToolDelta([], 0, "create_file", "def add(a, b):\n");
+    calls = applyToolDelta(calls, 0, "create_file", "    return a + b\n");
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].code).toBe("def add(a, b):\n    return a + b\n");
+    expect(calls[0].name).toBe("create_file");
+  });
+
+  it("creates a card when no tool_call has arrived yet", () => {
+    // The earliest tool_delta for a create_file arrives before the tool_call
+    // that carries the name; the card is created with the name the delta
+    // carries, so the code is never dropped.
+    let calls = applyToolDelta([], 0, "create_file", "x = 1\n");
+    expect(calls[0].name).toBe("create_file");
+    expect(calls[0].code).toBe("x = 1\n");
+
+    // The later tool_call fragments carry the same accumulated name, so it is
+    // kept and the code is preserved.
+    calls = applyToolCall(calls, 0, "create_file", '{"filename":"a.py"');
+    calls = applyToolCall(calls, 0, "create_file", ',"content":"y"}');
+    expect(calls[0].name).toBe("create_file");
+    expect(calls[0].code).toBe("x = 1\n");
+    expect(calls[0].args).toBe('{"filename":"a.py","content":"y"}');
+  });
+
+  it("never mutates the input", () => {
+    const base = applyToolDelta([], 0, "create_file", "a");
+    const next = applyToolDelta(base, 0, "create_file", "b");
+    expect(base[0].code).toBe("a");
+    expect(next[0].code).toBe("ab");
   });
 });
 
@@ -108,16 +173,57 @@ describe("filenameFromPartialArgs", () => {
 });
 
 describe("toLiveTools", () => {
-  it("derives name and filename for each accumulated call", () => {
+  it("derives name, filename and live code for each accumulated call", () => {
     const calls: LiveToolCall[] = [
-      { index: 0, name: "create_file", args: '{"filename":"main.py"' },
-      { index: 1, name: "grep", args: '{"query":"x"' },
+      { index: 0, name: "create_file", args: '{"filename":"main.py"', code: "x=1", seeded: false },
+      { index: 1, name: "grep", args: '{"query":"x"', code: "", seeded: false },
     ];
 
     expect(toLiveTools(calls)).toEqual([
-      { index: 0, name: "create_file", filename: "main.py" },
-      { index: 1, name: "grep", filename: null },
+      { index: 0, name: "create_file", filename: "main.py", code: "x=1", isFile: true, action: "create" },
+      { index: 1, name: "grep", filename: null, code: "", isFile: false, action: undefined },
     ]);
+  });
+
+  it("marks an unnamed call as a file tool once its args carry a filename key", () => {
+    // The wire streams a file tool's arguments with `filename` first, but the
+    // function name can arrive late (or as `""` on the earliest fragments). The
+    // card must appear from that first fragment, not only once the name resolves.
+    const calls: LiveToolCall[] = [
+      { index: 0, name: "", args: '{"file', code: "", seeded: false },
+      { index: 1, name: "", args: '{"filename":', code: "", seeded: false },
+    ];
+
+    expect(toLiveTools(calls)).toEqual([
+      { index: 0, name: "", filename: null, code: "", isFile: false, action: undefined },
+      { index: 1, name: "", filename: null, code: "", isFile: true, action: undefined },
+    ]);
+  });
+
+  it("classifies read_file as a file card with the read action", () => {
+    // The SINGLE classifier: `read_file` carries a structured `display` (read),
+    // so it is a file card in both phases — not a generic "Reading" row that
+    // flips to a card once settled (docs tool-component-conflict.md Conflict 1).
+    const calls: LiveToolCall[] = [
+      { index: 0, name: "read_file", args: '{"filename":"main.py"', code: "", seeded: false },
+    ];
+
+    expect(toLiveTools(calls)).toEqual([
+      { index: 0, name: "read_file", filename: "main.py", code: "", isFile: true, action: "read" },
+    ]);
+  });
+});
+
+describe("isFileCall", () => {
+  it("is true for known file tools and filename-keyed unnamed calls", () => {
+    expect(isFileCall("create_file", "")).toBe(true);
+    expect(isFileCall("edit_file", "")).toBe(true);
+    expect(isFileCall("read_file", "")).toBe(true);
+    expect(isFileCall("", '{"filename":"main.py"')).toBe(true);
+    expect(isFileCall("", '{"file')).toBe(false);
+    expect(isFileCall("", "")).toBe(false);
+    expect(isFileCall("grep", '{"query":"x"')).toBe(false);
+    expect(isFileCall("write_file", '{"filename":"x.py"')).toBe(false);
   });
 });
 

@@ -80,6 +80,21 @@ declare global {
     offEvent?: (eventType: string, eventHandler: () => void) => void;
     /** The client's native back button. */
     BackButton?: TelegramBackButton;
+    /**
+     * Shows the client's **native** download prompt for a file (Bot API 8.0+).
+     *
+     * This is the only way to save a file inside the Telegram webview: an
+     * `<a download>`/Blob save is ignored there. `url` must be absolute HTTPS
+     * (`https://core.telegram.org/bots/webapps#downloadfileparams`), and the
+     * response should carry `Content-Disposition: attachment` plus
+     * `Access-Control-Allow-Origin: https://web.telegram.org` (set by our proxy
+     * route). Optional callbacks/older clients simply fall back to the browser
+     * save.
+     */
+    downloadFile?: (
+      params: { url: string; file_name?: string },
+      callback?: (accepted: boolean) => void,
+    ) => void;
   }
 
   interface Window {
