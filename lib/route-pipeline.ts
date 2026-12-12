@@ -105,12 +105,18 @@ export type BodyOf<S extends BodySpec> = S extends JsonBody
  * runtime check it was supposed to write — which is how `stop` and `[cid]` used
  * to duplicate a validation the pipeline already performs.
  */
-export type RouteContext<S extends BodySpec, C extends boolean = false> = {
+export type RouteContext<
+  S extends BodySpec,
+  C extends boolean = false,
+  T extends boolean = false,
+> = {
   readonly req: NextRequest;
   /** The Ordo session token; present whenever `auth` was not turned off. */
   readonly session: string;
   /** The validated, path-safe id when `cid: true`; otherwise `null`. */
   readonly cid: C extends true ? string : null;
+  /** The validated, path-safe turn id when `turnId: true`; otherwise `null`. */
+  readonly turnId: T extends true ? string : null;
   readonly body: BodyOf<S>;
   /**
    * Releases this request's concurrency slot. The pipeline calls it itself for
@@ -121,9 +127,15 @@ export type RouteContext<S extends BodySpec, C extends boolean = false> = {
 };
 
 /** What a route asks the pipeline to do, before its handler runs. */
-export type RouteSpec<S extends BodySpec = NoBody, C extends boolean = false> = {
+export type RouteSpec<
+  S extends BodySpec = NoBody,
+  C extends boolean = false,
+  T extends boolean = false,
+> = {
   /** Validate and decode the `[cid]` path segment (answers 404 when invalid). */
   cid?: C;
+  /** Validate and decode the `[turn_id]` path segment (answers 404 when invalid). */
+  turnId?: T;
   /** What to do with the request body. Defaults to reading nothing. */
   body?: S;
   /**
@@ -138,13 +150,15 @@ export type RouteSpec<S extends BodySpec = NoBody, C extends boolean = false> = 
 export type RouteHandler<
   S extends BodySpec = NoBody,
   C extends boolean = false,
-> = (ctx: RouteContext<S, C>) => Promise<Response>;
+  T extends boolean = false,
+> = (ctx: RouteContext<S, C, T>) => Promise<Response>;
 
 /** The pipeline, for the route that runs before a session exists. */
 export type PublicRouteHandler<
   S extends BodySpec = NoBody,
   C extends boolean = false,
-> = (ctx: Omit<RouteContext<S, C>, "session">) => Promise<Response>;
+  T extends boolean = false,
+> = (ctx: Omit<RouteContext<S, C, T>, "session">) => Promise<Response>;
 
 type Parsed<S extends BodySpec> =
   | { readonly ok: true; readonly value: BodyOf<S> }
@@ -193,15 +207,20 @@ async function readBody<S extends BodySpec>(
 }
 
 /** Steps 1–3 plus the body, for both wrappers. */
-async function admit<S extends BodySpec, C extends boolean>(
-  options: { cid?: C; body?: S; auth: boolean; limit?: "turn" | "upload" },
+async function admit<
+  S extends BodySpec,
+  C extends boolean,
+  T extends boolean,
+>(
+  options: { cid?: C; turnId?: T; body?: S; auth: boolean; limit?: "turn" | "upload" },
   req: NextRequest,
   args: RouteArgs | undefined,
 ): Promise<
   | {
       readonly ok: true;
       readonly session: string;
-      readonly cid: RouteContext<S, C>["cid"];
+      readonly cid: RouteContext<S, C, T>["cid"];
+      readonly turnId: RouteContext<S, C, T>["turnId"];
       readonly body: BodyOf<S>;
       readonly release: ReleaseSlot;
     }
@@ -222,6 +241,7 @@ async function admit<S extends BodySpec, C extends boolean>(
   // 3 — a malformed id is a path problem, and answers as one.
   const wantsCid: boolean = options.cid ?? false;
   let cid: string | null = null;
+  let turnId: string | null = null;
   if (wantsCid) {
     const params = args === undefined ? {} : await args.params;
     cid = encodeCid(params.cid);
@@ -230,6 +250,15 @@ async function admit<S extends BodySpec, C extends boolean>(
         ok: false,
         response: NextResponse.json({ code: "not_found" }, { status: 404 }),
       };
+    }
+    if (options.turnId) {
+      turnId = encodeCid(params.turn_id);
+      if (turnId === null) {
+        return {
+          ok: false,
+          response: NextResponse.json({ code: "not_found" }, { status: 404 }),
+        };
+      }
     }
   }
 
@@ -261,7 +290,8 @@ async function admit<S extends BodySpec, C extends boolean>(
   return {
     ok: true,
     session,
-    cid: cid as RouteContext<S, C>["cid"],
+    cid: cid as RouteContext<S, C, T>["cid"],
+    turnId: turnId as RouteContext<S, C, T>["turnId"],
     body: parsed.value as BodyOf<S>,
     release,
   };
@@ -275,13 +305,23 @@ async function admit<S extends BodySpec, C extends boolean>(
  * `session` is a `string` here — the pipeline already answered `401` for the
  * alternative, so a handler never has to check it again.
  */
-export function withRoute<S extends BodySpec = NoBody, C extends boolean = false>(
-  spec: RouteSpec<S, C>,
-  handler: RouteHandler<S, C>,
+export function withRoute<
+  S extends BodySpec = NoBody,
+  C extends boolean = false,
+  T extends boolean = false,
+>(
+  spec: RouteSpec<S, C, T>,
+  handler: RouteHandler<S, C, T>,
 ): (req: NextRequest, args?: RouteArgs) => Promise<Response> {
   return async (req, args) => {
     const admitted = await admit(
-      { cid: spec.cid, body: spec.body, auth: true, limit: spec.limit },
+      {
+        cid: spec.cid,
+        turnId: spec.turnId,
+        body: spec.body,
+        auth: true,
+        limit: spec.limit,
+      },
       req,
       args,
     );
@@ -290,6 +330,7 @@ export function withRoute<S extends BodySpec = NoBody, C extends boolean = false
       req,
       session: admitted.session,
       cid: admitted.cid,
+      turnId: admitted.turnId,
       body: admitted.body,
       release: admitted.release,
     };
@@ -319,13 +360,20 @@ export function withRoute<S extends BodySpec = NoBody, C extends boolean = false
 export function withPublicRoute<
   S extends BodySpec = NoBody,
   C extends boolean = false,
+  T extends boolean = false,
 >(
-  spec: RouteSpec<S, C>,
-  handler: PublicRouteHandler<S, C>,
+  spec: RouteSpec<S, C, T>,
+  handler: PublicRouteHandler<S, C, T>,
 ): (req: NextRequest, args?: RouteArgs) => Promise<Response> {
   return async (req, args) => {
     const admitted = await admit(
-      { cid: spec.cid, body: spec.body, auth: false, limit: spec.limit },
+      {
+        cid: spec.cid,
+        turnId: spec.turnId,
+        body: spec.body,
+        auth: false,
+        limit: spec.limit,
+      },
       req,
       args,
     );
@@ -333,6 +381,7 @@ export function withPublicRoute<
     const ctx = {
       req,
       cid: admitted.cid,
+      turnId: admitted.turnId,
       body: admitted.body,
       release: admitted.release,
     };
@@ -431,5 +480,19 @@ export function proxyJsonForCid(
 ): (req: NextRequest, args?: RouteArgs) => Promise<Response> {
   return withRoute({ cid: true }, async ({ session, cid }) =>
     forwardJson(`/api/conversations/${cid}${suffix}`, session, options),
+  );
+}
+
+/** The bodyless authenticated proxy for one turn inside a conversation. */
+export function proxyJsonForTurn(
+  suffix: string,
+  options: ProxyJsonOptions = {},
+): (req: NextRequest, args?: RouteArgs) => Promise<Response> {
+  return withRoute({ cid: true, turnId: true }, async ({ session, cid, turnId }) =>
+    forwardJson(
+      `/api/conversations/${cid}/turns/${turnId}${suffix}`,
+      session,
+      options,
+    ),
   );
 }

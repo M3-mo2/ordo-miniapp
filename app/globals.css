@@ -292,7 +292,17 @@
     font-family: var(--font-mono) !important;
     font-size: 0.8125rem !important;
     line-height: 1.7 !important;
-    white-space: pre !important;
+    /*
+     * A streamed line can be arbitrarily long (a minified string, a base64
+     * blob, one long sentence). With `pre` it ran to the right edge of the
+     * screen and dragged the card with it; the card must stay in its column and
+     * the text must come down instead. Wrapping is the whole point of this
+     * window: it is a reading surface, not an editor.
+     */
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+    max-width: 100% !important;
     color: var(--foreground);
   }
   /*

@@ -530,6 +530,8 @@ function ChatShell({ state, refresh }: ChatShellProps) {
           thinking={chat.thinking}
           liveTools={chat.liveTools}
           streaming={chat.streaming}
+          reconnecting={chat.reconnecting}
+          stillWorkingOnServer={chat.stillWorkingOnServer}
           reopened={chatReopened}
         />
       </div>
