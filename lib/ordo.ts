@@ -26,9 +26,11 @@ export type OrdoFetchOptions = {
 };
 
 export type OrdoStreamOptions = {
-  body: unknown;
+  body?: unknown;
   session?: string;
   signal?: AbortSignal;
+  /** Ordo method; defaults to `"POST"` (the send path). */
+  method?: "GET" | "POST";
 };
 
 const API_ERROR_CODES_SET: ReadonlySet<string> = new Set(API_ERROR_CODES);
@@ -173,14 +175,15 @@ export async function ordoStream(
   const { baseUrl, apiKey } = requireEnv();
 
   const headers = buildHeaders(apiKey, options.session);
-  headers.set("Content-Type", "application/json");
+  const method = options.method ?? "POST";
+  if (method === "POST") headers.set("Content-Type", "application/json");
   // SSE must not be buffered by an intermediary.
   headers.set("Accept", "text/event-stream");
 
   const response = await fetch(`${baseUrl}${path}`, {
-    method: "POST",
+    method,
     headers,
-    body: JSON.stringify(options.body),
+    body: method === "POST" ? JSON.stringify(options.body) : undefined,
     signal: options.signal,
   });
 

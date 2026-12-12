@@ -246,11 +246,16 @@ export type ToolResult = {
 //   error  `{"code": "<code>"}` — one of busy, ai_unavailable, error,
 //           empty_reply, content_blocked, stopped (NOT ApiErrorCode values)
 //   done   `{"reply": "<full final reply>"}`
+//   turn / turn_started — the first frame carrying the server-assigned turn id
+//           (`turn_id` in the contract; older/future spellings are tolerated), so
+//           a dropped stream can re-attach with
+//           `GET .../turns/{turn_id}/stream` instead of throwing the turn away.
 //   reasoning `{"t": "<thinking chunk>"}` — the model's hidden chain-of-thought,
 //           streamed live BEFORE the visible answer. Transient UI only: it is
 //           never part of `done.reply` and never stored in history. Optional
 //           (non-reasoning providers emit none). See §5 "Reasoning / thinking".
 export type StreamEvent =
+  | { type: "turn"; turnId: string }
   | { type: "reasoning"; t: string }
   | { type: "tool_call"; i: number; name: string; a: string }
   | { type: "tool_delta"; i: number; name: string; f: string; t: string }

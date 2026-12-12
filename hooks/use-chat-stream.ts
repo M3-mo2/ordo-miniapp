@@ -63,7 +63,7 @@ import {
   type SettledToolResult,
 } from "@/lib/tool-calls";
 import { parseSseChunks } from "@/lib/sse";
-import type { Attachment, ChatMessage } from "@/lib/types";
+import type { Attachment, ChatMessage, StreamEvent } from "@/lib/types";
 
 /** Fallback code for a call that never produced a `{ code }` envelope. */
 const GENERIC_ERROR = "error";
@@ -95,6 +95,16 @@ export const TURN_WATCHDOG = {
  */
 const STOP_FALLBACK_MS = 5000;
 
+/**
+ * Re-attach backoff after a dropped stream. The first retry is quick (the
+ * transport often recovers immediately); later ones back off so a genuinely
+ * long turn does not hammer the attach endpoint. The turn stays streaming
+ * throughout, and after two failures the UI says so honestly
+ * ("Still working on the server. The answer will appear here.").
+ */
+const RECONNECT_BASE_MS = 250;
+const RECONNECT_MAX_MS = 4000;
+
 export type UseChatStreamResult = {
   /** The thread for the current conversation. */
   messages: ChatMessage[];
@@ -113,6 +123,18 @@ export type UseChatStreamResult = {
   liveTools: LiveTool[];
   /** True while a turn's stream is open (drives the typing indicator/stop). */
   streaming: boolean;
+  /**
+   * True while a dropped stream is being re-attached
+   * (`GET .../turns/{turn_id}/stream`). The turn is still the same one: the
+   * partial answer, thinking panel and live tool cards stay in place.
+   */
+  reconnecting: boolean;
+  /**
+   * True once re-attaching has failed at least twice. The UI then replaces the
+   * quiet "Reconnecting…" line with the honest "Still working on the server"
+   * copy, while continuing to retry in the background.
+   */
+  stillWorkingOnServer: boolean;
   /**
    * True when a streaming turn has gone silent for `TURN_WATCHDOG.stillWorkingMs`.
    * The shell shows "Still working…" so a slow provider is distinguishable from
@@ -172,6 +194,8 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   const [liveTools, setLiveToolsState] = useState<LiveTool[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [stillWorking, setStillWorking] = useState(false);
+  const [reconnecting, setReconnectingState] = useState(false);
+  const [stillWorkingOnServer, setStillWorkingOnServerState] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
   // Synchronous mirrors so async stream callbacks read the true current value,
@@ -194,6 +218,8 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   const seededRoundRef = useRef(-1);
   const streamingRef = useRef(false);
   const stillWorkingRef = useRef(false);
+  const reconnectingRef = useRef(false);
+  const slowReconnectRef = useRef(false);
   // The current turn's silence watchdog timers (see `TURN_WATCHDOG`).
   const watchdogRef = useRef<{
     stillWorking?: ReturnType<typeof setTimeout>;
@@ -210,6 +236,10 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   // The pending `stop()` safety-fallback timer (< 0 while none). Cleared as soon
   // as the turn's terminal frame (or a cancel/unmount) lands.
   const stopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The current turn's local "stop landed without a terminal frame" finalizer,
+  // so `stop()` can persist the partial answer and finished tool cards without
+  // reaching into the send closure.
+  const finishStoppedRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -261,6 +291,16 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     if (mountedRef.current) setStillWorking(false);
   }, []);
 
+  /** Clears the reconnect UI state (a terminal/abandoned/new turn). */
+  const clearReconnect = useCallback(() => {
+    reconnectingRef.current = false;
+    slowReconnectRef.current = false;
+    if (mountedRef.current) {
+      setReconnectingState(false);
+      setStillWorkingOnServerState(false);
+    }
+  }, []);
+
   /** Aborts the in-flight reader and makes its frames inert. */
   const abandonTurn = useCallback(() => {
     generationRef.current += 1;
@@ -275,11 +315,12 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     }
     liveCallsRef.current = [];
     clearWatchdog();
+    clearReconnect();
     seededRoundRef.current = -1;
     commitThinking("");
     commitLiveTools([]);
     if (mountedRef.current) setStreaming(false);
-  }, [clearWatchdog, commitThinking, commitLiveTools]);
+  }, [clearWatchdog, clearReconnect, commitThinking, commitLiveTools]);
 
   const cancel = useCallback(() => {
     abandonTurn();
@@ -315,6 +356,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       streamingRef.current = true;
       terminalRef.current = false;
       clearWatchdog();
+      clearReconnect();
       setStreaming(true);
       setError(undefined);
 
@@ -386,6 +428,54 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         if (tools.length > 0) message.tools = tools;
         return message;
       };
+      /**
+       * The finalized message for a turn that ends before every settled
+       * `tool_result` got its `## Tool:` section (the user stopped during the
+       * tool phase). The finished cards must stay in the thread, so append a
+       * heading for each unmatched result; `assistantTurn` then aligns its
+       * display as usual. Only used at a terminal, never while streaming.
+       */
+      const assistantTurnKeepingTools = (content: string): ChatMessage => {
+        const sections = parseToolCalls(content).filter(
+          (segment) => segment.type === "tool",
+        );
+        const totals = new Map<string, number>();
+        for (const section of sections) {
+          totals.set(section.name, (totals.get(section.name) ?? 0) + 1);
+        }
+        let extended = content;
+        for (const result of toolResults) {
+          const seen = totals.get(result.name) ?? 0;
+          if (seen > 0) {
+            totals.set(result.name, seen - 1);
+            continue;
+          }
+          extended += `\n\n## Tool: ${result.name}\n\n<!-- /tool -->\n\n`;
+        }
+        return assistantTurn(extended);
+      };
+
+      /** Ends this turn locally as `stopped`, keeping all work already shown. */
+      const finishStoppedLocally = () => {
+        if (stale() || terminalRef.current) return;
+        abortRef.current?.abort();
+        abortRef.current = null;
+        terminalRef.current = true;
+        streamingRef.current = false;
+        commit([...withUser, assistantTurnKeepingTools(assistant)]);
+        liveCallsRef.current = [];
+        seededRoundRef.current = -1;
+        clearWatchdog();
+        clearReconnect();
+        commitThinking("");
+        commitLiveTools([]);
+        if (mountedRef.current) {
+          setStreaming(false);
+          setError("stopped");
+        }
+      };
+      finishStoppedRef.current = finishStoppedLocally;
+
       // Each turn starts with no thinking text and no live tool cards (a fresh
       // turn replaces the previous turn's, even for the same conversation).
       commitThinking("");
@@ -480,6 +570,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           stopTimerRef.current = null;
         }
         clearWatchdog();
+        clearReconnect();
         commit(next);
         // Thinking and live tool cards are transient: once the turn ends the
         // answer (with its settled tool sections) stands alone.
@@ -569,227 +660,398 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         return;
       }
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      // Evidence for a body that ends without a terminal frame. Both counters
-      // are stream metadata only: never the reply, reasoning, or tool arguments.
-      let framesSeen = 0;
-      let lastFrameAt = Date.now();
+      let turnId: string | null = null;
 
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (stale()) return;
-          if (done) {
-            // A clean EOF is not a successful turn unless a terminal frame
-            // arrived first (docs §5 promises exactly one `done`/`error`).
-            // Without this, a proxy trim or a crash after headers would leave
-            // the partial answer looking complete. Keep the partial text, but
-            // say the connection was lost — not the generic failure — and
-            // record just the stream metadata needed to diagnose it.
-            if (!terminalRef.current) {
-              const kept: ChatMessage[] =
-                assistant.length > 0 || attachments.length > 0
-                  ? [...withUser, assistantTurn(assistant)]
-                  : withUser;
-              console.warn(
-                `stream_lost: conversation ${targetCid}, ${Date.now() - lastFrameAt}ms since last frame, ${framesSeen} frames seen`,
+      // The metadata of the last body that ended without a terminal frame, so
+      // the stream_lost warning can still name exactly what was seen.
+      let lastLost: { framesSeen: number; lastFrameAt: number } | null = null;
+
+      /** Applies one parsed frame to the turn (shared by send and re-attach). */
+      const applyEvent = (event: StreamEvent): void => {
+        switch (event.type) {
+          case "turn":
+            // The first frame carrying the server-assigned turn id. Keep it for
+            // the life of the turn so a dropped stream can re-attach rather than
+            // throw the user's work away.
+            turnId = event.turnId;
+            return;
+          case "reasoning":
+            // Hidden chain-of-thought: accumulate for the "thinking" panel.
+            // It is NOT appended to `assistant`, so it can never reach the
+            // rendered answer or `done.reply`.
+            commitThinking(thinkingRef.current + event.t);
+            return;
+          case "tool_call":
+            // A live fragment of a tool call's arguments (§5 "Live tool
+            // calls"). Accumulate it so a "creating <file>…" card can appear
+            // while the arguments still stream — and keep showing it through
+            // the round's execution. It is NOT appended to `assistant`, so it
+            // can never reach the answer or `done.reply`.
+            //
+            // If this round was seeded from `status` alone (no arguments, no
+            // code), real fragments supersede the guess: drop those placeholder
+            // cards. A card seeded from a `tool_delta` keeps its streamed code
+            // (only its `seeded` flag clears, so the first fragment adopts the
+            // name instead of doubling it).
+            if (seededRoundRef.current === liveRoundRef.current) {
+              liveCallsRef.current = liveCallsRef.current.filter(
+                (call) => !(call.seeded && call.code === ""),
               );
-              endTurn("stream_lost", kept);
+              seededRoundRef.current = -1;
             }
+            liveCallsRef.current = applyToolCall(
+              liveCallsRef.current,
+              scopedIndex(event.i),
+              event.name,
+              event.a,
+            );
+            commitLiveTools(toLiveTools(liveCallsRef.current));
+            return;
+          case "tool_delta":
+            // docs §5 "Live tool calls": the already-decoded code of a file
+            // tool (create/edit) as it is written. Concatenate `t` per index
+            // (no JSON parsing) so the live card can stream highlighted code.
+            // It is NOT appended to `assistant` (never in the reply).
+            liveCallsRef.current = applyToolDelta(
+              liveCallsRef.current,
+              scopedIndex(event.i),
+              event.name,
+              event.t,
+            );
+            commitLiveTools(toLiveTools(liveCallsRef.current));
+            return;
+          case "tool_result":
+            // docs §5 "Structured tool results": the settled rich card for
+            // one tool, emitted just before its `## Tool:` section. Keep its
+            // `display` (in arrival order) so the finalized reply can carry
+            // the aligned `tools[]` (docs §4). It never enters the answer.
+            toolResults = [...toolResults, { name: event.name, display: event.display }];
+            return;
+          case "delta":
+            assistant += event.t;
+            // A tool's result section may have just completed: drop the
+            // matching live card so the settled timeline owns it and the
+            // tool never shows twice. This must run BEFORE the commit so
+            // the same render can attach the settled `tools[]` (below): the
+            // live card must hand its DOM node straight to the settled card,
+            // never disappear for a frame and remount at `done`.
+            dropCompletedLiveTools(assistant);
+            // Carry the aligned `tools[]` while the turn is still streaming
+            // (not only on the finalized message). At the section terminator
+            // the live card is dropped and this commit renders its settled
+            // successor at the same key/position — the same React element —
+            // so the handover neither re-fires the entrance animation nor
+            // loses the card's local state.
+            commit([...withUser, assistantTurn(assistant)]);
+            return;
+          case "attachment":
+            // A produced file, offered for download (§5 "Attachments").
+            // Metadata only; it rides on the finalized assistant message.
+            attachments = [
+              ...attachments,
+              {
+                filename: event.filename,
+                size: event.size,
+                zipped: event.zipped,
+                count: event.count,
+              },
+            ];
+            return;
+          case "status":
+            // The tool round is executing (`status` arrives "when the tool
+            // actually runs", docs §5). The cards built from the `tool_call`
+            // fragments MUST keep showing through execution — clearing here
+            // blanked them for the whole (long) run and the row only
+            // reappeared once the result `delta` landed, which is exactly
+            // the "silent, then everything at once" bug. Each card is
+            // removed individually by `dropCompletedLiveTools` as its own
+            // result section streams in.
+            //
+            // Advance the round first so this round's `tool_call` indices
+            // (which restart at 0) never collide with a still-visible card
+            // from the previous round.
+            liveRoundRef.current += 1;
+            // If no `tool_call` fragments preceded this round (a provider
+            // that streams no arguments), seed a plain "working" card from
+            // the round's tool names so activity is never silent.
+            if (liveCallsRef.current.length === 0 && event.tools.length > 0) {
+              liveCallsRef.current = event.tools.map((name, index) => ({
+                index: scopedIndex(index),
+                name,
+                args: "",
+                code: "",
+                seeded: true,
+              }));
+              seededRoundRef.current = liveRoundRef.current;
+              commitLiveTools(toLiveTools(liveCallsRef.current));
+            }
+            return;
+          case "notice":
+            toast("You've run out of balance. Top up to keep chatting.");
+            return;
+          case "error":
+            if (event.code === "busy") {
+              // In-stream busy (§5): same affordance as the HTTP 409.
+              toast.error("A response is already in progress. Try again shortly.");
+            }
+            if (event.code === "content_blocked") {
+              // The offending text must never be rendered: drop the partial.
+              endTurn(event.code, withUser);
+            } else if (event.code === "stopped") {
+              // A stop keeps every finished tool card, including one whose
+              // `## Tool:` section had not streamed yet.
+              endTurn(event.code, [
+                ...withUser,
+                assistantTurnKeepingTools(assistant),
+              ]);
+            } else if (assistant.length > 0 || attachments.length > 0) {
+              // Keep the partial as the stopped/failed answer. Files
+              // produced before a user stop (attachment frames precede the
+              // terminal `error {"code":"stopped"}`, docs §5) ride on the
+              // finalized message even when no prose was emitted yet (the
+              // stop landed during the silent tool phase).
+              endTurn(event.code, [...withUser, assistantTurn(assistant)]);
+            } else {
+              endTurn(event.code, withUser);
+            }
+            return;
+          case "done":
+            endTurn(undefined, [...withUser, assistantTurn(event.reply)]);
+            return;
+        }
+      };
+
+      /**
+       * Consumes one SSE body into the current turn. Returns true when the turn
+       * ended (terminal frame, cancel, or stale), false when the body ended
+       * without a terminal frame (the caller may re-attach).
+       */
+      const consumeStream = async (
+        body: ReadableStream<Uint8Array>,
+      ): Promise<boolean> => {
+        const reader = body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        // Evidence for a body that ends without a terminal frame. Both counters
+        // are stream metadata only: never the reply, reasoning, or tool arguments.
+        let framesSeen = 0;
+        let lastFrameAt = Date.now();
+
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (stale()) {
+              await reader.cancel().catch(() => undefined);
+              return true;
+            }
+            if (done) {
+              // A clean EOF is not a successful turn unless a terminal frame
+              // arrived first (docs §5 promises exactly one `done`/`error`).
+              if (!terminalRef.current) {
+                lastLost = { framesSeen, lastFrameAt };
+                return false;
+              }
+              return true;
+            }
+
+            // Any chunk is activity — a data frame or a bare `: keep-alive`.
+            armWatchdog();
+
+            const text = decoder.decode(value, { stream: true });
+            // Count every complete frame, including keep-alive comments the
+            // parser drops, and reset the clock on any frame of any kind.
+            lastFrameAt = Date.now();
+            const combined = (buffer + text).replace(/\r\n/g, "\n");
+            framesSeen += combined.split("\n\n").length - 1;
+            const parsed = parseSseChunks(text, buffer);
+            buffer = parsed.buffer;
+
+            for (const event of parsed.events) {
+              // Exactly one terminal frame per turn (Review Focus 2) and never a
+              // stale one (review I1): ignore everything once this turn has ended
+              // or been superseded.
+              if (stale() || terminalRef.current) break;
+              applyEvent(event);
+            }
+
+            if (terminalRef.current) {
+              await reader.cancel().catch(() => undefined);
+              return true;
+            }
+          }
+        } catch {
+          // A stream that dropped (or was aborted) mid-read. Unless this turn is
+          // stale (cancel/stop) or already ended, the caller decides whether it
+          // can re-attach; report it as a lost body, not a success.
+          if (!stale() && !terminalRef.current) {
+            lastLost = { framesSeen, lastFrameAt };
+            return false;
+          }
+          return true;
+        }
+      };
+
+      const delay = (ms: number) =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, ms);
+        });
+
+      const setReconnecting = (on: boolean) => {
+        reconnectingRef.current = on;
+        if (mountedRef.current) setReconnectingState(on);
+      };
+
+      const markSlowReconnect = () => {
+        slowReconnectRef.current = true;
+        if (mountedRef.current) setStillWorkingOnServerState(true);
+      };
+
+      /**
+       * Polls the conversation history for the completed reply. Used only when
+       * the original stream never carried a turn id (so there is nothing to
+       * attach to) and on an attach 404 — the persisted row is then the truth.
+       * Never posts the user's message again.
+       */
+      const pollCompletedReply = async (): Promise<ChatMessage | null> => {
+        try {
+          const res = await fetch(`/api/conversations/${targetCid}`, {
+            method: "GET",
+            credentials: "include",
+            signal: controller.signal,
+          });
+          if (stale()) return null;
+          if (!res.ok) return null;
+          const data = (await res.json()) as { messages?: unknown };
+          if (stale() || !Array.isArray(data.messages)) return null;
+          const history = data.messages as ChatMessage[];
+          let lastUser = -1;
+          let lastAssistant = -1;
+          history.forEach((message, index) => {
+            if (message?.role === "user") lastUser = index;
+            if (message?.role === "assistant") lastAssistant = index;
+          });
+          // The newest row must be the assistant reply that follows the user's
+          // turn; an older assistant row (or a turn still running) is not an
+          // answer to adopt.
+          if (lastAssistant <= lastUser || lastAssistant !== history.length - 1) {
+            return null;
+          }
+          const adopted = history[lastAssistant];
+          if (!adopted || typeof adopted.content !== "string") return null;
+          // Never replace a longer partial with a shorter, older one.
+          if (
+            assistant.length > 0 &&
+            adopted.content.length < assistant.length &&
+            !adopted.content.includes(assistant)
+          ) {
+            return null;
+          }
+          return adopted;
+        } catch {
+          return null;
+        }
+      };
+
+      /**
+       * Re-attaches after the body ended without a terminal frame (or the fetch
+       * threw mid-turn). This is a read-only recovery: it NEVER posts the user's
+       * message again. The partial text, thinking and live tool cards stay in
+       * place across the reconnect, so the turn keeps its identity.
+       */
+      const reconnect = async (): Promise<void> => {
+        if (stale() || terminalRef.current) return;
+
+        // Make sure what already arrived is in the thread before the quiet
+        // "Reconnecting…" line appears. The user's work is never cleared.
+        commit([...withUser, assistantTurn(assistant)]);
+        setReconnecting(true);
+
+        let attempts = 0;
+        while (!stale() && !terminalRef.current) {
+          attempts += 1;
+
+          if (turnId !== null) {
+            // The attach stream is a GET and carries no body: reconnecting can
+            // never duplicate the user's message or open a second turn.
+            let attached: Response | null = null;
+            try {
+              attached = await fetch(
+                `/api/conversations/${targetCid}/turns/${encodeURIComponent(turnId)}/stream`,
+                {
+                  method: "GET",
+                  credentials: "include",
+                  signal: controller.signal,
+                },
+              );
+            } catch {
+              attached = null;
+            }
+            if (stale() || terminalRef.current) return;
+
+            if (attached?.ok && attached.body) {
+              // Attached: the quiet reconnect line goes away; the original
+              // spinner, thinking panel and live cards all remain untouched.
+              setReconnecting(false);
+              const ended = await consumeStream(attached.body);
+              if (ended) return;
+              // The attach dropped too: keep trying the same turn id.
+              setReconnecting(true);
+            } else if (
+              attached &&
+              (attached.status === 404 || attached.status === 410)
+            ) {
+              // The turn may have finished (or vanished) between the drop and
+              // the attach; the persisted row is then the answer.
+              const adopted = await pollCompletedReply();
+              if (terminalRef.current) return;
+              if (adopted) {
+                endTurn(undefined, [...withUser, adopted]);
+                return;
+              }
+            }
+
+            if (attempts >= 2) markSlowReconnect();
+            await delay(
+              Math.min(RECONNECT_BASE_MS * 2 ** (attempts - 1), RECONNECT_MAX_MS),
+            );
+            continue;
+          }
+
+          // No turn id ever arrived. After the reconnect window, adopt the
+          // newest persisted message if the turn completed meanwhile.
+          const adopted = await pollCompletedReply();
+          if (terminalRef.current) return;
+          if (adopted) {
+            endTurn(undefined, [...withUser, adopted]);
+            return;
+          }
+          if (attempts >= 2) {
+            markSlowReconnect();
             break;
           }
-
-          // Any chunk is activity — a data frame or a bare `: keep-alive`.
-          armWatchdog();
-
-          const text = decoder.decode(value, { stream: true });
-          // Count every complete frame, including keep-alive comments the
-          // parser drops, and reset the clock on any frame of any kind.
-          lastFrameAt = Date.now();
-          const combined = (buffer + text).replace(/\r\n/g, "\n");
-          framesSeen += combined.split("\n\n").length - 1;
-          const parsed = parseSseChunks(text, buffer);
-          buffer = parsed.buffer;
-
-          for (const event of parsed.events) {
-            // Exactly one terminal frame per turn (Review Focus 2) and never a
-            // stale one (review I1): ignore everything once this turn has ended
-            // or been superseded.
-            if (stale() || terminalRef.current) break;
-
-            switch (event.type) {
-              case "reasoning":
-                // Hidden chain-of-thought: accumulate for the "thinking" panel.
-                // It is NOT appended to `assistant`, so it can never reach the
-                // rendered answer or `done.reply`.
-                commitThinking(thinkingRef.current + event.t);
-                break;
-              case "tool_call":
-                // A live fragment of a tool call's arguments (§5 "Live tool
-                // calls"). Accumulate it so a "creating <file>…" card can appear
-                // while the arguments still stream — and keep showing it through
-                // the round's execution. It is NOT appended to `assistant`, so it
-                // can never reach the answer or `done.reply`.
-                //
-                // If this round was seeded from `status` alone (no arguments, no
-                // code), real fragments supersede the guess: drop those placeholder
-                // cards. A card seeded from a `tool_delta` keeps its streamed code
-                // (only its `seeded` flag clears, so the first fragment adopts the
-                // name instead of doubling it).
-                if (seededRoundRef.current === liveRoundRef.current) {
-                  liveCallsRef.current = liveCallsRef.current.filter(
-                    (call) => !(call.seeded && call.code === ""),
-                  );
-                  seededRoundRef.current = -1;
-                }
-                liveCallsRef.current = applyToolCall(
-                  liveCallsRef.current,
-                  scopedIndex(event.i),
-                  event.name,
-                  event.a,
-                );
-                commitLiveTools(toLiveTools(liveCallsRef.current));
-                break;
-              case "tool_delta":
-                // docs §5 "Live tool calls": the already-decoded code of a file
-                // tool (create/edit) as it is written. Concatenate `t` per index
-                // (no JSON parsing) so the live card can stream highlighted code.
-                // It is NOT appended to `assistant` (never in the reply).
-                liveCallsRef.current = applyToolDelta(
-                  liveCallsRef.current,
-                  scopedIndex(event.i),
-                  event.name,
-                  event.t,
-                );
-                commitLiveTools(toLiveTools(liveCallsRef.current));
-                break;
-              case "tool_result":
-                // docs §5 "Structured tool results": the settled rich card for
-                // one tool, emitted just before its `## Tool:` section. Keep its
-                // `display` (in arrival order) so the finalized reply can carry
-                // the aligned `tools[]` (docs §4). It never enters the answer.
-                toolResults = [...toolResults, { name: event.name, display: event.display }];
-                break;
-              case "delta":
-                assistant += event.t;
-                // A tool's result section may have just completed: drop the
-                // matching live card so the settled timeline owns it and the
-                // tool never shows twice. This must run BEFORE the commit so
-                // the same render can attach the settled `tools[]` (below): the
-                // live card must hand its DOM node straight to the settled card,
-                // never disappear for a frame and remount at `done`.
-                dropCompletedLiveTools(assistant);
-                // Carry the aligned `tools[]` while the turn is still streaming
-                // (not only on the finalized message). At the section terminator
-                // the live card is dropped and this commit renders its settled
-                // successor at the same key/position — the same React element —
-                // so the handover neither re-fires the entrance animation nor
-                // loses the card's local state.
-                commit([...withUser, assistantTurn(assistant)]);
-                break;
-              case "attachment":
-                // A produced file, offered for download (§5 "Attachments").
-                // Metadata only; it rides on the finalized assistant message.
-                attachments = [
-                  ...attachments,
-                  {
-                    filename: event.filename,
-                    size: event.size,
-                    zipped: event.zipped,
-                    count: event.count,
-                  },
-                ];
-                break;
-              case "status":
-                // The tool round is executing (`status` arrives "when the tool
-                // actually runs", docs §5). The cards built from the `tool_call`
-                // fragments MUST keep showing through execution — clearing here
-                // blanked them for the whole (long) run and the row only
-                // reappeared once the result `delta` landed, which is exactly
-                // the "silent, then everything at once" bug. Each card is
-                // removed individually by `dropCompletedLiveTools` as its own
-                // result section streams in.
-                //
-                // Advance the round first so this round's `tool_call` indices
-                // (which restart at 0) never collide with a still-visible card
-                // from the previous round.
-                liveRoundRef.current += 1;
-                // If no `tool_call` fragments preceded this round (a provider
-                // that streams no arguments), seed a plain "working" card from
-                // the round's tool names so activity is never silent.
-                if (liveCallsRef.current.length === 0 && event.tools.length > 0) {
-                  liveCallsRef.current = event.tools.map((name, index) => ({
-                    index: scopedIndex(index),
-                    name,
-                    args: "",
-                    code: "",
-                    seeded: true,
-                  }));
-                  seededRoundRef.current = liveRoundRef.current;
-                  commitLiveTools(toLiveTools(liveCallsRef.current));
-                }
-                break;
-              case "notice":
-                toast("You've run out of balance. Top up to keep chatting.");
-                break;
-              case "error":
-                if (event.code === "busy") {
-                  // In-stream busy (§5): same affordance as the HTTP 409.
-                  toast.error("A response is already in progress. Try again shortly.");
-                }
-                if (event.code === "content_blocked") {
-                  // The offending text must never be rendered: drop the partial.
-                  endTurn(event.code, withUser);
-                } else if (assistant.length > 0 || attachments.length > 0) {
-                  // Keep the partial as the stopped/failed answer. Files
-                  // produced before a user stop (attachment frames precede the
-                  // terminal `error {"code":"stopped"}`, docs §5) ride on the
-                  // finalized message even when no prose was emitted yet (the
-                  // stop landed during the silent tool phase).
-                  endTurn(event.code, [...withUser, assistantTurn(assistant)]);
-                } else {
-                  endTurn(event.code, withUser);
-                }
-                break;
-              case "done":
-                endTurn(undefined, [...withUser, assistantTurn(event.reply)]);
-                break;
-            }
-          }
-
-          if (terminalRef.current) {
-            await reader.cancel().catch(() => undefined);
-            break;
-          }
+          await delay(RECONNECT_BASE_MS);
         }
-      } catch {
-        // A stream that dropped (or was aborted) mid-read: end the turn as a
-        // generic failure — unless this turn is stale (cancel/stop) or already
-        // ended.
-        if (!stale() && !terminalRef.current) {
-          const kept: ChatMessage[] =
-            assistant.length > 0 || attachments.length > 0
-              ? [...withUser, assistantTurn(assistant)]
-              : withUser;
-          endTurn(GENERIC_ERROR, kept);
+
+        if (stale() || terminalRef.current) return;
+
+        // A lost stream that cannot reconnect still ends with the stream_lost
+        // copy: keep whatever partial the user already has.
+        const kept: ChatMessage[] =
+          assistant.length > 0 || attachments.length > 0
+            ? [...withUser, assistantTurn(assistant)]
+            : withUser;
+        if (lastLost) {
+          console.warn(
+            `stream_lost: conversation ${targetCid}, ${Date.now() - lastLost.lastFrameAt}ms since last frame, ${lastLost.framesSeen} frames seen`,
+          );
         }
-      } finally {
-        // Only this turn (still current and not already ended) may release the
-        // streaming flag; a stale turn must not clear a newer turn's state.
-        if (!stale() && !terminalRef.current) {
-          streamingRef.current = false;
-          if (stopTimerRef.current) {
-            clearTimeout(stopTimerRef.current);
-            stopTimerRef.current = null;
-          }
-          if (mountedRef.current) setStreaming(false);
-        }
-        if (!stale()) abortRef.current = null;
-      }
+        endTurn("stream_lost", kept);
+      };
+
+      const ended = await consumeStream(res.body);
+      if (!ended) await reconnect();
     },
-    [cid, clearWatchdog, commit, commitThinking, commitLiveTools],
+    [cid, clearReconnect, clearWatchdog, commit, commitThinking, commitLiveTools],
   );
 
   const stop = useCallback(async (): Promise<void> => {
@@ -874,19 +1136,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       stopTimerRef.current = setTimeout(() => {
         stopTimerRef.current = null;
         if (myGen !== generationRef.current || terminalRef.current) return;
-        abortRef.current?.abort();
-        abortRef.current = null;
-        terminalRef.current = true;
-        streamingRef.current = false;
-        liveCallsRef.current = [];
-        seededRoundRef.current = -1;
-        clearWatchdog();
-        commitThinking("");
-        commitLiveTools([]);
-        if (mountedRef.current) {
-          setStreaming(false);
-          setError("stopped");
-        }
+        finishStoppedRef.current?.();
       }, STOP_FALLBACK_MS);
       return;
     }
@@ -896,33 +1146,33 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     // remaining frames are inert. A stale session or conversation keeps its
     // recovery code; anything else — including `401 bad_api_key`, a server
     // misconfiguration the user cannot act on — is an ordinary best-effort stop.
+    // Keep the partial answer and every finished tool card in the thread; the
+    // finalizer uses this turn's own accumulators and then marks it terminal.
+    finishStoppedRef.current?.();
     abortRef.current?.abort();
     abortRef.current = null;
     generationRef.current += 1;
-    terminalRef.current = true;
-    streamingRef.current = false;
-    liveCallsRef.current = [];
-    seededRoundRef.current = -1;
     if (stopTimerRef.current) {
       clearTimeout(stopTimerRef.current);
       stopTimerRef.current = null;
     }
     clearWatchdog();
-    commitThinking("");
-    commitLiveTools([]);
+    clearReconnect();
     if (mountedRef.current) {
       setStreaming(false);
       setError(
         code === "bad_session" || code === "not_found" ? code : "stopped",
       );
     }
-  }, [cid, clearWatchdog, commitThinking, commitLiveTools, fail]);
+  }, [cid, clearWatchdog, clearReconnect, fail]);
 
   return {
     messages,
     thinking,
     liveTools,
     streaming,
+    reconnecting,
+    stillWorkingOnServer,
     stillWorking,
     error,
     send,
