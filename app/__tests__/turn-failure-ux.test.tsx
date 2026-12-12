@@ -115,7 +115,9 @@ describe("a failed turn", () => {
     await user.click(retry);
 
     await waitFor(() => expect(messageCalls).toBe(2));
-    expect(bodies[1]).toEqual({ text: "please retry me" });
+    // ordo #231: the retry carries the flag that stops Ordo appending a second
+    // copy of the user's message.
+    expect(bodies[1]).toEqual({ text: "please retry me", retry: true });
     // The retry did not add a second user bubble, and cleared the failure once
     // the new turn succeeded.
     expect(screen.getAllByTestId("message-user")).toHaveLength(1);

@@ -350,8 +350,11 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
 
       let res: Response;
       try {
-        const body: Record<string, string> = { text };
+        const body: Record<string, string | boolean> = { text };
         if (upload) body.upload = upload;
+        // A retry re-sends text Ordo already stored: tell the server so it reuses
+        // the last user row instead of appending a duplicate (ordo #231).
+        if (options?.appendUser === false) body.retry = true;
         res = await fetch(`/api/conversations/${targetCid}/messages`, {
           method: "POST",
           headers: { "content-type": "application/json" },
