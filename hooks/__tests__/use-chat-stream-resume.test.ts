@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { useChatStream } from "@/hooks/use-chat-stream";
+import { reconnectWindow, useChatStream } from "@/hooks/use-chat-stream";
 
 const CID = "c_1";
 
@@ -184,6 +184,14 @@ describe("useChatStream — resume after a dropped stream", () => {
   });
 
   it("shows the honest slow-reconnect line after two failures and still finalizes", async () => {
+    // This test observes the second attempt and the give-up that follows, so it
+    // needs a window wide enough to hold both; the rest of the suite keeps the
+    // 250 ms default.
+    const before = reconnectWindow.ms;
+    reconnectWindow.ms = 5_000;
+    onTestFinished(() => {
+      reconnectWindow.ms = before;
+    });
     let attaches = 0;
     setFetch((url) => {
       if (url.includes("/messages")) {

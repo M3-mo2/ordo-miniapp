@@ -123,8 +123,16 @@ const RECONNECT_MAX_MS = 4000;
  * honest "still working on the server" line stays and the poll loop keeps
  * looking for the finished row.
  */
-const RECONNECT_WINDOW_MS =
-  process.env.NODE_ENV === "test" ? 250 : 180_000;
+export const reconnectWindow = {
+  /**
+   * Milliseconds a dropped turn keeps trying before the UI gives up.
+   *
+   * Three minutes in the app: the server does not cancel a turn when its reader
+   * disappears (#234) and a tool-heavy turn can take that long. A test that
+   * needs to observe several attempts sets this on the module.
+   */
+  ms: process.env.NODE_ENV === "test" ? 250 : 180_000,
+};
 
 export type UseChatStreamResult = {
   /** The thread for the current conversation. */
@@ -993,7 +1001,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         setReconnecting(true);
 
         let attempts = 0;
-        const deadline = Date.now() + RECONNECT_WINDOW_MS;
+        const deadline = Date.now() + reconnectWindow.ms;
         while (!stale() && !terminalRef.current && Date.now() < deadline) {
           attempts += 1;
 
