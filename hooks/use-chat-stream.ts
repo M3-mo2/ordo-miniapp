@@ -124,7 +124,7 @@ const RECONNECT_MAX_MS = 4000;
  * looking for the finished row.
  */
 const RECONNECT_WINDOW_MS =
-  process.env.NODE_ENV === "test" ? 1_500 : 180_000;
+  process.env.NODE_ENV === "test" ? 250 : 180_000;
 
 export type UseChatStreamResult = {
   /** The thread for the current conversation. */
