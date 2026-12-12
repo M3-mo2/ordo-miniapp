@@ -290,6 +290,24 @@ const FILENAME_IDENTITY = new Set([
 ]);
 
 /**
+ * The identity a live call shares with its settled `## Tool:` section: the tool
+ * name plus its filename for file tools, or just the name otherwise. A file
+ * tool whose filename is not parseable yet falls back to its name.
+ */
+export function liveToolIdentity(name: string, args: string): string {
+  if (!FILENAME_IDENTITY.has(name)) return name;
+  const filename = filenameFromPartialArgs(args);
+  return filename === null ? name : `${name}\u0000${filename}`;
+}
+
+/** The settled-section counterpart of `liveToolIdentity`. */
+export function settledToolIdentity(name: string, body: string): string {
+  if (!FILENAME_IDENTITY.has(name)) return name;
+  const filename = fileNameFromBody(body);
+  return filename === null ? name : `${name}\u0000${filename}`;
+}
+
+/**
  * Drops the live calls whose settled `## Tool:` section is already present in
  * `content` (the accumulated reply), returning a new list. The match uses the
  * same identity the settled renderer derives — the tool name plus the filename
