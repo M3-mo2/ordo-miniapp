@@ -674,11 +674,20 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
                 break;
               case "delta":
                 assistant += event.t;
-                commit([...withUser, { role: "assistant", content: assistant }]);
                 // A tool's result section may have just completed: drop the
                 // matching live card so the settled timeline owns it and the
-                // tool never shows twice.
+                // tool never shows twice. This must run BEFORE the commit so
+                // the same render can attach the settled `tools[]` (below): the
+                // live card must hand its DOM node straight to the settled card,
+                // never disappear for a frame and remount at `done`.
                 dropCompletedLiveTools(assistant);
+                // Carry the aligned `tools[]` while the turn is still streaming
+                // (not only on the finalized message). At the section terminator
+                // the live card is dropped and this commit renders its settled
+                // successor at the same key/position — the same React element —
+                // so the handover neither re-fires the entrance animation nor
+                // loses the card's local state.
+                commit([...withUser, assistantTurn(assistant)]);
                 break;
               case "attachment":
                 // A produced file, offered for download (§5 "Attachments").
