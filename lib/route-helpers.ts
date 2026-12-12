@@ -704,6 +704,13 @@ export function streamGuard(
 /**
  * Wraps an upstream body so `dispose` runs exactly once when it ends, errors,
  * or is cancelled by the response consumer.
+ *
+ * A socket-level abort (`terminated`, `AbortError`, `ERR_STREAM_PREMATURE_CLOSE`)
+ * closes the wrapper instead of erroring it. Nobody is left to read an error at
+ * that point — the reader left — and erroring it makes the framework log a full
+ * `⨯ Error: failed to pipe response` for what is an ordinary closed tab. The
+ * client's own "no terminal frame" path already covers the visible behaviour,
+ * so closing is a lie to nobody. Every other error still propagates.
  */
 export function releaseOnClose(
   source: ReadableStream<Uint8Array>,
@@ -729,6 +736,11 @@ export function releaseOnClose(
         controller.enqueue(value);
       } catch (error) {
         release();
+        if (isSocketAbort(error)) {
+          // The reader is gone; a closed stream is the honest shape.
+          controller.close();
+          return;
+        }
         controller.error(error);
       }
     },
@@ -737,6 +749,19 @@ export function releaseOnClose(
       await reader.cancel(reason);
     },
   });
+}
+
+/** True for the errors a client hang-up surfaces as, and nothing else. */
+function isSocketAbort(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { name, message, code } = error as {
+    name?: unknown;
+    message?: unknown;
+    code?: unknown;
+  };
+  if (name === "AbortError") return true;
+  if (code === "ERR_STREAM_PREMATURE_CLOSE") return true;
+  return typeof message === "string" && /\bterminated\b/i.test(message);
 }
 
 // ---------------------------------------------------------------------------

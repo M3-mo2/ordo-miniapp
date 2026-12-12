@@ -122,4 +122,48 @@ describe("releaseOnClose", () => {
 
     expect(dispose).toHaveBeenCalledTimes(1);
   });
+
+  it("closes quietly when the socket aborted mid-stream", async () => {
+    // A closed tab surfaces as `terminated` / AbortError / a premature close.
+    // Erroring the wrapper there makes the framework log a full pipe failure
+    // for an ordinary hang-up, which is how a benign event trains everyone to
+    // ignore the error log.
+    for (const abort of [
+      Object.assign(new Error("terminated"), { name: "AbortError" }),
+      Object.assign(new Error("other side closed"), { code: "ERR_STREAM_PREMATURE_CLOSE" }),
+      new Error("terminated"),
+    ]) {
+      const dispose = vi.fn();
+      let calls = 0;
+      const source = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          calls += 1;
+          if (calls === 1) {
+            controller.enqueue(new Uint8Array([1]));
+            return;
+          }
+          throw abort;
+        },
+      });
+
+      const reader = releaseOnClose(source, dispose).getReader();
+      expect((await reader.read()).done).toBe(false);
+      // The next read ends the stream instead of rejecting.
+      expect((await reader.read()).done).toBe(true);
+      expect(dispose).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("still propagates a real upstream failure", async () => {
+    const dispose = vi.fn();
+    const source = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error("upstream exploded");
+      },
+    });
+
+    const reader = releaseOnClose(source, dispose).getReader();
+    await expect(reader.read()).rejects.toThrow("upstream exploded");
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
 });
