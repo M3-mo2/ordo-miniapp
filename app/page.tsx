@@ -130,6 +130,10 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   } = useConversations();
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  // True while the thread was reopened because its old id vanished from the
+  // server. Shown once, above the kept user message, and cleared on any real
+  // conversation change (never by the automatic reopen itself).
+  const [chatReopened, setChatReopened] = useState(false);
   // Telegram's stable viewport height (null outside Telegram / before the SDK
   // attaches). Sizing the shell from it keeps a desktop resize in sync.
   const viewportStableHeight = useTelegramViewport();
@@ -149,12 +153,22 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   );
 
   const chat = useChatStream(currentId);
-  const { cancel, fail, setMessages } = chat;
+  const { cancel, fail, send, setMessages } = chat;
 
   // Fix round 2: identity for the *selection* (the same-family race as I1).
   // Incremented whenever the current conversation changes; an async history
   // load captures it and drops its response if a newer selection has happened.
   const selectionGenRef = useRef(0);
+  // The stale id currently being recovered. A re-render before the recovery
+  // finishes must not start a second recovery (and a second warning) for the
+  // same id. A successful reopen that produced a fresh id clears this memory;
+  // a different stale id is recoverable on its own.
+  const recoveringStaleIdRef = useRef<string | null>(null);
+  // The bootstrap error already routed to `refresh()`. A render passes this
+  // effect again while the same error is still set (the callback identities and
+  // message array change), so without this guard a `bad_session` would keep
+  // re-exchanging forever. Cleared whenever the error changes or clears.
+  const refreshedErrorRef = useRef<string | null>(null);
 
   const balanceCents = state.balance?.balance_cents ?? 0;
   const currentConversation = conversations.find((c) => c.id === currentId);
@@ -174,6 +188,8 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     async (id: string) => {
       const myGen = ++selectionGenRef.current;
       cancel();
+      // A genuine switch: the reopened notice belongs to the old conversation.
+      setChatReopened(false);
       // Fix round 1 (I1): the pending upload belongs to the conversation we are
       // leaving — drop it so it can never be sent against the new one.
       resetPendingUpload();
@@ -239,6 +255,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         if (!created) throw new UploadError("error", 0);
         ++selectionGenRef.current;
         cid = created.id;
+        setChatReopened(false);
         setCurrentId(cid);
         setMessages([]);
       }
@@ -270,9 +287,10 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   const handleNewChat = useCallback(async () => {
     // Invalidate any in-flight history load from the conversation we leave.
     ++selectionGenRef.current;
-    // Fix round 1 (I1): a new chat is a genuine switch — drop the pending
-    // upload so it is not sent against the new conversation.
+    // A new chat is a genuine switch — drop the pending upload and any reopened
+    // notice so it is not sent against the new conversation.
     resetPendingUpload();
+    setChatReopened(false);
     const created = await create();
     if (!created) return;
     // Cancel any running turn from the conversation we are leaving (I1).
@@ -301,6 +319,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       // Switching to a freshly created conversation invalidates any pending
       // history load for the previously selected one (Fix round 2).
       ++selectionGenRef.current;
+      setChatReopened(false);
       setCurrentId(created.id);
       setMessages([]);
       void chat.send(text, upload, created.id, options);
@@ -323,17 +342,61 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   }, [chat.messages, handleSend]);
 
   /**
-   * Drop a stale conversation id (M2): cancel any turn, clear the thread, and
-   * forget the id so the next send creates a fresh conversation.
+   * Recover from a stale conversation id (M2 + stale-chat-notice). The old id
+   * is gone (`not_found`), so the thread cannot survive on it. When the failed
+   * request was a *send*, its user turn is still at the tail of `messages`; it
+   * is kept, a notice is shown above it, and it is re-sent into a brand-new
+   * conversation through the same send path. A history/stop `not_found` has no
+   * such turn, so it only drops the id and refreshes the list.
+   *
+   * It always refreshes the sidebar: the conversation that died must disappear
+   * from it (§8(b)). The caller logs the stale id once.
    */
-  const dropStaleConversation = useCallback(() => {
-    ++selectionGenRef.current;
-    // Fix round 1 (I1): the id is gone, so its pending upload is too.
-    resetPendingUpload();
-    cancel();
-    setCurrentId(null);
-    setMessages([]);
-  }, [cancel, resetPendingUpload, setMessages]);
+  const reopenStaleConversation = useCallback(
+    async (keptText: string | null) => {
+      ++selectionGenRef.current;
+      // Fix round 1 (I1): the id is gone, so its pending upload is too.
+      resetPendingUpload();
+      cancel();
+      setCurrentId(null);
+      setMessages([]);
+
+      if (keptText === null) {
+        // A stale id with no kept user turn (history load or stop): just drop
+        // it, as before. There is nothing to reopen or re-send.
+        await refreshConversations();
+        return;
+      }
+
+      const created = await create();
+      if (!created) {
+        await refreshConversations();
+        return;
+      }
+
+      // The notice is separate from the message array so it stays above the
+      // kept user turn (the new conversation has nothing before it).
+      setCurrentId(created.id);
+      setMessages([]);
+      setChatReopened(true);
+      // A fresh id means the old stale id is no longer being recovered. A later
+      // `not_found` on this new id is a new occurrence (while the notice row
+      // stays single).
+      recoveringStaleIdRef.current = null;
+      // Re-send the kept text through the existing send path, targeting the new
+      // id — never the dead one, and without a second user bubble.
+      void send(keptText, undefined, created.id);
+      await refreshConversations();
+    },
+    [
+      cancel,
+      create,
+      refreshConversations,
+      resetPendingUpload,
+      send,
+      setMessages,
+    ],
+  );
 
   /**
    * Telegram's native back button: close the open conversation and reveal the
@@ -343,6 +406,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   const returnToList = useCallback(() => {
     ++selectionGenRef.current;
     resetPendingUpload();
+    setChatReopened(false);
     cancel();
     setCurrentId(null);
     setMessages([]);
@@ -377,20 +441,44 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   // `refresh` only writes state after its awaits, so this effect is not a
   // synchronous-setState effect.
   useEffect(() => {
-    if (
-      chat.error === "no_balance" ||
-      chat.error === "not_subscribed" ||
-      chat.error === "bad_session"
-    ) {
-      void refresh();
-    } else if (chat.error === "not_found") {
+    const error = chat.error;
+    if (error === "not_found") {
       // docs/miniapp-api.md §8(b): a `not_found` on a send means the id is
-      // stale — drop it, refresh the list, and start fresh on the next send.
-      // Deferred a microtask so no state is written synchronously in the effect.
-      void Promise.resolve().then(dropStaleConversation);
-      void refreshConversations();
+      // stale. Keep the user's turn, show the reopened notice, and re-send it
+      // into a fresh conversation — never silently and never against the dead
+      // id. Deferred a microtask so no state is written synchronously here.
+      const staleId = currentId ?? "(none)";
+      if (recoveringStaleIdRef.current === staleId) return;
+      recoveringStaleIdRef.current = staleId;
+      const last = chat.messages.at(-1);
+      const keptText = last?.role === "user" ? last.content : null;
+      // Never hide the real reason from the log; warn once per stale id.
+      console.warn(
+        `Conversation ${staleId} is no longer on the server; reopening as a new chat.`,
+      );
+      void Promise.resolve().then(() =>
+        reopenStaleConversation(keptText),
+      );
+      return;
     }
-  }, [chat.error, dropStaleConversation, refresh, refreshConversations]);
+    if (
+      error === "no_balance" ||
+      error === "not_subscribed" ||
+      error === "bad_session"
+    ) {
+      if (refreshedErrorRef.current === error) return;
+      refreshedErrorRef.current = error;
+      void refresh();
+      return;
+    }
+    refreshedErrorRef.current = null;
+  }, [
+    chat.error,
+    chat.messages,
+    currentId,
+    reopenStaleConversation,
+    refresh,
+  ]);
 
   // The same rule, for the list and the create: `useConversations` leaves the
   // §3 code on `error` for both, and a ban is terminal there too. Without this
@@ -441,6 +529,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         thinking={chat.thinking}
         liveTools={chat.liveTools}
         streaming={chat.streaming}
+        reopened={chatReopened}
       />
 
       {chat.streaming && chat.stillWorking ? (

@@ -63,6 +63,11 @@ type ChatThreadProps = {
   conversationId?: string | null;
   /** True while a stream is open (shows the typing indicator). */
   streaming: boolean;
+  /**
+   * True when the current thread was reopened because its old conversation id
+   * no longer exists on the server. Rendered once, above the kept user turn.
+   */
+  reopened?: boolean;
   className?: string;
 };
 
@@ -254,6 +259,7 @@ export function ChatThread({
   liveTools = EMPTY_LIVE_TOOLS,
   conversationId = null,
   streaming,
+  reopened = false,
   className,
 }: ChatThreadProps) {
   // Warm the Markdown chunk as soon as the chat shell is on screen, so the
@@ -281,6 +287,17 @@ export function ChatThread({
             title="How can I help?"
             description="Ask Ordo anything — writing, code, research, or a quick question."
           />
+        ) : null}
+
+        {reopened ? (
+          <p
+            role="status"
+            data-testid="chat-reopened"
+            className="text-xs text-muted-foreground"
+          >
+            This chat no longer exists on the server, so it was reopened as a
+            new one. Your message below was kept.
+          </p>
         ) : null}
 
         {messages.map((message, index) => {
