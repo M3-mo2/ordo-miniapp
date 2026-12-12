@@ -207,12 +207,14 @@ describe("useChatStream", () => {
     expect(result.current.error).toBeUndefined();
   });
 
-  it("fails the turn when the stream closes cleanly without a terminal frame", async () => {
+  it("ends a terminal-less stream as stream_lost and logs only stream metadata", async () => {
     // H1: a proxy trim / crash after headers can end the body with no
     // `done`/`error`. A clean EOF must not be presented as a complete answer:
-    // keep the partial text, but surface the same generic failure the reader
-    // error path uses. The body is split at 3-byte offsets so the terminal
-    // check cannot rely on frame alignment.
+    // keep the partial text, name the failure `stream_lost`, and record just the
+    // elapsed silence, frame count and conversation id. The body is split at
+    // 3-byte offsets so the terminal check cannot rely on frame alignment.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
     setFetch((url) => {
       if (url.includes("/messages")) {
         return byteSplitSse(
@@ -233,8 +235,39 @@ describe("useChatStream", () => {
       { role: "user", content: "hi" },
       { role: "assistant", content: "Partial answer " },
     ]);
-    expect(result.current.error).toBe("error");
+    expect(result.current.error).toBe("stream_lost");
     expect(result.current.streaming).toBe(false);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = String(warn.mock.calls[0][0]);
+    expect(line).toContain(`conversation ${CID}`);
+    expect(line).toMatch(/\d+ms since last frame/);
+    expect(line).toContain("1 frames seen");
+    expect(line).not.toContain("Partial answer");
+  });
+
+  it("warns once even when the body was split into many chunks", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const first = frame("delta", { t: "one " });
+    const second = frame("delta", { t: "two" });
+
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        // Two complete frames, delivered as one body, then a clean EOF.
+        return byteSplitSse(first + second, 4);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("hi");
+    });
+
+    expect(result.current.error).toBe("stream_lost");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain("2 frames seen");
   });
 
   it("accumulates reasoning frames into `thinking`, never into the answer", async () => {

@@ -153,16 +153,22 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   );
 
   const chat = useChatStream(currentId);
-  const { cancel, fail, setMessages } = chat;
+  const { cancel, fail, send, setMessages } = chat;
 
   // Fix round 2: identity for the *selection* (the same-family race as I1).
   // Incremented whenever the current conversation changes; an async history
   // load captures it and drops its response if a newer selection has happened.
   const selectionGenRef = useRef(0);
-  // Set while a `not_found` is already being recovered, so a re-render before
-  // `cancel()` clears the error cannot reopen twice (and warn twice) for one
-  // failure. Reset as soon as the error is no longer `not_found`.
-  const staleHandledRef = useRef(false);
+  // The stale id currently being recovered. A re-render before the recovery
+  // finishes must not start a second recovery (and a second warning) for the
+  // same id. A successful reopen that produced a fresh id clears this memory;
+  // a different stale id is recoverable on its own.
+  const recoveringStaleIdRef = useRef<string | null>(null);
+  // The bootstrap error already routed to `refresh()`. A render passes this
+  // effect again while the same error is still set (the callback identities and
+  // message array change), so without this guard a `bad_session` would keep
+  // re-exchanging forever. Cleared whenever the error changes or clears.
+  const refreshedErrorRef = useRef<string | null>(null);
 
   const balanceCents = state.balance?.balance_cents ?? 0;
   const currentConversation = conversations.find((c) => c.id === currentId);
@@ -373,20 +379,21 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       setCurrentId(created.id);
       setMessages([]);
       setChatReopened(true);
-      // This re-send is a new occurrence: if it also answers `not_found`, it
-      // must be recoverable again (while the notice row stays single).
-      staleHandledRef.current = false;
+      // A fresh id means the old stale id is no longer being recovered. A later
+      // `not_found` on this new id is a new occurrence (while the notice row
+      // stays single).
+      recoveringStaleIdRef.current = null;
       // Re-send the kept text through the existing send path, targeting the new
       // id — never the dead one, and without a second user bubble.
-      void chat.send(keptText, undefined, created.id);
+      void send(keptText, undefined, created.id);
       await refreshConversations();
     },
     [
       cancel,
-      chat,
       create,
       refreshConversations,
       resetPendingUpload,
+      send,
       setMessages,
     ],
   );
@@ -434,32 +441,37 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   // `refresh` only writes state after its awaits, so this effect is not a
   // synchronous-setState effect.
   useEffect(() => {
-    if (chat.error === "not_found") {
+    const error = chat.error;
+    if (error === "not_found") {
       // docs/miniapp-api.md §8(b): a `not_found` on a send means the id is
       // stale. Keep the user's turn, show the reopened notice, and re-send it
       // into a fresh conversation — never silently and never against the dead
       // id. Deferred a microtask so no state is written synchronously here.
-      if (staleHandledRef.current) return;
-      staleHandledRef.current = true;
+      const staleId = currentId ?? "(none)";
+      if (recoveringStaleIdRef.current === staleId) return;
+      recoveringStaleIdRef.current = staleId;
       const last = chat.messages.at(-1);
       const keptText = last?.role === "user" ? last.content : null;
       // Never hide the real reason from the log; warn once per stale id.
       console.warn(
-        `Conversation ${currentId ?? "(none)"} is no longer on the server; reopening as a new chat.`,
+        `Conversation ${staleId} is no longer on the server; reopening as a new chat.`,
       );
       void Promise.resolve().then(() =>
         reopenStaleConversation(keptText),
       );
       return;
     }
-    staleHandledRef.current = false;
     if (
-      chat.error === "no_balance" ||
-      chat.error === "not_subscribed" ||
-      chat.error === "bad_session"
+      error === "no_balance" ||
+      error === "not_subscribed" ||
+      error === "bad_session"
     ) {
+      if (refreshedErrorRef.current === error) return;
+      refreshedErrorRef.current = error;
       void refresh();
+      return;
     }
+    refreshedErrorRef.current = null;
   }, [
     chat.error,
     chat.messages,

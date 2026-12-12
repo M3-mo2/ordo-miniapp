@@ -30,6 +30,7 @@ export const TURN_ERROR_CODES = [
   "ai_unavailable",
   "context_too_long",
   "llm_misconfigured",
+  "stream_lost",
   "error",
 ] as const;
 
@@ -65,6 +66,11 @@ const TURN_ERROR_COPY: Record<TurnErrorCode, TurnErrorCopy> = {
     title: "The assistant is misconfigured",
     body: "Retrying will not help \u2014 the operator needs to fix it.",
     retryable: false,
+  },
+  stream_lost: {
+    title: "Connection lost",
+    body: "The reply stopped arriving. Your message is still here \u2014 try again.",
+    retryable: true,
   },
   error: {
     title: "Something went wrong",

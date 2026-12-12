@@ -42,6 +42,11 @@ const EXPECTED: Record<
     body: "Retrying will not help \u2014 the operator needs to fix it.",
     retryable: false,
   },
+  stream_lost: {
+    title: "Connection lost",
+    body: "The reply stopped arriving. Your message is still here \u2014 try again.",
+    retryable: true,
+  },
   error: {
     title: "Something went wrong",
     body: "The reply did not finish. Your message is still here \u2014 try again.",
@@ -63,6 +68,7 @@ describe("turnErrorCopy", () => {
       "llm_unavailable",
       "llm_rate_limited",
       "ai_unavailable",
+      "stream_lost",
       "error",
     ]);
   });

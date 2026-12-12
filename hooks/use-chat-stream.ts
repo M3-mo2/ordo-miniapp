@@ -391,6 +391,10 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      // Evidence for a body that ends without a terminal frame. Both counters
+      // are stream metadata only: never the reply, reasoning, or tool arguments.
+      let framesSeen = 0;
+      let lastFrameAt = Date.now();
 
       try {
         for (;;) {
@@ -401,13 +405,17 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
             // arrived first (docs §5 promises exactly one `done`/`error`).
             // Without this, a proxy trim or a crash after headers would leave
             // the partial answer looking complete. Keep the partial text, but
-            // surface the same generic failure the reader-error path uses.
+            // say the connection was lost — not the generic failure — and
+            // record just the stream metadata needed to diagnose it.
             if (!terminalRef.current) {
               const kept: ChatMessage[] =
                 assistant.length > 0
                   ? [...withUser, { role: "assistant", content: assistant }]
                   : withUser;
-              endTurn(GENERIC_ERROR, kept);
+              console.warn(
+                `stream_lost: conversation ${targetCid}, ${Date.now() - lastFrameAt}ms since last frame, ${framesSeen} frames seen`,
+              );
+              endTurn("stream_lost", kept);
             }
             break;
           }
@@ -415,10 +423,13 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           // Any chunk is activity — a data frame or a bare `: keep-alive`.
           armWatchdog();
 
-          const parsed = parseSseChunks(
-            decoder.decode(value, { stream: true }),
-            buffer,
-          );
+          const text = decoder.decode(value, { stream: true });
+          // Count every complete frame, including keep-alive comments the
+          // parser drops, and reset the clock on any frame of any kind.
+          lastFrameAt = Date.now();
+          const combined = (buffer + text).replace(/\r\n/g, "\n");
+          framesSeen += combined.split("\n\n").length - 1;
+          const parsed = parseSseChunks(text, buffer);
           buffer = parsed.buffer;
 
           for (const event of parsed.events) {

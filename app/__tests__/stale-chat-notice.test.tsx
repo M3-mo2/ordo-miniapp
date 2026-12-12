@@ -122,6 +122,9 @@ describe("a send whose conversation vanished", { timeout: 15_000 }, () => {
       "This chat no longer exists on the server, so it was reopened as a new one. Your message below was kept.",
     );
     expect(screen.getAllByTestId("chat-reopened")).toHaveLength(1);
+    // A stale id is the reopened path, never the closed-stream path.
+    expect(screen.queryByText("Connection lost")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("turn-retry")).not.toBeInTheDocument();
 
     const userMessages = screen.getAllByTestId("message-user");
     expect(userMessages).toHaveLength(1);
