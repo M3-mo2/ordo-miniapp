@@ -158,7 +158,11 @@ describe("a failed turn", () => {
     await user.click((await screen.findAllByTestId("sidebar-conversation"))[0]);
     await user.type(screen.getByRole("textbox"), "lost reply{Enter}");
 
-    expect(await screen.findByText("Connection lost")).toBeVisible();
+    // The client now keeps reconnecting for its window before it gives up, so
+    // this assertion waits past that window rather than the 1 s default.
+    expect(
+      await screen.findByText("Connection lost", undefined, { timeout: 5_000 }),
+    ).toBeVisible();
     expect(
       screen.getByText(
         "The reply stopped arriving. Your message is still here \u2014 try again.",
