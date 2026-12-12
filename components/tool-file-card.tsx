@@ -199,7 +199,7 @@ export function ToolFileCard({
       data-action={cardAction ?? "write"}
       data-state={active ? "running" : "done"}
       className={cn(
-        "flex w-full flex-col overflow-hidden rounded-lg border border-border/60 bg-card",
+        "flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-card",
         animateIn &&
           "fade-in slide-in-from-bottom-1 animate-in fill-mode-both duration-300 motion-reduce:animate-none",
         className,
@@ -315,7 +315,7 @@ export function ToolFileCard({
                 // the collapse animates smoothly (see `liveBody`).
                 <div
                   data-tool-code=""
-                  className="tool-code-dissolve overflow-hidden"
+                  className="tool-code-dissolve min-w-0 max-w-full overflow-hidden"
                 >
                   <pre data-tool-code-live="" dir="ltr">
                     {liveCode}
