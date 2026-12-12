@@ -155,6 +155,17 @@ function toStreamEvent(
           ? payload.tools.filter((tool): tool is string => typeof tool === "string")
           : [],
       };
+    case "attachment":
+      // Metadata only (docs/miniapp-api.md §5 "Attachments"): the bytes are
+      // fetched separately from the files route. Missing fields default rather
+      // than throwing, matching the other events.
+      return {
+        type: "attachment",
+        filename: typeof payload.filename === "string" ? payload.filename : "",
+        size: typeof payload.size === "number" ? payload.size : 0,
+        zipped: payload.zipped === true,
+        count: typeof payload.count === "number" ? payload.count : 1,
+      };
     case "notice":
       return { type: "notice", code: typeof payload.code === "string" ? payload.code : "" };
     case "error":

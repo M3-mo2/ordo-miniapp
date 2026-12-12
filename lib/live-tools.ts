@@ -30,7 +30,23 @@ export type LiveToolCall = {
   name: string;
   /** The accumulated raw JSON arguments string (fragments concatenated). */
   args: string;
+  /**
+   * The decoded code as it is written, accumulated from `tool_delta` frames
+   * (docs §5 "Live tool calls"). Only `create_file`/`edit_file` emit those, so
+   * it stays `""` for other tools — and the card renders no code region then.
+   */
+  code: string;
+  /**
+   * True when this card's name is authoritative from a non-`tool_call` source
+   * (a `tool_delta` or a `status` seed). `tool_call` name fragments are then
+   * ignored — the seed already carries the full name — so a name can never be
+   * doubled and the streamed code is never dropped.
+   */
+  seeded: boolean;
 };
+
+/** The settled card action a file tool renders as (docs §5). */
+export type LiveToolAction = "create" | "edit" | "read";
 
 /** A tool call's derived, renderable shape. */
 export type LiveTool = {
@@ -38,10 +54,92 @@ export type LiveTool = {
   name: string;
   /** The filename parsed from the partial args, or `null` while unknown. */
   filename: string | null;
+  /** The decoded code written so far, or `""` when there is none. */
+  code: string;
+  /**
+   * Whether this call should render as a file card. `true` for a known file
+   * tool, and also for an **unnamed** call whose streamed args already carry a
+   * `filename` key — the model streams a file tool's arguments with `filename`
+   * first, and the function name can arrive late (or as `""` on the earliest
+   * fragments). Without this the card did not appear until the name resolved,
+   * so the UI sat on a generic row for seconds and the file card only flashed
+   * in at the end of the call. Optional so hand-built fixtures keep working;
+   * when absent the caller falls back to the name alone.
+   */
+  isFile?: boolean;
+  /**
+   * The card action, when known. `create`/`edit` stream decoded code
+   * (`tool_delta`); `read` has no live body (a read emits no `tool_delta`) and
+   * settles as a contents card. `undefined` for an unnamed placeholder call.
+   */
+  action?: LiveToolAction;
 };
 
 /** The `"filename"` key and the opening quote of its string value. */
 const FILENAME_KEY = /"filename"\s*:\s*"/;
+
+/** The bare `"filename"` key (value may still be mid-write). */
+const FILENAME_KEY_PRESENT = /"filename"\s*:/;
+
+/**
+ * The file tools that render as a `ToolFileCard`, mapped to their card action.
+ * This is the SINGLE classifier shared by the live and settled phases: it is
+ * exactly the set of tools that carry a structured `display` (docs §5
+ * "Structured tool results" — `create_file`/`edit_file`/`read_file`), so a read
+ * is a card for its whole life instead of a generic "Reading" row that flips to
+ * a card once settled. A tool NOT in this map (`write_file`, `grep`,
+ * `web_search`, `list_files`, …) never carries a `display`, so it is a generic
+ * row/step in both phases.
+ */
+const FILE_TOOL_ACTION: Record<string, LiveToolAction> = {
+  create_file: "create",
+  edit_file: "edit",
+  read_file: "read",
+};
+
+/** True for a tool name that renders as a file card (docs §5 display-capable). */
+export function isFileTool(name: string): boolean {
+  return Object.hasOwn(FILE_TOOL_ACTION, name);
+}
+
+/** The card action for a tool name, or `undefined` for a non-file tool. */
+export function fileToolAction(name: string): LiveToolAction | undefined {
+  return Object.hasOwn(FILE_TOOL_ACTION, name) ? FILE_TOOL_ACTION[name] : undefined;
+}
+
+/**
+ * Whether a live call should render as a file card. A known file tool always
+ * does; an **unnamed** call does once its args carry a `filename` key, so the
+ * placeholder card appears at the first argument fragment and fills in as the
+ * name and filename resolve — never waiting for the whole call to finish.
+ *
+ * Now that the file-tool set matches the display-capable set (above), this
+ * placeholder heuristic no longer misclassifies a `read_file` (a read is a card
+ * anyway); it only risks a transient card for a non-file tool whose args begin
+ * with a `filename` key, which flips to a row the moment the name resolves —
+ * the same behavior a name-late `create_file` relies on, so it is kept.
+ */
+export function isFileCall(name: string, args: string): boolean {
+  return isFileTool(name) || (name === "" && FILENAME_KEY_PRESENT.test(args));
+}
+
+/**
+ * Whether a derived `LiveTool` renders as a file card. Uses its precomputed
+ * `isFile` (always set by `toLiveTools`), falling back to the name alone for
+ * hand-built fixtures that omit it.
+ */
+export function isFileToolCall(tool: LiveTool): boolean {
+  return tool.isFile ?? isFileTool(tool.name);
+}
+
+/**
+ * The card action for a derived `LiveTool`, using its precomputed `action`
+ * (always set by `toLiveTools`) and falling back to its name for hand-built
+ * fixtures that omit it.
+ */
+export function liveToolAction(tool: LiveTool): LiveToolAction | undefined {
+  return tool.action ?? fileToolAction(tool.name);
+}
 
 /** Maps a tool name to the present-tense verb shown while it runs. */
 const LIVE_VERB: Record<string, string> = {
@@ -62,12 +160,13 @@ export function liveVerb(name: string): string {
 
 /**
  * Applies one `tool_call` fragment to the running list, returning a new list
- * (never mutating the input). Fragments are matched to a call by `index`.
- *
- * The wire sends the **complete** tool name on every fragment (the server
- * forwards the SDK's accumulated name), so `name` is identity: first-wins —
- * adopt it only while the stored name is still `""`, and keep it thereafter.
- * `args` is a genuine fragment stream and is concatenated in arrival order.
+ * (never mutating the input). Fragments are matched to a call by `index`; `args`
+ * is concatenated onto that call's running value (docs §5), and `name` — which
+ * the server sends as the **accumulated** function name, i.e. the full name so
+ * far on every frame, possibly `""` on the earliest ones (docs §5) — replaces
+ * the stored name with its latest non-empty value. It is never concatenated:
+ * appending the full name on every fragment repeated it into
+ * `create_filecreate_file…` and broke the settled-section match.
  */
 export function applyToolCall(
   calls: readonly LiveToolCall[],
@@ -77,13 +176,52 @@ export function applyToolCall(
 ): LiveToolCall[] {
   const at = calls.findIndex((call) => call.index === index);
   if (at === -1) {
-    return [...calls, { index, name, args }];
+    return [...calls, { index, name, args, code: "", seeded: false }];
   }
+  const existing = calls[at];
   const next = calls.slice();
   next[at] = {
-    index,
-    name: calls[at].name === "" ? name : calls[at].name,
-    args: calls[at].args + args,
+    ...existing,
+    // A frame whose name is empty (`""`, the earliest fragments) leaves the
+    // stored name alone; any non-empty frame is the authoritative full name.
+    name: name === "" ? existing.name : name,
+    args: existing.args + args,
+  };
+  return next;
+}
+
+/**
+ * Applies one `tool_delta` fragment to the running list, returning a new list
+ * (never mutating the input). docs §5 "Live tool calls": `t` is the already
+ * decoded text of a file tool's argument, so it is simply concatenated onto the
+ * call's `code` (never JSON-parsed). A fragment whose `index` has no card yet
+ * (e.g. a `tool_delta` that arrives before its `tool_call`) still creates one, so
+ * the code is never dropped; such a card is marked `seeded` (its name is
+ * authoritative) so a later `tool_call` name never doubles it.
+ *
+ * The earliest `tool_delta` for a `create_file` arrives before the `tool_call`
+ * that carries the name, so the card is created with the name `tool_delta`
+ * carries (`"create_file"`/`"edit_file"` — never empty for a real frame), keeping
+ * the correct icon and verb while the name is still unknown.
+ */
+export function applyToolDelta(
+  calls: readonly LiveToolCall[],
+  index: number,
+  name: string,
+  text: string,
+): LiveToolCall[] {
+  const at = calls.findIndex((call) => call.index === index);
+  if (at === -1) {
+    return [...calls, { index, name, args: "", code: text, seeded: name !== "" }];
+  }
+  const next = calls.slice();
+  const existing = calls[at];
+  // The card's own name is kept whenever it has one; a `tool_delta` never
+  // overwrites it with an empty or partial name. The decoded text always lands.
+  next[at] = {
+    ...existing,
+    name: existing.name || name,
+    code: existing.code + text,
   };
   return next;
 }
@@ -126,12 +264,15 @@ export function filenameFromPartialArgs(args: string): string | null {
   return null; // value not yet closed
 }
 
-/** Derives the renderable tool list (name + best-effort filename) from state. */
+/** Derives the renderable tool list (name, best-effort filename, live code). */
 export function toLiveTools(calls: readonly LiveToolCall[]): LiveTool[] {
   return calls.map((call) => ({
     index: call.index,
     name: call.name,
     filename: filenameFromPartialArgs(call.args),
+    code: call.code,
+    isFile: isFileCall(call.name, call.args),
+    action: fileToolAction(call.name),
   }));
 }
 
