@@ -104,6 +104,25 @@ describe("POST /api/conversations/[cid]/messages", () => {
     );
   });
 
+  it("forwards `retry: true` and drops anything else retry-shaped", async () => {
+    // ordo #231: a retry must not append a duplicate user row, so the flag has
+    // to reach Ordo — and only the literal `true`.
+    for (const [value, expected] of [
+      [true, { text: "again", retry: true }],
+      ["true", { text: "again" }],
+      [1, { text: "again" }],
+      [false, { text: "again" }],
+    ] as const) {
+      fetchMock.mockResolvedValueOnce(sseResponse('event: done\ndata: {"reply":"hi"}\n\n'));
+      const res = await messagesPost(
+        request("c_retry", { body: { text: "again", retry: value } }),
+        context("c_retry"),
+      );
+      await res.body?.cancel();
+      expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toEqual(expected);
+    }
+  });
+
   it("pipes the SSE body through with the right status and headers", async () => {
     const frame = 'event: delta\ndata: {"t":"Hello"}\n\n';
     fetchMock.mockResolvedValueOnce(sseResponse(frame));

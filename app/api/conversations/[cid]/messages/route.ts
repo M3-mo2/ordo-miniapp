@@ -30,19 +30,23 @@ import { withRoute } from "@/lib/route-pipeline";
 type MessagesBody = {
   text?: string;
   upload?: string;
+  retry?: boolean;
 };
 
 export const POST = withRoute(
   { cid: true, body: { kind: "json" }, limit: "turn" },
   async ({ req, session, cid, body: parsedValue, release: releaseSlot }) => {
-    // Forward only the two documented fields (`text`, `upload`); anything else
-    // in the body is not part of the contract. An absent, unparsable or
+    // Forward only the documented fields (`text`, `upload`, `retry`); anything
+    // else in the body is not part of the contract. An absent, unparsable or
     // non-object body forwards as `{}`; Ordo answers `empty_text`.
     const incoming = (
       typeof parsedValue === "object" && parsedValue !== null ? parsedValue : {}
     ) as MessagesBody;
     const body: MessagesBody = {};
     if (typeof incoming.text === "string") body.text = incoming.text;
+    // A retry tells Ordo to reuse the last user row instead of appending a
+    // duplicate (ordo #231). Only the literal `true` is forwarded.
+    if (incoming.retry === true) body.retry = true;
     if (typeof incoming.upload === "string") {
       // S-7: the name comes from the user's file picker and we carry it to Ordo
       // with the service key. Refuse anything that is not a single plain name.
