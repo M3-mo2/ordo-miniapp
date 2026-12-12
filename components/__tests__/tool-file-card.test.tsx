@@ -1,0 +1,256 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { preloadMarkdownRenderer } from "@/components/ai-elements/message";
+import { ToolFileCard } from "@/components/tool-file-card";
+import type { ToolDisplay } from "@/lib/types";
+
+// components/tool-file-card.tsx — the standalone "file being written" card
+// (docs §5 "Structured tool results"). These pin the header (icon + name + the
+// green `+N` counter), the glowing (active) vs clear-white (settled) filename,
+// the action-specific body (code / diff / read), and the settled fold-away.
+
+beforeAll(async () => {
+  await preloadMarkdownRenderer();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+const create: ToolDisplay = {
+  action: "create",
+  filename: "main.py",
+  language: "python",
+  content: "def add(a, b):\n    return a + b\n",
+  chars: 34,
+  lines: 2,
+  truncated: false,
+};
+
+describe("ToolFileCard", () => {
+  it("shows the filename, the line counter, and the created code", () => {
+    render(<ToolFileCard display={create} code={create.content} language="python" />);
+
+    const card = screen.getByTestId("tool-file-card");
+    expect(card).toHaveAttribute("data-action", "create");
+    expect(screen.getByTestId("tool-file-name")).toHaveTextContent("main.py");
+    // The green counter reads the display's authoritative line count.
+    expect(screen.getByTestId("tool-file-lines")).toHaveTextContent("+2");
+    expect(card.querySelector("pre")?.textContent).toContain("def add(a, b):");
+    expect(card.textContent).not.toContain("## Tool:");
+  });
+
+  it("glows the filename while writing and settles it clear when done", () => {
+    const { rerender } = render(
+      <ToolFileCard filename="main.py" code="x = 1" language="python" active />,
+    );
+    // While writing: the name shimmers (the "reloading" glow) and no check yet.
+    expect(screen.getByTestId("tool-file-name").className).toContain("shimmer");
+    expect(screen.queryByTestId("tool-file-check")).not.toBeInTheDocument();
+
+    rerender(<ToolFileCard display={create} code={create.content} language="python" />);
+    // Once settled: solid white, no shimmer, with the check stamped in.
+    const name = screen.getByTestId("tool-file-name");
+    expect(name.className).not.toContain("shimmer");
+    expect(name.className).toContain("text-foreground");
+    expect(screen.getByTestId("tool-file-check")).toBeInTheDocument();
+  });
+
+  it("counts the live code lines while writing", () => {
+    render(
+      <ToolFileCard filename="main.py" code={"x = 1\ny = 2\nz = 3\n"} language="python" active />,
+    );
+
+    // The trailing newline adds no extra line.
+    expect(screen.getByTestId("tool-file-lines")).toHaveTextContent("+3");
+  });
+
+  it("renders an edit as a diff", () => {
+    render(
+      <ToolFileCard
+        display={{
+          action: "edit",
+          filename: "main.py",
+          language: "python",
+          old_string: "return a - b",
+          new_string: "return a + b",
+          replace_all: false,
+          start_line: 12,
+          occurrences: 1,
+          preview: "",
+          truncated: false,
+        }}
+        code=""
+        language="python"
+      />,
+    );
+
+    const pre = screen.getByTestId("tool-file-card").querySelector("pre");
+    expect(pre?.textContent).toContain("-return a - b");
+    expect(pre?.textContent).toContain("+return a + b");
+  });
+
+  it("renders a read's contents", () => {
+    render(
+      <ToolFileCard
+        display={{
+          action: "read",
+          filename: "main.py",
+          language: "python",
+          content: "import os\n",
+          start_line: 1,
+          end_line: 2,
+          total_lines: 240,
+          truncated: true,
+        }}
+        code="import os\n"
+        language="python"
+      />,
+    );
+
+    expect(screen.getByTestId("tool-file-card").querySelector("pre")?.textContent).toContain(
+      "import os",
+    );
+  });
+
+  it("shows a writing placeholder when no filename is known yet", () => {
+    render(<ToolFileCard filename={null} code="" language="text" active />);
+    expect(screen.getByTestId("tool-file-card")).toHaveTextContent("Writing…");
+  });
+
+  it("keeps a streaming body open while it writes", async () => {
+    const user = userEvent.setup();
+    render(
+      <ToolFileCard filename="main.py" code="x = 1\n" language="python" active />,
+    );
+
+    const trigger = screen.getByRole("button", { expanded: true });
+    await user.click(trigger);
+    // A live card cannot be folded while the file is still being written.
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("renders the live body as a plain, non-scrolling pre (no Streamdown)", () => {
+    // The live body must NOT mount Streamdown/Shiki: re-highlighting the whole
+    // file on every fragment was O(n²) and flashed unhighlighted→highlighted,
+    // and a nested scroll container fought the outer stick-to-bottom.
+    const { container } = render(
+      <ToolFileCard filename="main.py" code="x = 1\ny = 2\n" language="python" active />,
+    );
+
+    const pre = container.querySelector("pre[data-tool-code-live]");
+    expect(pre).not.toBeNull();
+    expect(pre?.textContent).toContain("x = 1");
+    // No Streamdown markup and no inner auto-scroll container.
+    expect(container.querySelector('[data-streamdown="code-block"]')).toBeNull();
+    expect(container.querySelector("[data-tool-code]")?.className).not.toContain(
+      "overflow-auto",
+    );
+  });
+
+  it("renders only the last N lines while writing", () => {
+    // The window is a fixed-size tail, so the card height — and the outer
+    // conversation's scroll — never churns with the growing file.
+    const code = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
+    const { container } = render(
+      <ToolFileCard filename="main.py" code={code} language="python" active />,
+    );
+
+    const pre = container.querySelector("pre[data-tool-code-live]");
+    // The newest lines show…
+    expect(pre?.textContent).toContain("line 30");
+    // …and the oldest are not rendered (bounded window).
+    expect(pre?.textContent).not.toContain("line 1\n");
+    // The green counter still reflects the full line total.
+    expect(screen.getByTestId("tool-file-lines")).toHaveTextContent("+30");
+    // The rendered window is exactly the tail and no more lines, so nothing is
+    // clipped away by a smaller CSS box: every rendered line is one of the
+    // newest, and the earliest do not survive.
+    const rendered = (pre?.textContent ?? "").split("\n").filter(Boolean);
+    expect(rendered.length).toBeLessThanOrEqual(12);
+    expect(rendered.at(-1)).toBe("line 30");
+  });
+
+  it("folds the body automatically when the file finishes writing", () => {
+    // A card that takes over from its live card has its code open while writing;
+    // the instant it settles it folds shut on its own (even a single file), so
+    // the thread stays compact. The header stays a toggle to reopen it.
+    const { rerender } = render(
+      <ToolFileCard filename="main.py" code="x = 1" language="python" active />,
+    );
+    const trigger = screen.getByRole("button", { expanded: true });
+    expect(screen.getByTestId("tool-file-card").querySelector("pre")).not.toBeNull();
+
+    rerender(<ToolFileCard display={create} code={create.content} language="python" />);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    // The body's disclosure is hidden (collapsed to `grid-rows-[0fr]`).
+    expect(
+      screen.getByTestId("tool-file-card").querySelector('[aria-hidden="true"]'),
+    ).not.toBeNull();
+  });
+
+  it("keeps the live body mounted through the fold, then swaps it off-screen", () => {
+    // The collapse must animate from the height the card is actually showing. If
+    // the full highlighted body replaced the short live one on the SAME frame the
+    // fold started, the grid track would re-resolve against the taller body and
+    // the card would JUMP before shrinking. So the live body stays mounted until
+    // the `grid-template-rows` transition ends.
+    const { rerender } = render(
+      <ToolFileCard filename="main.py" code={"x = 1\ny = 2\n"} language="python" active />,
+    );
+    expect(screen.getByTestId("tool-file-card").querySelector("pre[data-tool-code-live]")).not.toBeNull();
+
+    // Settle: still the live body (fold in progress).
+    rerender(<ToolFileCard display={create} code={create.content} language="python" />);
+    const card = screen.getByTestId("tool-file-card");
+    const disclosure = card.querySelector(":scope > div[aria-hidden='true']") as HTMLElement;
+    expect(disclosure).not.toBeNull();
+    expect(disclosure.querySelector("pre[data-tool-code-live]")).not.toBeNull();
+    expect(disclosure.querySelector('[data-streamdown="code-block"]')).toBeNull();
+
+    // The fold finishes: now (and only now) the highlighted body takes over.
+    fireEvent.transitionEnd(disclosure, { propertyName: "grid-template-rows" });
+    expect(disclosure.querySelector("pre[data-tool-code-live]")).toBeNull();
+    expect(disclosure.querySelector('[data-streamdown="code-block"]')).not.toBeNull();
+  });
+
+  it("starts a history card folded and toggles it", async () => {
+    const user = userEvent.setup();
+    render(<ToolFileCard display={create} code={create.content} language="python" />);
+
+    const trigger = screen.getByRole("button", { expanded: false });
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("suppresses the entrance animation on a handed-over card", () => {
+    // A card that takes over from its live card mounts with `entered={false}`,
+    // so the 300ms slide never re-fires at the handover.
+    const handedOver = render(
+      <ToolFileCard display={create} code={create.content} language="python" entered={false} />,
+    );
+    expect(handedOver.container.firstElementChild?.className).not.toContain("animate-in");
+    cleanup();
+
+    // A genuinely fresh card keeps its entrance animation.
+    const fresh = render(
+      <ToolFileCard display={create} code={create.content} language="python" entered />,
+    );
+    expect(fresh.container.firstElementChild?.className).toContain("animate-in");
+  });
+
+  it("copies the code from the header button", async () => {
+    // `userEvent.setup()` installs its own clipboard stub, so define ours after.
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    render(<ToolFileCard display={create} code={create.content} language="python" />);
+
+    await user.click(screen.getByRole("button", { name: /copy file contents/i }));
+    expect(writeText).toHaveBeenCalledWith(create.content);
+  });
+});

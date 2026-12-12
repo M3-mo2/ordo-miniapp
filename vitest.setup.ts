@@ -16,3 +16,11 @@ class ResizeObserverStub {
 if (!("ResizeObserver" in globalThis)) {
   globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
 }
+
+// jsdom also leaves `Element.prototype.scrollTo` unimplemented. Streamdown's
+// code block calls it when it reveals new lines, so an animated code block
+// (e.g. a file card while it is being written) would throw on the next frame.
+// Nothing in jsdom scrolls, so a no-op stub is enough.
+if (!Element.prototype.scrollTo) {
+  Element.prototype.scrollTo = () => {};
+}

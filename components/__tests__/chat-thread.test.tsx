@@ -87,21 +87,303 @@ describe("ChatThread", () => {
     expect(screen.queryByTestId("thinking-panel")).not.toBeInTheDocument();
   });
 
-  it("shows the live tool card above the answer while a tool call streams", () => {
+  it("shows the live file card while a tool call streams", () => {
     renderThread({
       messages: [...THREAD, { role: "assistant", content: "" }],
-      liveTools: [{ index: 0, name: "create_file", filename: "main.py" }],
+      liveTools: [{ index: 0, name: "create_file", filename: "main.py", code: "" }],
       streaming: true,
     });
 
-    const card = screen.getByTestId("live-tool-card");
-    expect(card).toHaveTextContent("Creating");
-    expect(card).toHaveTextContent("main.py");
+    // A create_file renders as a file card immediately, with its glowing name.
+    const card = screen.getByTestId("tool-file-card");
+    expect(within(card).getByTestId("tool-file-name")).toHaveTextContent("main.py");
+    expect(card).toHaveAttribute("data-state", "running");
     // It lives in the last assistant bubble, not the settled one.
     const bubbles = screen.getAllByTestId("message-assistant");
     expect(bubbles.at(-1)).toContainElement(card);
     // The live card is itself the activity signal — no typing indicator.
     expect(screen.queryByTestId("typing-indicator")).not.toBeInTheDocument();
+  });
+
+  it("shows the live card after the narration, not above it", () => {
+    // Regression: the live card used to render above the narration and then hop
+    // down when its settled section landed. It must occupy its final slot from
+    // the first fragment — after the prose already written.
+    renderThread({
+      messages: [
+        ...THREAD,
+        { role: "assistant", content: "Let me create that file." },
+      ],
+      liveTools: [{ index: 0, name: "create_file", filename: "main.py", code: "" }],
+      streaming: true,
+    });
+
+    const assistant = screen.getAllByTestId("message-assistant").at(-1)!;
+    const prose = within(assistant).getByText("Let me create that file.");
+    const card = within(assistant).getByTestId("tool-file-card");
+    // The card follows the prose in document order.
+    expect(prose.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the live file card's DOM node across the handover (tail → block)", () => {
+    // Regression (P2): the live card used to render at the tail of the whole
+    // reply, then remount + hop when its settled section landed between two
+    // prose blocks. It must be the SAME element, in the SAME position, before
+    // and after.
+    const display = {
+      action: "create" as const,
+      filename: "main.py",
+      language: "python",
+      content: "x = 1\n",
+      chars: 6,
+      lines: 1,
+      truncated: false,
+    };
+    const full =
+      "Let me create that file.\n\n" +
+      "## Tool: create_file\n\n" +
+      "Created 'main.py' (34 characters).\n<!-- /tool -->\n\n" +
+      "All done.";
+
+    const { rerender } = renderThread({
+      messages: [...THREAD, { role: "assistant", content: "Let me create that file." }],
+      liveTools: [{ index: 0, name: "create_file", filename: "main.py", code: "x = 1\n" }],
+      streaming: true,
+    });
+    const live = screen.getByTestId("tool-file-card");
+    expect(live).toHaveAttribute("data-state", "running");
+
+    // The section lands and the live card is dropped in the same commit: the
+    // card becomes the settled block card, between the two prose blocks.
+    rerender(
+      <ChatThread
+        messages={[
+          ...THREAD,
+          { role: "assistant", content: full, tools: [{ name: "create_file", display }] },
+        ]}
+        streaming={false}
+      />,
+    );
+    const settled = screen.getByTestId("tool-file-card");
+    expect(settled).toHaveAttribute("data-state", "done");
+    // Same DOM node — React reconciled one element, never remounted it…
+    expect(settled).toBe(live);
+    // …so the entrance animation never re-fired.
+    expect(settled.className).not.toContain("animate-in");
+
+    const assistant = screen.getAllByTestId("message-assistant").at(-1)!;
+    const leading = within(assistant).getByText("Let me create that file.");
+    const trailing = within(assistant).getByText("All done.");
+    // And it sits between the leading and trailing prose, not after the tail.
+    expect(leading.compareDocumentPosition(settled) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(settled.compareDocumentPosition(trailing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the active card's DOM node when an earlier concurrent file settles first", () => {
+    // Regression (R2): with two file tools streamed in one round, the wire
+    // settles them in call order (i=0 first), while the LAST is still writing.
+    // The active (last) card must keep its identity — not remount/hop — when
+    // the earlier file's section lands beneath it.
+    const displayA = {
+      action: "create" as const,
+      filename: "a.py",
+      language: "python",
+      content: "x = 1\n",
+      chars: 6,
+      lines: 1,
+      truncated: false,
+    };
+    const sectionA =
+      "## Tool: create_file\n\nCreated 'a.py' (6 characters).\n<!-- /tool -->\n\n";
+
+    // Both live: a.py (i=0) and b.py (i=1, the active one).
+    const { rerender } = renderThread({
+      messages: [...THREAD, { role: "assistant", content: "Making two files." }],
+      liveTools: [
+        { index: 0, name: "create_file", filename: "a.py", code: "x = 1\n" },
+        { index: 1, name: "create_file", filename: "b.py", code: "y = 2\n" },
+      ],
+      streaming: true,
+    });
+    const activeCard = within(screen.getAllByTestId("message-assistant").at(-1)!)
+      .getAllByTestId("tool-file-card")
+      .find((card) => card.getAttribute("data-state") === "running")!;
+    // The active card is b.py (the last file tool).
+    expect(activeCard).toHaveTextContent("b.py");
+
+    // a.py's section lands while b.py is still writing: a.py settles (its live
+    // card is gone from the live set) and b.py stays active.
+    rerender(
+      <ChatThread
+        messages={[
+          ...THREAD,
+          {
+            role: "assistant",
+            content: "Making two files.\n\n" + sectionA,
+            tools: [{ name: "create_file", display: displayA }],
+          },
+        ]}
+        liveTools={[{ index: 1, name: "create_file", filename: "b.py", code: "y = 2\n" }]}
+        streaming
+      />,
+    );
+
+    // The still-active b.py card is the SAME DOM node — it did not remount when
+    // a.py settled beneath it.
+    const running = document.querySelectorAll(
+      '[data-testid="tool-file-card"][data-state="running"]',
+    );
+    expect(running).toHaveLength(1);
+    expect(running[0]).toBe(activeCard);
+    expect(running[0]).toHaveTextContent("b.py");
+    // And a.py rendered as its own settled card.
+    const settledA = document.querySelector(
+      '[data-testid="tool-file-card"][data-state="done"]',
+    );
+    expect(settledA).toHaveTextContent("a.py");
+  });
+
+  it("keeps a settled create card when the same file is then edited (identity, not filename)", () => {
+    // Regression (Conflict 5): the old guard matched the live card to the
+    // trailing settled block by FILENAME, so a live `edit_file a.py` suppressed
+    // the already-settled `create_file a.py` card. Both must show.
+    const displayCreate = {
+      action: "create" as const,
+      filename: "a.py",
+      language: "python",
+      content: "x = 1\n",
+      chars: 6,
+      lines: 1,
+      truncated: false,
+    };
+    const section =
+      "## Tool: create_file\n\nCreated 'a.py' (6 characters).\n<!-- /tool -->\n\n";
+
+    renderThread({
+      messages: [
+        ...THREAD,
+        {
+          role: "assistant",
+          content: "Making it.\n\n" + section,
+          tools: [{ name: "create_file", display: displayCreate }],
+        },
+      ],
+      liveTools: [{ index: 1000, name: "edit_file", filename: "a.py", code: "" }],
+      streaming: true,
+    });
+
+    const cards = screen.getAllByTestId("tool-file-card");
+    // The settled create card AND the live edit card are both present.
+    const done = cards.filter((card) => card.getAttribute("data-state") === "done");
+    const running = cards.filter((card) => card.getAttribute("data-state") === "running");
+    expect(done).toHaveLength(1);
+    expect(done[0]).toHaveAttribute("data-action", "create");
+    expect(running).toHaveLength(1);
+    expect(running[0]).toHaveAttribute("data-action", "edit");
+  });
+
+  it("does not duplicate a live card with an unterminated settled section", () => {
+    // Regression (Conflict 2): while a tool section's heading has parsed but its
+    // `<!-- /tool -->` terminator has NOT arrived, it must not render as a
+    // settled block alongside its still-live card. The trailing unterminated
+    // section is held back by `toTimelineBlocks({ streaming })`.
+    renderThread({
+      messages: [
+        ...THREAD,
+        {
+          role: "assistant",
+          content: "Searching.\n\n## Tool: web_search\n\nFound 3 results for \"q\".",
+        },
+      ],
+      liveTools: [{ index: 1000, name: "web_search", filename: null, code: "" }],
+      streaming: true,
+    });
+
+    const assistant = screen.getAllByTestId("message-assistant").at(-1)!;
+    // Exactly one live row, and NO settled timeline for the same call.
+    expect(screen.getAllByTestId("live-tool-row")).toHaveLength(1);
+    expect(assistant.querySelector('[data-slot="tool-timeline"]')).toBeNull();
+  });
+
+  it("does not duplicate a read card with an unterminated settled section", () => {
+    renderThread({
+      messages: [
+        ...THREAD,
+        {
+          role: "assistant",
+          content: "Reading it.\n\n## Tool: read_file\n\nContents of 'a.py' (1 lines)",
+        },
+      ],
+      liveTools: [{ index: 1000, name: "read_file", filename: "a.py", code: "" }],
+      streaming: true,
+    });
+
+    // Exactly one file card (the live read), no settled duplicate.
+    const cards = screen.getAllByTestId("tool-file-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toHaveAttribute("data-state", "running");
+    expect(cards[0]).toHaveAttribute("data-action", "read");
+  });
+
+  it("places the live card after trailing prose, not above it (Fix E)", () => {
+    // Regression (Conflict 7): the live card used to be spliced after the last
+    // TOOL block, so with settling prose after that block it rendered above the
+    // prose then hopped down on settle. It now lands where its section will.
+    const display = {
+      action: "create" as const,
+      filename: "a.py",
+      language: "python",
+      content: "x = 1\n",
+      chars: 6,
+      lines: 1,
+      truncated: false,
+    };
+    const content =
+      "Making a.py.\n\n" +
+      "## Tool: create_file\n\nCreated 'a.py'.\n<!-- /tool -->\n\n" +
+      "Now b.py:";
+    renderThread({
+      messages: [
+        ...THREAD,
+        { role: "assistant", content, tools: [{ name: "create_file", display }] },
+      ],
+      liveTools: [{ index: 1000, name: "create_file", filename: "b.py", code: "" }],
+      streaming: true,
+    });
+
+    const assistant = screen.getAllByTestId("message-assistant").at(-1)!;
+    const trailing = within(assistant).getByText("Now b.py:");
+    const liveCard = assistant.querySelector(
+      '[data-testid="tool-file-card"][data-state="running"]',
+    )!;
+    // The live b.py card follows the trailing prose, not the settled a.py block.
+    expect(liveCard).toHaveTextContent("b.py");
+    expect(
+      trailing.compareDocumentPosition(liveCard) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("shows a row per live generic tool and a card for a live read", () => {
+    renderThread({
+      messages: [...THREAD, { role: "assistant", content: "" }],
+      liveTools: [
+        { index: 0, name: "grep", filename: null, code: "" },
+        { index: 1, name: "read_file", filename: "a.py", code: "" },
+        { index: 2, name: "web_search", filename: null, code: "" },
+      ],
+      streaming: true,
+    });
+
+    // Only the true generic tools are rows; the read is a file card (both live
+    // and settled — docs tool-component-conflict.md Conflict 1).
+    const rows = screen.getAllByTestId("live-tool-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("Searching");
+    expect(rows[1]).toHaveTextContent("Searching");
+
+    const card = screen.getByTestId("tool-file-card");
+    expect(card).toHaveAttribute("data-action", "read");
+    expect(within(card).getByTestId("tool-file-name")).toHaveTextContent("a.py");
   });
 
   it("shows no live tool card when there are none", () => {
@@ -199,6 +481,84 @@ describe("ChatThread", () => {
     // The raw headings and terminators never leak.
     expect(assistant.textContent).not.toContain("## Tool:");
     expect(assistant.textContent).not.toContain("<!-- /tool -->");
+  });
+
+  it("renders a standalone file card for a folded section with a display", () => {
+    // docs §4/§5: a section whose tools[] entry carries a display renders its own
+    // file card (not folded into an "N steps" timeline) and hides the raw prose.
+    const content =
+      "Let me create that file.\n\n" +
+      "## Tool: create_file\n\n" +
+      "Created 'main.py' (34 characters).\n<!-- /tool -->";
+    renderThread({
+      messages: [
+        {
+          role: "assistant",
+          content,
+          tools: [
+            {
+              name: "create_file",
+              display: {
+                action: "create",
+                filename: "main.py",
+                language: "python",
+                content: "def add(a, b):\n    return a + b\n",
+                chars: 34,
+                lines: 2,
+                truncated: false,
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const assistant = screen.getByTestId("message-assistant");
+    // A standalone card, not inside a collapsed timeline.
+    const card = within(assistant).getByTestId("tool-file-card");
+    expect(card).toHaveAttribute("data-action", "create");
+    expect(within(card).getByTestId("tool-file-name")).toHaveTextContent("main.py");
+    expect(card.querySelector("pre")?.textContent).toContain("def add(a, b):");
+    // No generic step timeline was produced for this section.
+    expect(assistant.querySelector('[data-slot="tool-timeline"]')).toBeNull();
+    // The raw model-facing result prose is not shown.
+    expect(assistant.textContent).not.toContain("## Tool:");
+    expect(assistant.textContent).not.toContain("Created 'main.py'");
+  });
+
+  it("keeps a display section standalone beside a generic step timeline", async () => {
+    const content =
+      "## Tool: web_search\n\nFound 1 results for \"q\".\n<!-- /tool -->\n\n" +
+      "## Tool: create_file\n\nCreated 'main.py' (34 characters).\n<!-- /tool -->";
+    renderThread({
+      messages: [
+        {
+          role: "assistant",
+          content,
+          tools: [
+            { name: "web_search" },
+            {
+              name: "create_file",
+              display: {
+                action: "create",
+                filename: "main.py",
+                language: "python",
+                content: "x = 1\n",
+                chars: 6,
+                lines: 1,
+                truncated: false,
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const assistant = screen.getByTestId("message-assistant");
+    // The search section stays a (collapsed) timeline…
+    expect(assistant.querySelector('[data-slot="tool-timeline"]')).not.toBeNull();
+    // …and the file section is its own card.
+    expect(within(assistant).getByTestId("tool-file-card")).toBeInTheDocument();
   });
 
   it("renders embedded tool sections as one collapsed timeline, not raw headings", () => {

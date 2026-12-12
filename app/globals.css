@@ -247,7 +247,99 @@
     padding: 0.1em 0.35em !important;
   }
   /*
-   * Tailwind v4's preflight resets `button` to `cursor: default`, which makes
+   * Inside a file card (components/tool-file-card.tsx) the card is already the
+   * frame and the header already names the file, so Streamdown's own code-block
+   * chrome is redundant: fold the inner block to a borderless, headerless,
+   * flush body that fills the card. `code-block` wrappers only ever appear in a
+   * file card (normal assistant replies keep the framed look above), so this
+   * scope is safe. `!important` again beats Streamdown's utilities layer.
+   */
+  [data-tool-code] [data-streamdown="code-block"] {
+    margin-block: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+  }
+  [data-tool-code] [data-streamdown="code-block-header"],
+  [data-tool-code] [data-streamdown="code-block"] > .pointer-events-none.absolute {
+    display: none !important;
+  }
+  [data-tool-code] [data-streamdown="code-block-body"] {
+    padding: 0.625rem 0.75rem 0.875rem !important;
+    /* The settled body grows to its full height (no inner scroll); the card's
+     * own frame is the only surface, and the whole card scrolls with the
+     * conversation rather than a nested window of its own. */
+    max-height: none !important;
+    overflow: visible !important;
+    font-size: 0.8125rem !important;
+  }
+  /* No gutter line numbers inside the card: the header's green `+N` counter is
+   * the line count, so a per-line gutter would only duplicate it. */
+  [data-tool-code] [data-streamdown="code-block-body"] code > span::before {
+    display: none !important;
+  }
+  /*
+   * The live (streaming) body is a plain monospace tail — deliberately not
+   * Streamdown/Shiki — so it must be styled to match the settled code body:
+   * same type scale, line height, and padding. Only the newest `LIVE_TAIL_LINES`
+   * lines are rendered, so the box is intrinsically bounded (a fixed-height
+   * window without any clipping or inner scroll): the newest line is always in
+   * view, and the card height does not churn the outer conversation.
+   */
+  [data-tool-code] [data-tool-code-live] {
+    margin: 0 !important;
+    padding: 0.625rem 0.75rem 0.875rem !important;
+    font-family: var(--font-mono) !important;
+    font-size: 0.8125rem !important;
+    line-height: 1.7 !important;
+    white-space: pre !important;
+    color: var(--foreground);
+  }
+  /*
+   * The "file being written" region: a soft dissolve at the top and bottom of
+   * the short, non-scrolling code window (the streamed code appears to fade in
+   * from an edge rather than being cut off), and a warm blinking caret trailing
+   * the filename while the file is still streaming.
+   */
+  .tool-code-dissolve {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      #000 14%,
+      #000 86%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      #000 14%,
+      #000 86%,
+      transparent 100%
+    );
+  }
+  .tool-code-caret::after {
+    content: "";
+    display: inline-block;
+    width: 0.3em;
+    height: 0.95em;
+    margin-inline-start: 0.35em;
+    vertical-align: text-bottom;
+    border-radius: 1px;
+    background: var(--primary);
+    animation: tool-caret-blink 1s step-end infinite;
+  }
+  @keyframes tool-caret-blink {
+    50% {
+      opacity: 0;
+    }
+  }
+  /* The settled filename's soft glow (the streaming name uses the shimmer's own
+   * glow instead). */
+  .tool-file-name-done {
+    text-shadow: 0 0 8px oklch(1 0 0 / 40%);
+  }
+/*
+ * Tailwind v4's preflight resets `button` to `cursor: default`, which makes
    * every interactive control in the app (icon buttons, send/stop, sidebar
    * rows, tool-card triggers) feel inert. Restore the pointer affordance for
    * enabled buttons, links, and anything explicitly marked clickable, while

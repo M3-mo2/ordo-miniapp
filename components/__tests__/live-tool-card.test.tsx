@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { LiveToolCard } from "@/components/live-tool-card";
 
-// docs/miniapp-api.md §5 "Live tool calls": the live card shows a tool call as
-// its arguments stream, so a big file gives immediate feedback ("Creating
-// main.py…") instead of a silent wait. It renders nothing with no live tools.
+// components/live-tool-card.tsx — the live tool activity while arguments stream
+// (docs §5 "Live tool calls"). A file tool with decoded code renders as a
+// standalone file card ("being written"); every other tool stays a compact verb
+// row. It renders nothing with no live tools.
 
 afterEach(() => {
   cleanup();
@@ -17,34 +18,118 @@ describe("LiveToolCard", () => {
     expect(screen.queryByTestId("live-tool-card")).not.toBeInTheDocument();
   });
 
-  it("shows the verb and filename once known", () => {
-    render(<LiveToolCard tools={[{ index: 0, name: "create_file", filename: "main.py" }]} />);
+  it("shows the file card from the first moment, before code arrives", () => {
+    // A create_file renders as a file card immediately (name glowing), so the
+    // layout never flashes between a verb row and the card.
+    render(
+      <LiveToolCard tools={[{ index: 0, name: "create_file", filename: "main.py", code: "" }]} />,
+    );
 
-    const row = screen.getByTestId("live-tool-row");
-    expect(row).toHaveTextContent("Creating");
-    expect(row).toHaveTextContent("main.py");
+    const card = screen.getByTestId("tool-file-card");
+    expect(card).toHaveAttribute("data-action", "create");
+    expect(screen.getByTestId("tool-file-name")).toHaveTextContent("main.py");
+    expect(screen.getByTestId("tool-file-name").className).toContain("shimmer");
+    expect(screen.queryByTestId("live-tool-row")).not.toBeInTheDocument();
   });
 
-  it("shows the verb alone while the filename is unknown", () => {
-    render(<LiveToolCard tools={[{ index: 0, name: "create_file", filename: null }]} />);
-
-    const row = screen.getByTestId("live-tool-row");
-    expect(row).toHaveTextContent("Creating");
-    expect(row).not.toHaveTextContent("main.py");
-  });
-
-  it("renders one row per live tool", () => {
+  it("streams a file tool's decoded code as a file card", () => {
     render(
       <LiveToolCard
         tools={[
-          { index: 0, name: "create_file", filename: "a.py" },
-          { index: 1, name: "create_file", filename: "b.py" },
+          {
+            index: 0,
+            name: "create_file",
+            filename: "main.py",
+            code: "def add(a, b):\n    return a + b\n",
+          },
+        ]}
+      />,
+    );
+
+    const card = screen.getByTestId("tool-file-card");
+    expect(screen.getByTestId("tool-file-name")).toHaveTextContent("main.py");
+    expect(card.querySelector("pre")?.textContent).toContain("def add(a, b):");
+    // A streaming card glows its name.
+    expect(screen.getByTestId("tool-file-name").className).toContain("shimmer");
+  });
+
+  it("renders at most one active file card when several file tools stream", () => {
+    // The wire can stream several file tools concurrently, but the presentation
+    // must read sequentially: only the latest writes; earlier ones rest.
+    const { container } = render(
+      <LiveToolCard
+        tools={[
+          { index: 0, name: "create_file", filename: "a.py", code: "x = 1\n" },
+          { index: 1, name: "create_file", filename: "b.py", code: "y = 2\n" },
+        ]}
+      />,
+    );
+
+    const cards = screen.getAllByTestId("tool-file-card");
+    expect(cards).toHaveLength(2);
+    const running = container.querySelectorAll('[data-testid="tool-file-card"][data-state="running"]');
+    expect(running).toHaveLength(1);
+    expect(running[0]).toHaveTextContent("b.py");
+    const done = container.querySelectorAll('[data-testid="tool-file-card"][data-state="done"]');
+    expect(done).toHaveLength(1);
+    expect(done[0]).toHaveTextContent("a.py");
+  });
+
+  it("renders the active body as a plain pre, without mounting Streamdown", () => {
+    const { container } = render(
+      <LiveToolCard
+        tools={[
+          {
+            index: 0,
+            name: "create_file",
+            filename: "main.py",
+            code: "def add(a, b):\n    return a + b\n",
+          },
+        ]}
+      />,
+    );
+
+    const pre = container.querySelector("pre[data-tool-code-live]");
+    expect(pre?.textContent).toContain("def add(a, b):");
+    expect(container.querySelector('[data-streamdown="code-block"]')).toBeNull();
+  });
+
+  it("renders a read_file as a file card (not a generic row)", () => {
+    // The single classifier: a read carries a structured `display`, so it is a
+    // file card for its whole life — never a "Reading" row that flips to a card
+    // once settled (docs tool-component-conflict.md Conflict 1/3).
+    render(
+      <LiveToolCard tools={[{ index: 0, name: "read_file", filename: "a.py", code: "" }]} />,
+    );
+
+    const card = screen.getByTestId("tool-file-card");
+    expect(card).toHaveAttribute("data-action", "read");
+    expect(screen.getByTestId("tool-file-name")).toHaveTextContent("a.py");
+    // A read has no live body (it emits no `tool_delta`).
+    expect(card.querySelector("pre")).toBeNull();
+    expect(screen.queryByTestId("live-tool-row")).not.toBeInTheDocument();
+  });
+
+  it("shows a reading placeholder for an unnamed read before its name resolves", () => {
+    render(
+      <LiveToolCard
+        tools={[{ index: 0, name: "", filename: null, code: "", isFile: true, action: "read" }]}
+      />,
+    );
+
+    expect(screen.getByTestId("tool-file-card")).toHaveTextContent("Reading…");
+  });
+
+  it("renders one row per live generic tool", () => {
+    render(
+      <LiveToolCard
+        tools={[
+          { index: 0, name: "grep", filename: null, code: "" },
+          { index: 1, name: "web_search", filename: null, code: "" },
         ]}
       />,
     );
 
     expect(screen.getAllByTestId("live-tool-row")).toHaveLength(2);
-    expect(screen.getByTestId("live-tool-card")).toHaveTextContent("a.py");
-    expect(screen.getByTestId("live-tool-card")).toHaveTextContent("b.py");
   });
 });

@@ -11,16 +11,17 @@ import {
 } from "lucide-react";
 import { fileNameFromBody, toTimelineBlocks } from "@/lib/tool-timeline";
 import type { TimelineBlock } from "@/lib/tool-timeline";
+import type { ToolResult } from "@/lib/types";
 
 // lib/tool-timeline.ts — the pure, in-order mapping from an assistant reply's
 // `## Tool:` sections to the thread's blocks. These tests pin the per-tool
 // verb/icon, the one-line chip extraction, the ordering (prose stays next to
-// the step it introduced), file stats for modifying tools, and the no-throw
-// fallback.
+// the step it introduced), file stats for modifying tools, the structured
+// `display` mapping (docs §4/§5), and the no-throw fallback.
 
 /** Every tool block for a reply, in order. */
-function toolBlocks(content: string) {
-  return toTimelineBlocks(content).filter(
+function toolBlocks(content: string, tools?: ToolResult[]) {
+  return toTimelineBlocks(content, tools).filter(
     (block): block is Extract<TimelineBlock, { type: "tools" }> =>
       block.type === "tools",
   );
@@ -225,6 +226,108 @@ describe("toTimelineBlocks", () => {
     expect(
       onlyToolBlock("## Tool: create_file\n\nsomething opaque").stats,
     ).toEqual([]);
+  });
+
+  it("emits a standalone file card (not a step) for a section with a display", () => {
+    // docs §4 "Structured tool results": a section with a structured display
+    // becomes its own card, never folded into the "N steps" timeline.
+    const content =
+      "Lead.\n\n" +
+      "## Tool: create_file\n\nCreated 'a.py'.\n\n" +
+      "## Tool: web_search\n\nFound 1 results for \"q\".";
+    const createDisplay = {
+      action: "create" as const,
+      filename: "a.py",
+      language: "python",
+      content: "x = 1\n",
+      chars: 6,
+      lines: 1,
+      truncated: false,
+    };
+
+    const blocks = toTimelineBlocks(content, [
+      { name: "create_file", display: createDisplay },
+      { name: "web_search" },
+    ]);
+
+    expect(blocks.map((block) => block.type)).toEqual([
+      "prose",
+      "toolFileCard",
+      "tools",
+    ]);
+    const card = blocks[1];
+    expect(card).toEqual({
+      type: "toolFileCard",
+      name: "create_file",
+      display: createDisplay,
+    });
+    // The generic search section is still its own one-step timeline.
+    expect(toolBlocks(content, [
+      { name: "create_file", display: createDisplay },
+      { name: "web_search" },
+    ])).toHaveLength(1);
+  });
+
+  it("keeps a display section out of a neighboring run of generic steps", () => {
+    const content =
+      "## Tool: grep\n\nfound it\n\n" +
+      "## Tool: create_file\n\nCreated 'a.py'.\n\n" +
+      "## Tool: grep\n\nfound more";
+    const blocks = toTimelineBlocks(content, [
+      { name: "grep" },
+      { name: "create_file", display: { action: "create", filename: "a.py", language: "python", content: "x", chars: 1, lines: 1, truncated: false } },
+      { name: "grep" },
+    ]);
+    // Two separate generic timelines, split by the standalone card between them.
+    expect(blocks.map((block) => block.type)).toEqual([
+      "tools",
+      "toolFileCard",
+      "tools",
+    ]);
+  });
+
+  it("holds back an unterminated trailing section while streaming", () => {
+    // docs tool-component-conflict.md §3/Conflict 2: a section whose heading has
+    // parsed but whose `<!-- /tool -->` terminator has not yet arrived must not
+    // render as settled while its own live card is still up — that showed the
+    // same call twice. The trailing unterminated section is held back.
+    const headingOnly =
+      "Let me search.\n\n## Tool: web_search\n\nFound 3 results for \"q\".";
+    expect(
+      toTimelineBlocks(headingOnly, undefined, { streaming: true }).map((b) => b.type),
+    ).toEqual(["prose"]);
+    // The leading prose still renders; only the unfinished tool is withheld.
+    expect(toTimelineBlocks(headingOnly, undefined, { streaming: true })[0]).toEqual({
+      type: "prose",
+      text: "Let me search.",
+    });
+
+    // Once the terminator lands, the section renders in the same slot.
+    const terminated = `${headingOnly}\n<!-- /tool -->`;
+    const blocks = toTimelineBlocks(terminated, undefined, { streaming: true });
+    expect(blocks.map((b) => b.type)).toEqual(["prose", "tools"]);
+  });
+
+  it("still renders every section when not streaming (history)", () => {
+    const content = "## Tool: web_search\n\nFound 3 results for \"q\".";
+    const blocks = toTimelineBlocks(content, undefined, { streaming: false });
+    expect(blocks.map((b) => b.type)).toEqual(["tools"]);
+  });
+
+  it("does not hold back an earlier section that a later heading closed", () => {
+    // A new heading implies the previous section's terminator already arrived on
+    // the wire, so only the FINAL unterminated section is withheld.
+    const content =
+      "## Tool: create_file\n\nCreated 'a.py'.\n\n" +
+      "## Tool: read_file\n\nContents of 'a.py'.";
+    const blocks = toTimelineBlocks(content, undefined, { streaming: true });
+    // The create is settled (a later heading closed it); the trailing read is
+    // withheld.
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].type).toBe("tools");
+    expect((blocks[0] as Extract<TimelineBlock, { type: "tools" }>).steps[0].verb).toBe(
+      "Created",
+    );
   });
 });
 

@@ -132,6 +132,9 @@ describe("POST /api/conversations/[cid]/messages", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("text/event-stream");
     expect(res.headers.get("cache-control")).toBe("no-cache, no-transform");
+    // A reverse proxy in front of Next buffers by default and would hold the
+    // whole turn, so the live frames never reach the browser incrementally.
+    expect(res.headers.get("x-accel-buffering")).toBe("no");
 
     const reader = res.body?.getReader();
     const { value } = (await reader?.read()) ?? {};

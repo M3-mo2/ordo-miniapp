@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { TOOL_SECTION_END, parseToolCalls } from "@/lib/tool-calls";
+import { TOOL_SECTION_END, alignToolResults, parseToolCalls } from "@/lib/tool-calls";
+import type { ToolDisplay } from "@/lib/types";
 
 // lib/tool-calls.ts — the pure splitter for tool sections embedded in an
 // assistant reply. These tests pin the contract: verbatim Markdown when there
@@ -32,6 +33,7 @@ describe("parseToolCalls", () => {
       {
         type: "tool",
         name: "create_file",
+        terminated: false,
         body:
           "Created 'config.py' (698 characters), saved it in this conversation's workspace and delivered it to the user.",
       },
@@ -46,8 +48,8 @@ describe("parseToolCalls", () => {
       "Created 'requirements.txt'.\n";
 
     expect(parseToolCalls(content)).toEqual([
-      { type: "tool", name: "create_file", body: "Created 'config.py'." },
-      { type: "tool", name: "create_file", body: "Created 'requirements.txt'." },
+      { type: "tool", name: "create_file", terminated: true, body: "Created 'config.py'." },
+      { type: "tool", name: "create_file", terminated: false, body: "Created 'requirements.txt'." },
     ]);
   });
 
@@ -68,9 +70,10 @@ describe("parseToolCalls", () => {
       {
         type: "tool",
         name: "web_search",
+        terminated: true,
         body: "Found 3 results.\n\nSome commentary between tools.",
       },
-      { type: "tool", name: "run", body: "exit code 0\n\nAll done." },
+      { type: "tool", name: "run", terminated: false, body: "exit code 0\n\nAll done." },
     ]);
   });
 
@@ -78,8 +81,8 @@ describe("parseToolCalls", () => {
     const content = "## Tool: run\n\n## Tool: write_file\n\nWrote it.";
 
     expect(parseToolCalls(content)).toEqual([
-      { type: "tool", name: "run", body: "" },
-      { type: "tool", name: "write_file", body: "Wrote it." },
+      { type: "tool", name: "run", terminated: true, body: "" },
+      { type: "tool", name: "write_file", terminated: false, body: "Wrote it." },
     ]);
   });
 
@@ -91,9 +94,9 @@ describe("parseToolCalls", () => {
       "  ###### Tool:    web_search   \n";
 
     expect(parseToolCalls(content)).toEqual([
-      { type: "tool", name: "read_file", body: "line one\nline two" },
-      { type: "tool", name: "run", body: "" },
-      { type: "tool", name: "web_search", body: "" },
+      { type: "tool", name: "read_file", terminated: true, body: "line one\nline two" },
+      { type: "tool", name: "run", terminated: true, body: "" },
+      { type: "tool", name: "web_search", terminated: false, body: "" },
     ]);
   });
 
@@ -112,14 +115,14 @@ describe("parseToolCalls", () => {
     expect(() => parseToolCalls(content)).not.toThrow();
     expect(parseToolCalls(content)).toEqual([
       { type: "markdown", text: "Working." },
-      { type: "tool", name: "creat", body: "" },
+      { type: "tool", name: "creat", terminated: false, body: "" },
     ]);
   });
 
   it("preserves newlines inside a tool body", () => {
     const content = "## Tool: run\n\nfirst\n\nsecond\nthird\n";
     expect(parseToolCalls(content)).toEqual([
-      { type: "tool", name: "run", body: "first\n\nsecond\nthird" },
+      { type: "tool", name: "run", terminated: false, body: "first\n\nsecond\nthird" },
     ]);
   });
 
@@ -134,6 +137,7 @@ describe("parseToolCalls", () => {
       {
         type: "tool",
         name: "web_search",
+        terminated: false,
         body: "Found 3 results.\n\nAll done.",
       },
     ]);
@@ -160,6 +164,7 @@ describe("parseToolCalls", () => {
       {
         type: "tool",
         name: "create_file",
+        terminated: true,
         body: "Created 'test.txt' (33 characters).",
       },
       { type: "markdown", text: "It's done, it's with me like this ready." },
@@ -169,7 +174,7 @@ describe("parseToolCalls", () => {
   it("does not leak the terminator into the rendered body", () => {
     const content = `## Tool: run\n\nok\n${TOOL_SECTION_END}`;
     expect(parseToolCalls(content)).toEqual([
-      { type: "tool", name: "run", body: "ok" },
+      { type: "tool", name: "run", terminated: true, body: "ok" },
     ]);
   });
 
@@ -178,7 +183,64 @@ describe("parseToolCalls", () => {
     // tool. This is the documented fallback, not the fix.
     const content = "## Tool: run\n\nexit code 0\n\nTrailing text.";
     expect(parseToolCalls(content)).toEqual([
-      { type: "tool", name: "run", body: "exit code 0\n\nTrailing text." },
+      { type: "tool", name: "run", terminated: false, body: "exit code 0\n\nTrailing text." },
     ]);
+  });
+});
+
+describe("alignToolResults", () => {
+  const display: ToolDisplay = {
+    action: "create",
+    filename: "a.py",
+    language: "python",
+    content: "x = 1\n",
+    chars: 6,
+    lines: 1,
+    truncated: false,
+  };
+
+  it("maps frames to sections positionally, in order", () => {
+    const content =
+      "## Tool: create_file\n\nCreated 'a.py'.\n\n" +
+      "## Tool: read_file\n\nContents of 'a.py'.";
+    expect(
+      alignToolResults(content, [
+        { name: "create_file", display },
+        { name: "read_file" },
+      ]),
+    ).toEqual([
+      { name: "create_file", display },
+      { name: "read_file" },
+    ]);
+  });
+
+  it("returns a name-only entry for a section with no matching frame", () => {
+    const content = "## Tool: grep\n\nfound";
+    expect(alignToolResults(content, [{ name: "create_file", display }])).toEqual([
+      { name: "grep" },
+    ]);
+  });
+
+  it("matches repeated same-name sections across rounds, one frame each", () => {
+    // The wire `i` restarts at 0 each round, so a multi-round reply can carry
+    // several frames with the same name; each section rather than each index
+    // gets its own.
+    const second: ToolDisplay = { ...display, filename: "b.py" };
+    const content =
+      "## Tool: create_file\n\nCreated 'a.py'.\n\n" +
+      "## Tool: create_file\n\nCreated 'b.py'.";
+    expect(
+      alignToolResults(content, [
+        { name: "create_file", display },
+        { name: "create_file", display: second },
+      ]),
+    ).toEqual([
+      { name: "create_file", display },
+      { name: "create_file", display: second },
+    ]);
+  });
+
+  it("returns [] for a reply with no tool sections", () => {
+    expect(alignToolResults("just prose", [{ name: "create_file", display }])).toEqual([]);
   });
 });

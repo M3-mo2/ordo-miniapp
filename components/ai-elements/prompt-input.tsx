@@ -35,16 +35,21 @@ export type PromptInputProps = Omit<
    * Styling the form (`className`) only moves the padding around the box.
    */
   controlClassName?: string;
+  /** Alias for `controlClassName` (the frame itself). */
+  groupClassName?: string;
 };
 
 export const PromptInput = ({
   className,
   controlClassName,
+  groupClassName,
   children,
   ...props
 }: PromptInputProps) => (
   <form className={cn("w-full", className)} {...props}>
-    <InputGroup className={cn("overflow-hidden", controlClassName)}>
+    <InputGroup
+      className={cn("overflow-hidden", controlClassName, groupClassName)}
+    >
       {children}
     </InputGroup>
   </form>

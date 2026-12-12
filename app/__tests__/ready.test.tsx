@@ -162,6 +162,43 @@ describe("ready chat shell", { timeout: 15_000 }, () => {
     expect(screen.getByTestId("top-bar")).toHaveTextContent("Morning notes");
   });
 
+  it("restores the download list from a conversation's stored history", async () => {
+    // The reported bug: the attachment list vanished on reload/switch/reopen.
+    // The server now persists `attachments` on the assistant message, so
+    // loading history renders the same list the live turn showed.
+    const user = userEvent.setup();
+    setTelegram("auth_date=1&hash=abc");
+    mockReadyFetch((url) => {
+      if (url === "/api/conversations/c_old") {
+        return jsonResponse({
+          meta: CONVERSATIONS[1],
+          messages: [
+            { role: "user", content: "make a file" },
+            {
+              role: "assistant",
+              content: "Created it.",
+              attachments: [
+                { filename: "main.py", size: 812, zipped: false, count: 1 },
+              ],
+            },
+          ],
+        });
+      }
+      return undefined;
+    });
+
+    render(<Home />);
+    await screen.findByTestId("chat-shell");
+
+    await user.click(screen.getByRole("button", { name: /conversations/i }));
+    const rows = await screen.findAllByTestId("sidebar-conversation");
+    await user.click(rows[1]); // newest-first: rows[1] is c_old
+
+    const list = await screen.findByTestId("attachment-list");
+    expect(list).toHaveTextContent("main.py");
+    expect(list).toHaveTextContent("812 B");
+  });
+
   it("creates a conversation, switches to it, and clears the thread on new chat", async () => {
     const user = makeUser();
     setTelegram("auth_date=1&hash=abc");

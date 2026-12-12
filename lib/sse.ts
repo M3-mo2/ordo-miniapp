@@ -18,7 +18,7 @@
 // encoder escapes newlines inside values, so a `\n\n` can never appear inside a
 // frame (§5 "SSE streaming").
 
-import type { StreamEvent } from "@/lib/types";
+import type { StreamEvent, ToolDisplay } from "@/lib/types";
 
 /** The frame delimiter: a blank line ends a frame (§5). */
 const FRAME_DELIMITER = "\n\n";
@@ -32,6 +32,75 @@ function normalizeNewlines(text: string): string {
 function fieldValue(line: string, prefix: string): string {
   const raw = line.slice(prefix.length);
   return raw.startsWith(" ") ? raw.slice(1) : raw;
+}
+
+/** A wire field as a string, defaulting to `""` rather than throwing. */
+function asString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** A wire field as a finite number, defaulting to `0`. */
+function asNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+/** A wire field as a boolean (only a literal `true` is true). */
+function asBoolean(value: unknown): boolean {
+  return value === true;
+}
+
+/**
+ * Coerces a `tool_result.display` payload into a `ToolDisplay` (docs §5
+ * "Structured tool results"). Missing fields default rather than throwing,
+ * matching the other events. An unknown/absent `action` (or a missing object)
+ * yields `undefined`, so the client keeps its generic card — exactly what the
+ * contract promises when the server omits `display`.
+ */
+function toToolDisplay(raw: unknown): ToolDisplay | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const d = raw as Record<string, unknown>;
+  // `language` is a Shiki/Streamdown id; unknown reads as plain text.
+  const filename = asString(d.filename);
+  const language = asString(d.language) || "text";
+
+  switch (d.action) {
+    case "create":
+      return {
+        action: "create",
+        filename,
+        language,
+        content: asString(d.content),
+        chars: asNumber(d.chars),
+        lines: asNumber(d.lines),
+        truncated: asBoolean(d.truncated),
+      };
+    case "edit":
+      return {
+        action: "edit",
+        filename,
+        language,
+        old_string: asString(d.old_string),
+        new_string: asString(d.new_string),
+        replace_all: asBoolean(d.replace_all),
+        start_line: asNumber(d.start_line),
+        occurrences: asNumber(d.occurrences),
+        preview: asString(d.preview),
+        truncated: asBoolean(d.truncated),
+      };
+    case "read":
+      return {
+        action: "read",
+        filename,
+        language,
+        content: asString(d.content),
+        start_line: asNumber(d.start_line),
+        end_line: asNumber(d.end_line),
+        total_lines: asNumber(d.total_lines),
+        truncated: asBoolean(d.truncated),
+      };
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -57,6 +126,25 @@ function toStreamEvent(
         i: typeof payload.i === "number" ? payload.i : 0,
         name: typeof payload.name === "string" ? payload.name : "",
         a: typeof payload.a === "string" ? payload.a : "",
+      };
+    case "tool_delta":
+      // docs §5 "Live tool calls": the already-decoded text of a file tool's
+      // streaming argument. `t` is real, un-escaped characters.
+      return {
+        type: "tool_delta",
+        i: typeof payload.i === "number" ? payload.i : 0,
+        name: typeof payload.name === "string" ? payload.name : "",
+        f: typeof payload.f === "string" ? payload.f : "",
+        t: typeof payload.t === "string" ? payload.t : "",
+      };
+    case "tool_result":
+      // docs §5 "Structured tool results": the settled rich card, emitted just
+      // before the result's `## Tool:` section. `display` may be absent.
+      return {
+        type: "tool_result",
+        i: typeof payload.i === "number" ? payload.i : 0,
+        name: typeof payload.name === "string" ? payload.name : "",
+        display: toToolDisplay(payload.display),
       };
     case "delta":
       return { type: "delta", t: typeof payload.t === "string" ? payload.t : "" };

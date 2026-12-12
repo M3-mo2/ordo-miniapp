@@ -31,6 +31,7 @@ import type {
   TimelineStep,
 } from "@/components/assistant-ui/elements/tool-timeline";
 import { parseToolCalls } from "@/lib/tool-calls";
+import type { ToolDisplay, ToolResult } from "@/lib/types";
 
 /** The verb + glyph shown for one known tool name. */
 type ToolMeta = { verb: string; icon: LucideIcon };
@@ -131,26 +132,72 @@ function describeTool(
 }
 
 /**
- * One slice of a turn in message order: either the model's prose or one inline
- * timeline for a run of consecutive tool sections.
+ * One slice of a turn in message order: the model's prose, one inline timeline
+ * for a run of consecutive generic tool sections, or a standalone file card for
+ * a section that carries a structured `display` (docs §4/§5 "Structured tool
+ * results").
  */
 export type TimelineBlock =
   | { type: "prose"; text: string }
-  | { type: "tools"; steps: TimelineStep[]; stats: TimelineStat[] };
+  | { type: "tools"; steps: TimelineStep[]; stats: TimelineStat[] }
+  | { type: "toolFileCard"; name: string; display: ToolDisplay };
 
 /**
  * Walks an assistant reply in order and yields blocks the thread renders top to
- * bottom: prose where the model wrote it, and a timeline for each run of
- * consecutive tool sections. Prose segments are trimmed and empties dropped; a
- * reply with no tools is a single prose block.
+ * bottom: prose where the model wrote it, a standalone file card for each tool
+ * section that has a structured `display`, and one collapsed timeline for each
+ * run of consecutive sections that do not.
+ *
+ * `tools` is the message's structured history array (docs §4): `tools[k]` is the
+ * k-th `## Tool:` section in this reply, in order. A section with a `display`
+ * becomes its own `toolFileCard` block (never folded into the "N steps"
+ * timeline); the rest keep the generic step. Prose segments are trimmed and
+ * empties dropped; a reply with no tools is a single prose block.
+ *
+ * While `streaming`, a `## Tool:` section whose heading has parsed but whose
+ * `<!-- /tool -->` terminator has not yet arrived is **held back**: rendering it
+ * as settled while its own live tool card is still on screen would show the same
+ * call twice (the heading→terminator duplication window, docs
+ * tool-component-conflict.md §3/Conflict 2). The section appears the instant its
+ * terminator lands, in the same slot. History (not streaming) renders every
+ * section.
  */
-export function toTimelineBlocks(content: string): TimelineBlock[] {
+export function toTimelineBlocks(
+  content: string,
+  tools?: readonly ToolResult[],
+  options?: { streaming?: boolean },
+): TimelineBlock[] {
+  const streaming = options?.streaming ?? false;
   const blocks: TimelineBlock[] = [];
+  // The position of the next tool section among ALL sections in this reply —
+  // the index `tools[k]` is keyed by (docs §4). Incremented only for tool
+  // segments, so a leading prose segment never shifts the mapping.
+  let section = 0;
+  const segments = parseToolCalls(content);
 
-  parseToolCalls(content).forEach((segment, index) => {
+  // Only the trailing unterminated section is held back (an unterminated section
+  // before a later heading is impossible on the wire — a new heading implies the
+  // previous section's terminator already arrived).
+  const lastIndex = segments.length - 1;
+
+  segments.forEach((segment, index) => {
     if (segment.type === "markdown") {
       const text = segment.text.trim();
       if (text !== "") blocks.push({ type: "prose", text });
+      return;
+    }
+
+    const display = tools?.[section]?.display;
+    section += 1;
+
+    // Still streaming and this section has no terminator yet: hold it back so
+    // the live card is not duplicated by a settled block.
+    if (streaming && !segment.terminated && index === lastIndex) return;
+
+    // A structured display gets its own standalone card, in place — never the
+    // generic step timeline.
+    if (display) {
+      blocks.push({ type: "toolFileCard", name: segment.name, display });
       return;
     }
 

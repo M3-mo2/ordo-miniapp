@@ -18,7 +18,16 @@
 // never reinterpreted as Markdown.
 
 import { Sparkles } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { ReactNode } from "react";
 import {
   Conversation,
   ConversationContent,
@@ -31,15 +40,18 @@ import {
   MessageResponse,
   preloadMarkdownRenderer,
 } from "@/components/ai-elements/message";
-import { LiveToolCard } from "@/components/live-tool-card";
+import { AttachmentList } from "@/components/attachment-list";
+import { activeFileTool, LiveToolCard } from "@/components/live-tool-card";
 import { MessageActions } from "@/components/message-actions";
 import { MessageAttachments } from "@/components/message-attachments";
 import { SessionTimeline } from "@/components/session-timeline";
 import { ThinkingPanel } from "@/components/thinking-panel";
+import { ToolFileCard } from "@/components/tool-file-card";
 import { TypingIndicator } from "@/components/typing-indicator";
-import type { LiveTool } from "@/lib/live-tools";
+import { isFileToolCall, liveToolAction, type LiveTool } from "@/lib/live-tools";
+import { languageFromFilename } from "@/lib/tool-display";
 import { toTimelineBlocks } from "@/lib/tool-timeline";
-import type { ChatMessage } from "@/lib/types";
+import type { ChatMessage, ToolResult } from "@/lib/types";
 import { detectTextDirection } from "@/lib/utils";
 
 const LONG_PRESS_MS = 450;
@@ -119,41 +131,150 @@ function UserMessage({ content }: { content: string }) {
 
 /**
  * Renders one assistant turn in the order the model wrote it. `toTimelineBlocks`
- * splits the reply into prose and runs of tool sections; each prose block goes
- * through `MessageResponse` with `dir="auto"` (the mixed Arabic/English bidi
- * fix) and each tool run becomes a collapsed `SessionTimeline` pinned LTR so
- * its technical content never mirrors. Only the turn's final tool run is marked
- * streaming, so a settled run never keeps shimmering.
+ * splits the reply into prose, standalone file cards, and runs of generic tool
+ * sections; each prose block goes through `MessageResponse` with `dir="auto"`
+ * (the mixed Arabic/English bidi fix), each file card renders its own
+ * `ToolFileCard`, and each generic tool run becomes a collapsed
+ * `SessionTimeline` pinned LTR so its technical content never mirrors. Only the
+ * turn's final block is marked streaming, so a settled reply never keeps
+ * shimmering.
+ *
+ * The turn's in-flight tool cards (`liveTools`, docs §5 "Live tool calls") are
+ * keyed into the SAME flat child list as the settled blocks. File cards use the
+ * key `file:{ordinal}`; the single active live card takes its own file-card
+ * ordinal (settled file blocks so far + its position among the live file tools)
+ * and its settled successor reuses that same key, so React reconciles one DOM
+ * node across the handover (no remount, no entrance re-fire, no position hop) —
+ * and the key does not depend on which concurrent file lands first, so an
+ * earlier file settling first cannot bump the live card. Every other live tool
+ * (generic tools, and the earlier concurrent file tools) folds into one
+ * `LiveToolCard` tail keyed `live:rest`.
  */
 function AssistantReply({
   content,
+  tools,
+  liveTools,
   streaming,
 }: {
   content: string;
+  tools?: ToolResult[];
+  liveTools?: readonly LiveTool[];
   streaming: boolean;
 }) {
-  const blocks = useMemo(() => toTimelineBlocks(content), [content]);
+  const blocks = useMemo(
+    () => toTimelineBlocks(content, tools, { streaming }),
+    [content, tools, streaming],
+  );
+
+  // The one file tool still being written (at most one rendered active, see
+  // `LiveToolCard`).
+  const active = activeFileTool(liveTools ?? []);
+
   let lastToolsIndex = -1;
   blocks.forEach((block, index) => {
     if (block.type === "tools") lastToolsIndex = index;
   });
 
-  return (
-    <div className="flex flex-col gap-3">
-      {blocks.map((block, index) =>
-        block.type === "prose" ? (
-          <MessageResponse key={index} dir="auto">
-            {block.text}
-          </MessageResponse>
-        ) : (
-          <SessionTimeline
-            key={index}
-            steps={block.steps}
-            stats={block.stats}
-            streaming={streaming && index === lastToolsIndex}
+  // A flat, stably-keyed child list instead of nested wrappers. File cards are
+  // keyed by their **ordinal among file cards** (`file:0`, `file:1`, …), not by
+  // block index. The live card's key is its own file-card ordinal (settled file
+  // blocks so far + its position — it is the LAST file tool — among the live
+  // file tools): this does not depend on WHICH file is active, so when an
+  // earlier concurrent file's section lands first, its settled card takes the
+  // next ordinal and the still-active card keeps its own key, with no remount.
+  // When the active card's own section lands it collides on its ordinal and
+  // React reconciles the SAME DOM node (no remount, no entrance re-fire, no
+  // position hop). Every other live tool folds into one tail `LiveToolCard`
+  // (`live:rest`).
+  type Item = { key: string; node: ReactNode };
+  const items: Item[] = [];
+  let fileOrdinal = 0;
+
+  blocks.forEach((block, index) => {
+    if (block.type === "prose") {
+      items.push({
+        key: `prose:${index}`,
+        node: <MessageResponse dir="auto">{block.text}</MessageResponse>,
+      });
+      return;
+    }
+    if (block.type === "toolFileCard") {
+      const { display } = block;
+      const key = `file:${fileOrdinal++}`;
+      // The settled card is never "writing": its file is done, so the name is a
+      // clear white (no shimmer) and the body folds shut — `ToolFileCard` closes
+      // on settle by default (even a single file), so the thread stays compact.
+      // The header remains a toggle to reopen the code.
+      items.push({
+        key,
+        node: (
+          <ToolFileCard
+            display={display}
+            code={display.action === "edit" ? "" : display.content}
+            language={display.language}
           />
         ),
-      )}
+      });
+      return;
+    }
+    const key = `tools:${index}`;
+    items.push({
+      key,
+      node: (
+        <SessionTimeline
+          steps={block.steps}
+          stats={block.stats}
+          streaming={streaming && index === lastToolsIndex}
+        />
+      ),
+    });
+  });
+
+  // The active live file card's ordinal among **file cards** (settled blocks so
+  // far + the live file tools that precede it). Because the active card is the
+  // LAST file tool, it settles last, so this ordinal is stable while earlier
+  // concurrent file tools settle beneath it — and equals its final settled
+  // ordinal, so its key collides with its settled successor and React keeps the
+  // DOM node (no remount, no entrance re-fire, no position hop).
+  const liveFileCount = (liveTools ?? []).filter(isFileToolCall).length;
+  const activeFileOrdinal = active ? fileOrdinal + liveFileCount - 1 : -1;
+
+  // The active live file card, keyed by its own file-card ordinal. It is
+  // rendered at the END of the flat list: while streaming, the trailing
+  // `## Tool:` section is held back by `toTimelineBlocks` (so nothing is
+  // duplicated), and this is exactly the slot the settled card will take. Using
+  // the count above (rather than the last tool block's position) means the card
+  // never lands above trailing narration and then hops.
+  if (active) {
+    items.push({
+      key: `file:${activeFileOrdinal}`,
+      node: (
+        <ToolFileCard
+          filename={active.filename}
+          code={active.code}
+          language={languageFromFilename(active.filename)}
+          action={liveToolAction(active)}
+          active
+          entered={false}
+        />
+      ),
+    });
+  }
+
+  // The tail live activity: every generic tool, plus any file tool that is not
+  // the active one (already rendered above). `LiveToolCard` skips `activeTool`.
+  if (liveTools && liveTools.length > 0) {
+    items.push({
+      key: "live:rest",
+      node: <LiveToolCard tools={liveTools} activeTool={active ?? null} />,
+    });
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      {items.map((item) => (
+        <Fragment key={item.key}>{item.node}</Fragment>
+      ))}
     </div>
   );
 }
@@ -204,6 +325,16 @@ const MessageRow = memo(function MessageRow({
   // right with an empty band on the left.
   const dir = isUser ? undefined : detectTextDirection(message.content);
 
+  // Produced files arrive from an `attachment` frame with `size`/`zipped`/`count`
+  // metadata and render as the download list; older stored messages (and the
+  // upload chips) only carry a filename, which stays as the inline chip row.
+  const isProducedFile =
+    message.attachments?.some(
+      (attachment) =>
+        typeof attachment.zipped === "boolean" ||
+        typeof attachment.count === "number",
+    ) ?? false;
+
   return (
     <Message
       from={isUser ? "user" : "assistant"}
@@ -224,27 +355,33 @@ const MessageRow = memo(function MessageRow({
               className="mb-2"
             />
           ) : null}
-          {/* Live tool cards: show the "creating <file>…" placeholder
-              while a tool's arguments still stream, before its settled
-              section lands in the reply. Only the live (last) bubble. */}
-          {isLast && liveTools.length > 0 ? (
-            <LiveToolCard tools={liveTools} className="mb-2" />
-          ) : null}
+          {/* Live tool cards are rendered at the tail of the reply by
+              `AssistantReply` (in the slot their settled section will take). */}
           {isLiveEmpty ? (
             <TypingIndicator />
           ) : (
             <AssistantReply
               content={message.content}
+              tools={message.tools}
+              liveTools={isLast ? liveTools : undefined}
               streaming={isMessageStreaming}
             />
           )}
         </MessageContent>
       )}
-      <MessageAttachments
-        attachments={message.attachments}
-        conversationId={conversationId}
-        className={isUser ? "ml-auto justify-end" : undefined}
-      />
+      {isProducedFile && conversationId && message.attachments ? (
+        <AttachmentList
+          cid={conversationId}
+          attachments={message.attachments}
+          className={isUser ? "mt-1 ml-auto" : "mt-1"}
+        />
+      ) : (
+        <MessageAttachments
+          attachments={message.attachments}
+          conversationId={conversationId}
+          className={isUser ? "ml-auto justify-end" : undefined}
+        />
+      )}
     </Message>
   );
 });
