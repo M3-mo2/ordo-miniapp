@@ -55,6 +55,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Third-party beUI registry sources are vendored verbatim (MIT, see
+    // components/skins/beui/vendor/LICENSE). Their upstream hooks predate this
+    // repo's React Compiler lint rules; the skin's own file is linted normally.
+    "components/skins/beui/vendor/**",
   ]),
   {
     // Boundary 1 — the order is not re-implemented in a handler.

@@ -127,7 +127,7 @@ describe("the shell's skin wiring", { timeout: 15_000 }, () => {
     expect(screen.queryByTestId("beui-skin-placeholder")).toBeNull();
   });
 
-  it("renders the beui placeholder when preview resolves ?skin=beui", async () => {
+  it("renders the real beui thread when preview resolves ?skin=beui", async () => {
     setTelegram("auth_date=1&hash=abc");
     installReadyFetch();
     const skin = resolveSkin({ previewEnabled: true, query: "beui" });
@@ -140,9 +140,13 @@ describe("the shell's skin wiring", { timeout: 15_000 }, () => {
       ),
     );
 
+    // The lazy beUI loadable resolves to the real skin (not the Task 1
+    // placeholder): its message-scroller is the `chat-thread` root.
+    expect(await screen.findByTestId("chat-thread")).toBeInTheDocument();
     expect(
-      await screen.findByTestId("beui-skin-placeholder"),
-    ).toBeInTheDocument();
+      document.querySelector('[data-slot="message-scroller"]'),
+    ).not.toBeNull();
+    expect(screen.queryByTestId("beui-skin-placeholder")).toBeNull();
   });
 });
 

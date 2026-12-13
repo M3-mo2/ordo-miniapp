@@ -29,9 +29,9 @@ single place that used to render `ChatThread` (`app/page.tsx`) now renders
 
 - `default` → `components/chat-thread.tsx` `ChatThread` (unchanged, imported
   directly so its component identity is preserved),
-- `beui` → a `next/dynamic(..., { ssr: false })` loadable. Until Task 2 this
-  resolves to `components/skins/beui/thread.tsx`, a placeholder that renders
-  the default thread under `data-testid="beui-skin-placeholder"`.
+- `beui` → a `next/dynamic(..., { ssr: false })` loadable resolving to
+  `components/skins/beui/thread.tsx`, the real beUI-based skin (see the
+  vendored inventory below). The Task 1 placeholder marker is gone.
 
 The dynamic import is why the default path's first-load budget does not pay for
 a non-default skin. Verify with:
@@ -90,6 +90,56 @@ A skin changes presentation only. It must:
 4. Keep the tests in `lib/__tests__/skins.test.ts` green — in particular the
    identity assertion that `SKINS.default.Thread === ChatThread`.
 
-Task 2 adds `components/skins/beui/` for real: the same props as `ChatThread`,
-the `data-testid` hooks above, no network calls, and it removes the
-`beui-skin-placeholder` marker from the current placeholder module.
+Task 2 added `components/skins/beui/` for real: the same props as `ChatThread`,
+the `data-testid` hooks above, no network calls, and it removed the
+`beui-skin-placeholder` marker.
+
+## beui skin — vendored inventory
+
+The vendored sources live under `components/skins/beui/vendor/` and keep the
+upstream MIT notice (`vendor/LICENSE`). Import paths were rewritten to that
+tree; `vendor/lib/utils.ts` re-exports this app's existing `cn` drop-in (the
+`cn` package is clsx + tailwind-merge), so `clsx` and `tailwind-merge` are not
+installed separately. The registry bundles share a helper graph, so the union
+of all eight slugs is vendored once (67 files).
+
+Installed slugs → primary files:
+
+| slug | vendored component |
+| --- | --- |
+| `message-bubble` | `components/agents/message-bubble.tsx` |
+| `message-scroller` | `components/agents/message-scroller.tsx` |
+| `prompt-input` | `components/agents/prompt-input.tsx` |
+| `streaming-response` | `components/agents/streaming-response.tsx` |
+| `tool-result` | `components/agents/tool-result.tsx` |
+| `file-diff` | `components/agents/file-diff.tsx` |
+| `agent-activity` | `components/agents/agent-activity/{index,activity-row,messages,types}` |
+| `todo-list` | `components/agents/todo-list.tsx` |
+
+Shared helpers vendored once (the rest of the 67-file union):
+
+- `components/agents/`: `agent-code`, `agent-disclosure`, `citations`,
+  `clip-resize-frame`, `icon-swap`, `loading-states/*`, `message-context`.
+- `components/motion/`: `action-swap`, `action-swap-roll`, `button/*`,
+  `dropdown-menu*`, `magnetic`, `menu/*`, `popover-position`, `preview-rail`,
+  `text-shimmer`, `tooltip*`.
+- `lib/`: `audio-context`, `ease`, `favicon`, `hooks/*`, `i18n`, `layers`,
+  `merge-refs`, `presence-gate`, `sound`, `sounds/*`, `text-shimmer`, `touch`,
+  `utils` (re-exported `cn`).
+
+Dependencies added for the vendored files (all recorded in `package.json`):
+
+- `motion` — every beUI animation/primitive imports `motion/react`.
+- `@floating-ui/dom` — the vendored tooltip/positioner graph.
+- `shiki` — the vendored `agent-code` highlighter for `file-diff`/`tool-result`
+  (it was already present transitively via `@streamdown/code`; it is now a
+  direct dependency).
+
+The vendored tree is excluded from ESLint because its upstream React refs
+predate this repo's React Compiler rules; the skin itself
+(`components/skins/beui/thread.tsx`) is linted normally.
+
+The composer remains the shell-owned `components/composer.tsx`: the registry
+seam only replaces the thread slot, and `app/page.tsx` owns `onSend`/`onStop`.
+`prompt-input` is vendored for the same beUI surface, but the skin never
+mounts a second composer or touches the network.
