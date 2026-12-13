@@ -28,6 +28,8 @@ zerops:
         # runtime env leaves it `undefined` in the browser (the "open in Telegram"
         # button silently disappears) and no restart can fix that. Change this line
         # when the deployment's bot changes, then redeploy.
+        NEXT_PUBLIC_UI_SKIN: "beui"
+        NEXT_PUBLIC_SKIN_PREVIEW: "1"
         NEXT_PUBLIC_BOT_URL: https://t.me/DemoStarTest_Bot
     run:
       base: nodejs@24
