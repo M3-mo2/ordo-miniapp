@@ -173,9 +173,9 @@ describe("ToolFileCard", () => {
     expect(rendered.at(-1)).toBe("line 30");
   });
 
-  it("stays open when the file finishes writing", () => {
-    // Settling never folds the card on its own: the finished card stays open
-    // (only a user click folds it), so the body does not snap shut.
+  it("keeps the check's pause before the settled fold", () => {
+    // The check lands first: the finished card is still open on that frame,
+    // and only after the 600 ms pause does the body fold.
     const { rerender } = render(
       <ToolFileCard filename="main.py" code="x = 1" language="python" active />,
     );
@@ -208,15 +208,15 @@ describe("ToolFileCard", () => {
     expect(screen.getByRole("button", { expanded: true })).toBeInTheDocument();
   });
 
-  it("starts a history card open and folds it on click", async () => {
+  it("starts a history card folded and toggles it on click", async () => {
     const user = userEvent.setup();
     render(<ToolFileCard display={create} code={create.content} language="python" />);
 
-    const trigger = screen.getByRole("button", { expanded: true });
-    await user.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    const trigger = screen.getByRole("button", { expanded: false });
     await user.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
 
   it("suppresses the entrance animation on a handed-over card", () => {

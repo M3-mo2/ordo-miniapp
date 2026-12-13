@@ -5,7 +5,7 @@ import { ToolFileCard } from "@/components/tool-file-card";
 import type { ToolDisplay } from "@/lib/types";
 
 // components/tool-file-card.tsx — the card must move calmly:
-//   1. a settled card stays open; only the user folds it;
+//   1. a history card starts folded; a click opens and closes it;
 //   2. the body is one measured height (`data-animated-height` + a height
 //      transition), never a grid-track snap;
 //   3. reduced motion makes the height change instant;
@@ -34,29 +34,34 @@ function body(): HTMLElement | null {
 }
 
 describe("calm file card motion", () => {
-  it("keeps a settled card open until the user folds it", () => {
+  it("starts a history card folded and opens it on click", () => {
     render(<ToolFileCard display={create} code={create.content} language="python" />);
 
-    // Open by default — settling must not fold the card on its own.
-    const trigger = screen.getByRole("button", { expanded: true });
+    // A card mounted already settled starts folded, at once.
+    const trigger = screen.getByRole("button", { expanded: false });
     const panel = body();
     expect(panel).not.toBeNull();
-    expect(panel).not.toHaveAttribute("aria-hidden", "true");
-
-    // Only an explicit user click folds it.
-    fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(panel).toHaveAttribute("aria-hidden", "true");
+
+    // A user click reopens it.
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(panel).not.toHaveAttribute("aria-hidden", "true");
   });
 
   it("animates one measured height instead of a grid-row track", () => {
-    render(<ToolFileCard display={create} code={create.content} language="python" />);
+    const view = render(
+      <ToolFileCard filename="main.py" code={"x = 1\n"} language="python" active />,
+    );
+    view.rerender(
+      <ToolFileCard display={create} code={create.content} language="python" />,
+    );
 
     const panel = body();
     expect(panel).not.toBeNull();
     expect(panel?.getAttribute("data-animated-height")).not.toBeNull();
     expect(panel?.style.transition).toContain("height");
-    expect(panel?.style.transition).toContain("220ms");
+    expect(panel?.style.transition).toContain("280ms");
 
     // The old `0fr ↔ 1fr` settle path is gone.
     expect(document.body.innerHTML).not.toContain("grid-rows-[0fr]");

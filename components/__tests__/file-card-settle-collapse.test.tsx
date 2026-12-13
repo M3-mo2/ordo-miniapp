@@ -1,0 +1,154 @@
+import { readFileSync } from "node:fs";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { preloadMarkdownRenderer } from "@/components/ai-elements/message";
+import { ToolFileCard } from "@/components/tool-file-card";
+import type { ToolDisplayCreate } from "@/lib/types";
+
+// components/tool-file-card.tsx — the settled auto-fold, restored on top of the
+// measured-height animator:
+//   1. the check lands, then after 600 ms the body folds to zero (280 ms);
+//   2. the fold goes through `data-animated-height`, never a grid track;
+//   3. a click during the delay cancels it and leaves the card open;
+//   4. a history card mounts already folded, with no first-frame transition;
+//   5. reduced motion folds at once, with no height transition.
+
+beforeAll(async () => {
+  await preloadMarkdownRenderer();
+});
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const create: ToolDisplayCreate = {
+  action: "create",
+  filename: "main.py",
+  language: "python",
+  content: "def add(a, b):\n    return a + b\n",
+  chars: 34,
+  lines: 2,
+  truncated: false,
+};
+
+function body(): HTMLElement | null {
+  return document.querySelector("[data-animated-height]");
+}
+
+function advance(ms: number) {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+function renderWritingThenSettle() {
+  const view = render(
+    <ToolFileCard filename="main.py" code={"x = 1\n"} language="python" active />,
+  );
+  const trigger = screen.getByRole("button", { expanded: true });
+  view.rerender(
+    <ToolFileCard display={create} code={create.content} language="python" />,
+  );
+  return { ...view, trigger };
+}
+
+describe("settled file card auto-collapse", () => {
+  it("waits 600 ms after the check, then folds the body to zero", () => {
+    const { trigger } = renderWritingThenSettle();
+
+    // The check is up, but the card is still open a third of a second later.
+    advance(300);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(body()).not.toHaveAttribute("aria-hidden", "true");
+
+    // After the 600 ms pause the fold has run its 280 ms and the card rests
+    // folded.
+    advance(600);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(body()).toHaveAttribute("aria-hidden", "true");
+    expect(body()?.style.height).toBe("0px");
+  });
+
+  it("folds through the measured-height animator, not a grid track", () => {
+    renderWritingThenSettle();
+
+    const panel = body();
+    expect(panel).not.toBeNull();
+    expect(panel?.getAttribute("data-animated-height")).not.toBeNull();
+    expect(panel?.style.transition).toContain("height");
+    expect(panel?.style.transition).toContain("280ms");
+    expect(panel?.style.transition).toContain("cubic-bezier(0.4, 0, 0.2, 1)");
+
+    // No disclosure track remains, in the DOM or in the source.
+    expect(document.body.innerHTML).not.toContain("grid-rows-[0fr]");
+    const source = readFileSync("components/tool-file-card.tsx", "utf8");
+    expect(source).not.toContain("grid-rows-[0fr]");
+    expect(source).not.toContain("grid-rows-[1fr]");
+  });
+
+  it("cancels the pending fold when the user clicks during the delay", () => {
+    const { trigger } = renderWritingThenSettle();
+
+    advance(300);
+    fireEvent.click(trigger);
+    advance(900);
+
+    // The click means "keep it open": no fold, and no timer still waiting.
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(body()).not.toHaveAttribute("aria-hidden", "true");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("renders a history card folded at once, with no first-frame transition", () => {
+    render(<ToolFileCard display={create} code={create.content} language="python" />);
+
+    const trigger = screen.getByRole("button", { expanded: false });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(body()).toHaveAttribute("aria-hidden", "true");
+    expect(body()?.style.height).toBe("0px");
+    expect(body()?.style.transition).toBe("none");
+  });
+
+  it("folds immediately under prefers-reduced-motion: reduce", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      const view = render(
+        <ToolFileCard filename="main.py" code={"x = 1\n"} language="python" active />,
+      );
+      // Let the reduced-motion preference land before the card settles.
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const trigger = screen.getByRole("button", { expanded: true });
+
+      view.rerender(
+        <ToolFileCard display={create} code={create.content} language="python" />,
+      );
+      advance(0);
+
+      // No 600 ms wait: folded in the same tick, and no height transition.
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(body()).toHaveAttribute("aria-hidden", "true");
+      expect(body()?.style.transition).toBe("none");
+      expect(body()?.style.height).toBe("0px");
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+});

@@ -19,9 +19,10 @@
 // scroll container fought the outer conversation's stick-to-bottom.
 //
 // The instant the tool settles the icon settles to white and a green check
-// crossfades in. The body stays open — settling never folds the card — and
-// swaps to the full highlighted Streamdown body. The header is the only way to
-// fold it, and that fold animates from the body's measured height to zero.
+// crossfades in. A short pause later the body folds away through the measured
+// height animator and the card rests as a compact header. A click during that
+// pause (or the fold) cancels it and leaves the card open; a history card that
+// mounts already settled starts folded, with no transition.
 //
 // It is purely presentational: no state, no fetching. The only local state is
 // the disclosure (open/closed) and the brief "copied" flash on the copy button.
@@ -178,6 +179,9 @@ type ToolFileCardProps = {
 /** How long the "Copied" confirmation stays on the copy button. */
 const COPY_FLASH_MS = 1500;
 
+/** How long the finished check stays up before the body starts folding. */
+const SETTLE_FOLD_DELAY_MS = 600;
+
 export function ToolFileCard({
   display,
   filename,
@@ -198,10 +202,13 @@ export function ToolFileCard({
   // class: adding `animate-in` to an already-mounted element would replay the
   // slide. A card that takes over from a live card mounts with `entered={false}`.
   const [animateIn] = useState(entered);
-  // The disclosure is open by default — including when the file settles. Only
-  // an explicit header click folds it, and that fold animates from the body's
-  // measured height to zero (see `useAnimatedHeight`).
-  const [open, setOpen] = useState(true);
+  // A card mounted already settled (history) starts folded, at once and with
+  // no transition; a live card starts open and folds only after it settles.
+  const [open, setOpen] = useState(active);
+  // The pending auto-fold. A click while it is set cancels it (stay open).
+  const foldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeStartedAt = useRef<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null);
 
   // The settled display's action wins; before it exists the streaming tool name
   // (a live `read_file` has no code body, so it must not read as "Writing…").
@@ -246,11 +253,67 @@ export function ToolFileCard({
   // that would claim nothing was removed, so only the known side is shown.
   const showRemovedHalf = display !== undefined || removedLines > 0;
 
-  // The disclosure: open by default (active or settled) and folded only by the
-  // header toggle. A live card cannot be folded mid-write; a settled card can.
+  // The disclosure: open while writing, then folded by the settled auto-fold
+  // (or by the header toggle). A live card cannot be folded mid-write.
   const bodyVisible = hasBody && (active || open);
   const expandable = !active && hasBody;
-  const { containerRef, contentRef, style: heightStyle } = useAnimatedHeight(open);
+  const {
+    containerRef,
+    contentRef,
+    style: heightStyle,
+    reducedMotion,
+  } = useAnimatedHeight(open);
+
+  // Keep the reduced-motion read available to the transition effect without
+  // making a mid-delay preference change tear the pending fold down.
+  const reducedMotionRef = useRef(reducedMotion);
+  useEffect(() => {
+    reducedMotionRef.current = reducedMotion;
+  }, [reducedMotion]);
+
+  // On the active → settled transition, let the check land first and then fold
+  // the body through the animator. Under reduced motion the fold is instant.
+  // The same effect stamps the start time for the settled duration.
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && activeStartedAt.current === null) {
+      activeStartedAt.current = Date.now();
+    }
+    const settled = wasActive.current && !active && hasBody;
+    wasActive.current = active;
+    if (!settled) return;
+
+    if (activeStartedAt.current !== null) {
+      setElapsedMs(Date.now() - activeStartedAt.current);
+      activeStartedAt.current = null;
+    }
+    if (reducedMotionRef.current) {
+      setOpen(false);
+      return;
+    }
+
+    foldTimer.current = setTimeout(() => {
+      foldTimer.current = null;
+      setOpen(false);
+    }, SETTLE_FOLD_DELAY_MS);
+
+    return () => {
+      if (foldTimer.current !== null) {
+        clearTimeout(foldTimer.current);
+        foldTimer.current = null;
+      }
+    };
+  }, [active, hasBody]);
+
+  const toggle = useCallback(() => {
+    if (!expandable) return;
+    if (foldTimer.current !== null) {
+      clearTimeout(foldTimer.current);
+      foldTimer.current = null;
+      return;
+    }
+    setOpen((value) => !value);
+  }, [expandable]);
 
   // Only create/edit stream a live body; a read has none (no `tool_delta`), so
   // it goes straight to the settled body. On settle the live tail swaps to the
@@ -375,7 +438,7 @@ export function ToolFileCard({
 
         <button
           type="button"
-          onClick={() => expandable && setOpen((value) => !value)}
+          onClick={toggle}
           aria-expanded={bodyVisible}
           className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
         >
@@ -446,6 +509,12 @@ export function ToolFileCard({
           ) : null}
         </button>
 
+        {!active && elapsedMs !== null ? (
+          <span className="text-[11px] text-muted-foreground/60">
+            {Math.max(1, Math.round(elapsedMs / 1000))}s
+          </span>
+        ) : null}
+
         {/* The status icon lives in a fixed-size slot so active → settled never
             shifts the header; a quiet amber dot crossfades into the green check. */}
         <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">
@@ -468,7 +537,7 @@ export function ToolFileCard({
         <ChevronRight
           aria-hidden="true"
           className={cn(
-            "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-200",
+            "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-[280ms] ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none",
             bodyVisible && "rotate-90",
           )}
         />

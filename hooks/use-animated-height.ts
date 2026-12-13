@@ -10,8 +10,9 @@
 // step rather than a staircase.
 //
 // The first render has no measured height and is therefore sized by its
-// content (`height: auto`); the first measurement matches that same height, so
-// a card that mounts settled appears at its final height with no animation.
+// content (`height: auto`); the first measurement matches that same height.
+// A card that mounts already folded starts at `height: 0` with no transition,
+// then animates from `0` once its content height is known.
 
 import {
   useEffect,
@@ -22,9 +23,12 @@ import {
 } from "react";
 
 /** How long the height takes to settle. */
-const DURATION_MS = 220;
-/** A calm, decisive ease-out — quick but never abrupt. */
-const EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+const DURATION_MS = 280;
+/** The body's opacity is faster than the height, so a closing card never reads
+ * as an empty box collapsing. */
+const OPACITY_DURATION_MS = 140;
+/** A calm, decisive ease — the same curve the card has always folded with. */
+const EASING = "cubic-bezier(0.4, 0, 0.2, 1)";
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
 function readHeight(element: HTMLElement): number {
@@ -124,9 +128,12 @@ export function useAnimatedHeight(open: boolean): AnimatedHeight {
 
   const style: CSSProperties = {
     height: open ? (contentHeight ?? undefined) : 0,
+    opacity: open ? 1 : 0,
     overflow: "hidden",
-    transition: reducedMotion ? "none" : `height ${DURATION_MS}ms ${EASING}`,
-    willChange: "height",
+    transition:
+      reducedMotion || (!open && contentHeight === null)
+        ? "none"
+        : `height ${DURATION_MS}ms ${EASING}, opacity ${OPACITY_DURATION_MS}ms ease-out`,
   };
 
   return { containerRef, contentRef, style, reducedMotion };
