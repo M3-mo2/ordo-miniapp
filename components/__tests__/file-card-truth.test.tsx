@@ -127,6 +127,22 @@ describe("file card truth", () => {
     expect(screen.getByTestId("tool-file-lines")).toHaveTextContent("+2");
   });
 
+  it("never shows a −0 for an edit whose before-text has not arrived yet", () => {
+    // The wire truth: `LIVE_FIELDS` streams only `new_string` for `edit_file`, so
+    // `old_string` lands with the settled `tool_call`. Until then the counter must
+    // not claim that zero lines were removed.
+    let calls: LiveToolCall[] = [];
+    calls = applyToolCall(calls, 0, "edit_file", '{"filename":"app.py"');
+    calls = applyToolDelta(calls, 0, "edit_file", "new_string", "return a + b\n");
+    calls = applyToolDelta(calls, 0, "edit_file", "new_string", "print(b)\n");
+
+    render(<LiveToolCard tools={toLiveTools(calls)} />);
+
+    const counter = screen.getByTestId("tool-file-lines");
+    expect(counter).toHaveTextContent("+2");
+    expect(counter.textContent ?? "").not.toContain("−");
+  });
+
   it("queues every earlier running file above the newest live card", () => {
     let calls: LiveToolCall[] = [];
     calls = applyToolCall(calls, 0, "create_file", '{"filename":"a.py"');

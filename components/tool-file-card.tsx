@@ -193,6 +193,11 @@ export function ToolFileCard({
   const showCreateCounter =
     !isEdit && hasBody && (display === undefined || display.action === "create") && createLines > 0;
   const showEditCounter = isEdit && hasBody && (removedLines > 0 || addedLines > 0);
+  // The removed half is only known once the before-text exists. The server
+  // streams `new_string` alone for an edit (`LIVE_FIELDS` in ordo/llm/tool_args),
+  // so `old_string` reaches the card with the settled `tool_call`. A `−0` before
+  // that would claim nothing was removed, so only the known side is shown.
+  const showRemovedHalf = display !== undefined || removedLines > 0;
 
   // The disclosure. While writing the body is always shown; once settled it
   // follows the user's toggle if they made one, and otherwise folds shut (the
@@ -377,7 +382,10 @@ export function ToolFileCard({
               data-testid="tool-file-lines"
               className="shrink-0 font-mono text-[11px] font-medium tabular-nums"
             >
-              <span className="text-red-400">−{removedLines}</span>{" "}
+              {showRemovedHalf ? (
+                <span className="text-red-400">−{removedLines}</span>
+              ) : null}
+              {showRemovedHalf && addedLines > 0 ? " " : null}
               {addedLines > 0 ? (
                 <span className="text-emerald-400">+{addedLines}</span>
               ) : null}
