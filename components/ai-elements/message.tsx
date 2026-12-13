@@ -97,7 +97,7 @@ export const MessageContent = ({
 }: MessageContentProps) => (
   <div
     className={cn(
-      "is-user:dark relative flex w-fit max-w-full min-w-0 flex-col gap-2 text-base leading-relaxed",
+      "is-user:dark relative flex w-full max-w-full min-w-0 flex-col gap-2 text-base leading-relaxed",
       "group-[.is-user]:ml-auto group-[.is-user]:rounded-2xl group-[.is-user]:rounded-br-md group-[.is-user]:bg-zinc-800 group-[.is-user]:px-4 group-[.is-user]:py-2.5 group-[.is-user]:text-white",
       "group-[.is-assistant]:text-foreground",
       className,

@@ -99,7 +99,10 @@ export function AttachmentList({
   };
 
   return (
-    <div data-testid="attachment-list" className={className}>
+    <div
+      data-testid="attachment-list"
+      className={className ? `w-full min-w-0 ${className}` : "w-full min-w-0"}
+    >
       <ItemGroup aria-label="Files from this answer">
         {rows.map((file, index) => (
           // ItemGroup is role="list"; each row declares itself a listitem.
