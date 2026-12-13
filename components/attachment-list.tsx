@@ -38,17 +38,52 @@ type AttachmentListProps = {
   cid: string;
   /** The turn's produced files; an empty list renders nothing. */
   attachments: readonly Attachment[];
+  /**
+   * Individual produced files derived from the turn's tool displays. For a
+   * three-or-more-file turn the wire sends only the ZIP `attachment`, so these
+   * are what keep each file one tap away. They render before the ZIP.
+   */
+  files?: readonly Attachment[];
   className?: string;
 };
 
-export function AttachmentList({ cid, attachments, className }: AttachmentListProps) {
+/** The relative download route the token flow already serves. */
+function fileHref(cid: string, filename: string): string {
+  return `/api/conversations/${encodeURIComponent(cid)}/files/${encodeURIComponent(filename)}`;
+}
+
+export function AttachmentList({
+  cid,
+  attachments,
+  files,
+  className,
+}: AttachmentListProps) {
   // The filename currently downloading, so its row can show a spinner and its
   // button disables (one download at a time).
   const [busy, setBusy] = useState<string | null>(null);
   // The §3 code of the last failed download, shown as a soft inline note.
   const [failed, setFailed] = useState<string | null>(null);
 
-  if (attachments.length === 0) return null;
+  // Merge the derived individual files with the attachment frames: the frame's
+  // metadata wins, individual rows come first, and the ZIP is always last.
+  const merged = new Map<string, Attachment>();
+  for (const file of files ?? []) merged.set(file.filename, file);
+  for (const file of attachments) {
+    if (file.zipped) continue;
+    const existing = merged.get(file.filename);
+    const size = file.size ?? existing?.size;
+    merged.set(file.filename, {
+      ...existing,
+      ...file,
+      ...(size !== undefined ? { size } : {}),
+    });
+  }
+  const rows = [
+    ...merged.values(),
+    ...attachments.filter((file) => file.zipped),
+  ];
+
+  if (rows.length === 0) return null;
 
   const handleDownload = async (filename: string) => {
     if (busy) return;
@@ -66,10 +101,10 @@ export function AttachmentList({ cid, attachments, className }: AttachmentListPr
   return (
     <div data-testid="attachment-list" className={className}>
       <ItemGroup aria-label="Files from this answer">
-        {attachments.map((file) => (
+        {rows.map((file, index) => (
           // ItemGroup is role="list"; each row declares itself a listitem.
           <Item
-            key={file.filename}
+            key={`${file.filename}-${index}`}
             role="listitem"
             data-testid="attachment-row"
             variant="outline"
@@ -87,16 +122,25 @@ export function AttachmentList({ cid, attachments, className }: AttachmentListPr
             </ItemMedia>
             <ItemContent className="min-w-0">
               <ItemTitle className="max-w-full">
-                <span className="truncate" title={file.filename} dir="auto">
+                <a
+                  data-testid="attachment-link"
+                  href={fileHref(cid, file.filename)}
+                  download={file.filename}
+                  title={file.filename}
+                  className="block max-w-full truncate underline-offset-2 hover:underline"
+                  dir="auto"
+                >
                   {file.filename}
-                </span>
+                </a>
               </ItemTitle>
               <ItemDescription>
-                {attachmentSubtitle(
-                  file.size ?? 0,
-                  file.zipped ?? false,
-                  file.count ?? 1,
-                )}
+                {file.size === undefined
+                  ? "File"
+                  : attachmentSubtitle(
+                      file.size,
+                      file.zipped ?? false,
+                      file.count ?? 1,
+                    )}
               </ItemDescription>
             </ItemContent>
             <ItemActions>

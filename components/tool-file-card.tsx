@@ -26,13 +26,28 @@
 // It is purely presentational: no state, no fetching. The only local state is
 // the disclosure (open/closed) and the brief "copied" flash on the copy button.
 
-import { Check, ChevronRight, Copy, FileCode2, FilePen, FilePlus2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  FileCode2,
+  FilePen,
+  FilePlus2,
+  Maximize2,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { countLines, editDiffText, toCodeFence } from "@/lib/tool-display";
+import {
+  countLines,
+  editDiffText,
+  fileErrorSentence,
+  toCodeFence,
+} from "@/lib/tool-display";
 import type { ToolDisplay } from "@/lib/types";
 
 /** The glyph shown for a file tool, chosen by its action. */
@@ -60,6 +75,21 @@ type ToolFileCardProps = {
   filename?: string | null;
   /** The code / contents to render (settled text, or the live accumulated code). */
   code: string;
+  /** The live `edit_file` before-text written so far (docs §5 `old_string`). */
+  oldString?: string;
+  /** The live `edit_file` after-text written so far (docs §5 `new_string`). */
+  newString?: string;
+  /**
+   * The conversation the file belongs to, used to build the download/open link
+   * (`/api/conversations/{cid}/files/{filename}`). When absent the link is not
+   * rendered (a standalone preview has no route to point at).
+   */
+  conversationId?: string | null;
+  /**
+   * A failed file tool: the machine code the server sent and its raw text. The
+   * card leads with a human sentence and keeps the raw text in a disclosure.
+   */
+  error?: { code: string; details: string } | null;
   /** The Shiki/Streamdown language id for `code`. */
   language: string;
   /**
@@ -92,6 +122,10 @@ export function ToolFileCard({
   display,
   filename,
   code,
+  oldString,
+  newString,
+  conversationId,
+  error,
   language,
   action,
   active = false,
@@ -129,19 +163,36 @@ export function ToolFileCard({
   const name = display?.filename ?? filename ?? null;
   // The live placeholder, shown only while active and not yet named.
   const liveLabel = cardAction === "read" ? "Reading…" : "Writing…";
+  const isEdit = cardAction === "edit";
+  const liveOldString = oldString ?? "";
+  const liveNewString = newString ?? "";
+
+  // An edit is rendered as a diff in both phases: the streamed before/after
+  // fields stay apart (never concatenated), `old` lines first, then `new`.
+  const liveDiff = isEdit ? editDiffText(liveOldString, liveNewString) : code;
   const markdown =
     display?.action === "edit"
       ? toCodeFence(editDiffText(display.old_string, display.new_string), "diff")
       : toCodeFence(code, language);
   // A settled display always renders (its body may be empty, e.g. a no-op edit);
-  // the live card appears once at least one code fragment has arrived.
-  const hasBody = display !== undefined || code !== "";
+  // the live card appears once at least one fragment of it has arrived.
+  const hasBody =
+    display !== undefined || code !== "" || liveOldString !== "" || liveNewString !== "";
 
-  // The green `+N` counter: the settled create's authoritative line count, or
-  // the live code's own line count while it streams. A read is a passive view
-  // and an edit is already a `+`/`−` diff, so neither gets a `+N` chip.
-  const lines = display?.action === "create" ? display.lines : countLines(code);
-  const showCounter = hasBody && (display === undefined || display.action === "create");
+  // The create counter is the settled authoritative line count, or the live
+  // code's own count. An edit is counted per side (`−A +B`) so the header tells
+  // the truth before the tool finishes. Never show `+0` while text is arriving:
+  // the added half is shown only once a new line actually exists.
+  const createLines = display?.action === "create" ? display.lines : countLines(code);
+  const removedLines = countLines(
+    display?.action === "edit" ? display.old_string : liveOldString,
+  );
+  const addedLines = countLines(
+    display?.action === "edit" ? display.new_string : liveNewString,
+  );
+  const showCreateCounter =
+    !isEdit && hasBody && (display === undefined || display.action === "create") && createLines > 0;
+  const showEditCounter = isEdit && hasBody && (removedLines > 0 || addedLines > 0);
 
   // The disclosure. While writing the body is always shown; once settled it
   // follows the user's toggle if they made one, and otherwise folds shut (the
@@ -170,9 +221,25 @@ export function ToolFileCard({
   // never churns against a moving inner window. The window is bottom-anchored
   // (see the CSS), so the newest — not the oldest — lines are the ones in view.
   const liveCode =
-    code.split("\n").length > LIVE_TAIL_LINES
-      ? code.split("\n").slice(-LIVE_TAIL_LINES).join("\n")
+    liveDiff.split("\n").length > LIVE_TAIL_LINES
+      ? liveDiff.split("\n").slice(-LIVE_TAIL_LINES).join("\n")
+      : liveDiff;
+
+  // What Copy puts on the clipboard: the file's text. For an edit that is the
+  // new text (the file after the change), never the removed side.
+  const copyText = display
+    ? display.action === "edit"
+      ? display.new_string
+      : display.content
+    : isEdit
+      ? liveNewString
       : code;
+  // The relative download route the token flow already serves. It is a plain
+  // `<a href>`: opening it never POSTs and never starts a second turn.
+  const downloadHref =
+    !active && conversationId && name
+      ? `/api/conversations/${encodeURIComponent(conversationId)}/files/${encodeURIComponent(name)}`
+      : null;
 
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -184,14 +251,64 @@ export function ToolFileCard({
   );
   const handleCopy = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(code);
+      await navigator.clipboard.writeText(copyText);
       setCopied(true);
       if (copyTimer.current) clearTimeout(copyTimer.current);
       copyTimer.current = setTimeout(() => setCopied(false), COPY_FLASH_MS);
     } catch {
       setCopied(false);
     }
-  }, [code]);
+  }, [copyText]);
+
+  if (error) {
+    return (
+      <div
+        data-testid="tool-file-card"
+        data-action={cardAction ?? "write"}
+        data-state="error"
+        data-error-code={error.code}
+        className={cn(
+          "flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-card",
+          animateIn &&
+            "fade-in slide-in-from-bottom-1 animate-in fill-mode-both duration-300 motion-reduce:animate-none",
+          className,
+        )}
+      >
+        <div className="flex flex-col gap-2 px-3 py-2">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle
+              className="size-4 shrink-0 text-amber-500"
+              aria-hidden="true"
+            />
+            <span
+              data-testid="tool-file-name"
+              dir="ltr"
+              className="truncate font-mono text-[13px] text-foreground"
+            >
+              {name ?? "File tool"}
+            </span>
+            <span
+              data-testid="tool-file-error"
+              className="min-w-0 flex-1 text-[12px] text-muted-foreground"
+            >
+              {fileErrorSentence(error.code)}
+            </span>
+          </div>
+          <details data-testid="tool-file-error-details" className="min-w-0">
+            <summary className="cursor-pointer text-[11px] text-muted-foreground/70">
+              Details
+            </summary>
+            <pre
+              dir="ltr"
+              className="mt-1 max-w-full overflow-hidden whitespace-pre-wrap break-words font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]"
+            >
+              {error.details}
+            </pre>
+          </details>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -244,13 +361,26 @@ export function ToolFileCard({
               {liveLabel}
             </span>
           )}
-          {/* The green `+N` line counter, shown once there is anything to count. */}
-          {showCounter && lines > 0 ? (
+          {/* The counter tells the truth while streaming: create_file shows
+              `+N` lines; an edit shows lines removed/added so far (`−A +B`),
+              never a premature `+0`. */}
+          {showCreateCounter ? (
             <span
               data-testid="tool-file-lines"
               className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-emerald-400"
             >
-              +{lines}
+              +{createLines}
+            </span>
+          ) : null}
+          {showEditCounter ? (
+            <span
+              data-testid="tool-file-lines"
+              className="shrink-0 font-mono text-[11px] font-medium tabular-nums"
+            >
+              <span className="text-red-400">−{removedLines}</span>{" "}
+              {addedLines > 0 ? (
+                <span className="text-emerald-400">+{addedLines}</span>
+              ) : null}
             </span>
           ) : null}
         </button>
@@ -285,6 +415,24 @@ export function ToolFileCard({
               <Copy aria-hidden="true" />
             )}
           </Button>
+        ) : null}
+        {downloadHref ? (
+          <a
+            href={downloadHref}
+            aria-label={`Open ${name}`}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ExternalLink className="size-3.5" aria-hidden="true" />
+          </a>
+        ) : null}
+        {downloadHref && display?.truncated ? (
+          <a
+            href={downloadHref}
+            aria-label="Show full file"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Maximize2 className="size-3.5" aria-hidden="true" />
+          </a>
         ) : null}
       </div>
 

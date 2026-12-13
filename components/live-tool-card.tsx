@@ -23,11 +23,25 @@
 // tools, so a turn without tool calls (or after the settled cards take over) is
 // visually unchanged.
 
-import { FolderTree, Search, Sparkles, Wrench } from "lucide-react";
+import {
+  FileCode2,
+  FilePen,
+  FilePlus2,
+  FolderTree,
+  Search,
+  Sparkles,
+  Wrench,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "cn";
 import { ToolFileCard } from "@/components/tool-file-card";
-import { isFileToolCall, liveToolAction, liveVerb, type LiveTool } from "@/lib/live-tools";
+import {
+  isFileToolCall,
+  liveToolAction,
+  liveVerb,
+  type LiveTool,
+  type LiveToolAction,
+} from "@/lib/live-tools";
 import { languageFromFilename } from "@/lib/tool-display";
 
 /** The glyph shown beside each generic live tool's present-tense verb. */
@@ -37,6 +51,18 @@ const TOOL_ICON: Record<string, LucideIcon> = {
   grep: Search,
   web_search: Search,
 };
+
+/** The glyph shown on a queued (not-yet-active) file row. */
+const FILE_ICON: Record<LiveToolAction, LucideIcon> = {
+  create: FilePlus2,
+  edit: FilePen,
+  read: FileCode2,
+};
+
+function fileIconFor(tool: LiveTool): LucideIcon {
+  const action = liveToolAction(tool);
+  return action ? FILE_ICON[action] : Wrench;
+}
 
 function iconFor(name: string): LucideIcon {
   return Object.hasOwn(TOOL_ICON, name) ? TOOL_ICON[name] : Wrench;
@@ -76,16 +102,14 @@ export function LiveToolCard({ tools, activeTool, className }: LiveToolCardProps
   // running (they rest); otherwise the newest file tool writes.
   const ownsActive = activeTool !== undefined;
 
-  // The wire may stream several create/edit file tools concurrently, but the
-  // presentation must read sequentially: only the LAST one writes; every earlier
-  // one rests as a settled-looking card (no running state, no pulse). Without
-  // this the thread showed two (or more) cards "writing" at once. A read is NOT
-  // part of this rule: it has no body to write and must always run until its own
-  // section lands, so it never shows a premature green check.
+  // The newest file tool is the one live card. Every other running file is a
+  // compact queued row above it (never a fake "done" card), so a parallel round
+  // shows every file that is still in flight. When the caller owns the active
+  // card, it is skipped here and every other file is queued beneath its card.
   let activeFileIndex = -1;
   if (!ownsActive) {
     tools.forEach((tool, index) => {
-      if (isFileToolCall(tool) && liveToolAction(tool) !== "read") activeFileIndex = index;
+      if (isFileToolCall(tool)) activeFileIndex = index;
     });
   }
 
@@ -102,22 +126,51 @@ export function LiveToolCard({ tools, activeTool, className }: LiveToolCardProps
       className={cn("flex w-full flex-col gap-1.5", className)}
     >
       {tools.map((tool, index) => {
-        // A file call streams its code live as a file card, from the first
-        // moment (the name glows while the code is still being written). An
-        // unnamed call renders the placeholder card ("Writing…") until its name
-        // and filename resolve.
+        // A file call streams its code live as a file card once it is the newest
+        // file tool. An earlier concurrent file stays visible as a compact
+        // "queued" row (name + icon, no code body); nothing disappears while it
+        // is running. An unnamed call renders the placeholder card ("Writing…")
+        // until its name and filename resolve.
         if (isFileToolCall(tool)) {
           // The caller renders this one in a block instead (see `activeTool`).
           if (ownsActive && activeTool === tool) return null;
-          const active = liveToolAction(tool) === "read" ? true : index === activeFileIndex;
+          const active = !ownsActive && index === activeFileIndex;
+          if (!active) {
+            const QueueIcon = fileIconFor(tool);
+            return (
+              <div
+                key={tool.index}
+                data-testid="tool-file-queued"
+                data-state="running"
+                className="text-muted-foreground flex items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-[13px]"
+              >
+                <QueueIcon
+                  className="size-3.5 shrink-0 animate-pulse text-primary"
+                  aria-hidden="true"
+                />
+                <span
+                  data-testid="tool-file-queued-name"
+                  dir="ltr"
+                  className="min-w-0 truncate font-mono text-[12px]"
+                >
+                  {tool.filename ?? liveVerb(tool.name)}
+                </span>
+                <span className="bg-foreground/[0.06] text-foreground/60 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] uppercase tracking-wide">
+                  queued
+                </span>
+              </div>
+            );
+          }
           return (
             <ToolFileCard
               key={tool.index}
               filename={tool.filename}
               code={tool.code}
+              oldString={tool.oldString}
+              newString={tool.newString}
               language={languageFromFilename(tool.filename)}
               action={liveToolAction(tool)}
-              active={active}
+              active
             />
           );
         }

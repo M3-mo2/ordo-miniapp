@@ -48,7 +48,13 @@ import { SessionTimeline } from "@/components/session-timeline";
 import { ThinkingPanel } from "@/components/thinking-panel";
 import { ToolFileCard } from "@/components/tool-file-card";
 import { TypingIndicator } from "@/components/typing-indicator";
-import { isFileToolCall, liveToolAction, type LiveTool } from "@/lib/live-tools";
+import { producedFilesFromTools } from "@/lib/attachments";
+import {
+  fileToolAction,
+  isFileToolCall,
+  liveToolAction,
+  type LiveTool,
+} from "@/lib/live-tools";
 import { languageFromFilename } from "@/lib/tool-display";
 import { toTimelineBlocks } from "@/lib/tool-timeline";
 import type { ChatMessage, ToolResult } from "@/lib/types";
@@ -165,11 +171,13 @@ function AssistantReply({
   tools,
   liveTools,
   streaming,
+  conversationId,
 }: {
   content: string;
   tools?: ToolResult[];
   liveTools?: readonly LiveTool[];
   streaming: boolean;
+  conversationId?: string | null;
 }) {
   const blocks = useMemo(
     () => toTimelineBlocks(content, tools, { streaming }),
@@ -252,6 +260,25 @@ function AssistantReply({
             display={display}
             code={display.action === "edit" ? "" : display.content}
             language={display.language}
+            conversationId={conversationId}
+          />
+        ),
+        running: false,
+      });
+      return;
+    }
+    if (block.type === "toolFileError") {
+      const key = `file:${fileOrdinal++}`;
+      items.push({
+        key,
+        node: (
+          <ToolFileCard
+            filename={block.filename}
+            code=""
+            language="text"
+            action={fileToolAction(block.name)}
+            conversationId={conversationId}
+            error={{ code: block.code, details: block.details }}
           />
         ),
         running: false,
@@ -294,8 +321,11 @@ function AssistantReply({
         <ToolFileCard
           filename={active.filename}
           code={active.code}
+          oldString={active.oldString}
+          newString={active.newString}
           language={languageFromFilename(active.filename)}
           action={liveToolAction(active)}
+          conversationId={conversationId}
           active
           entered={false}
         />
@@ -423,6 +453,7 @@ const MessageRow = memo(function MessageRow({
               tools={message.tools}
               liveTools={isLast ? liveTools : undefined}
               streaming={isMessageStreaming}
+              conversationId={conversationId}
             />
           )}
         </MessageContent>
@@ -431,6 +462,7 @@ const MessageRow = memo(function MessageRow({
         <AttachmentList
           cid={conversationId}
           attachments={message.attachments}
+          files={producedFilesFromTools(message.tools)}
           className={isUser ? "mt-1 ml-auto" : "mt-1"}
         />
       ) : (

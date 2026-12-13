@@ -37,6 +37,8 @@ export type MessageSegment =
 export type SettledToolResult = {
   name: string;
   display?: import("@/lib/types").ToolDisplay;
+  /** A failed file tool's machine code, when the wire carried one. */
+  error?: string;
 };
 
 /**

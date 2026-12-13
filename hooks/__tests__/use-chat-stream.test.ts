@@ -1575,8 +1575,12 @@ describe("useChatStream — live tool card lifecycle (reported create_file wall)
       }
     }
 
+    // The newest file owns the one live card; the others wait as queued rows.
     await waitFor(() =>
-      expect(screen.getAllByTestId("tool-file-card")).toHaveLength(FILES.length),
+      expect(screen.getAllByTestId("tool-file-card")).toHaveLength(1),
+    );
+    expect(screen.getAllByTestId("tool-file-queued")).toHaveLength(
+      FILES.length - 1,
     );
     return { hanging, get };
   }
@@ -1588,12 +1592,19 @@ describe("useChatStream — live tool card lifecycle (reported create_file wall)
       await act(async () => {
         hanging.push(frame("delta", { t: toolSectionFor(file) }));
       });
-      // Only the file whose settled section just arrived leaves the live card.
-      await waitFor(() =>
+      // The newest remaining file owns the live card; every other running file
+      // waits as a queued row. (These sections carry no `display`, so they
+      // settle into the generic timeline rather than a file card.)
+      const settled = index + 1;
+      const remaining = FILES.length - settled;
+      await waitFor(() => {
         expect(screen.queryAllByTestId("tool-file-card")).toHaveLength(
-          FILES.length - index - 1,
-        ),
-      );
+          remaining > 0 ? 1 : 0,
+        );
+        expect(screen.queryAllByTestId("tool-file-queued")).toHaveLength(
+          remaining > 0 ? remaining - 1 : 0,
+        );
+      });
     }
 
     expect(screen.queryByTestId("live-tool-card")).not.toBeInTheDocument();

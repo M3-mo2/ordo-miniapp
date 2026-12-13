@@ -50,6 +50,21 @@ function asBoolean(value: unknown): boolean {
 }
 
 /**
+ * A failed file tool's machine code from a `tool_result` payload. The wire has
+ * carried it as a plain `error` string (and, defensively, as `{ code }` or the
+ * aliases below); an absent value means a normal result.
+ */
+function toToolErrorCode(payload: Record<string, unknown>): string | undefined {
+  const raw = payload.error ?? payload.code ?? payload.error_code;
+  if (typeof raw === "string" && raw !== "") return raw;
+  if (typeof raw === "object" && raw !== null) {
+    const code = (raw as Record<string, unknown>).code;
+    if (typeof code === "string" && code !== "") return code;
+  }
+  return undefined;
+}
+
+/**
  * Coerces a `tool_result.display` payload into a `ToolDisplay` (docs §5
  * "Structured tool results"). Missing fields default rather than throwing,
  * matching the other events. An unknown/absent `action` (or a missing object)
@@ -161,15 +176,20 @@ function toStreamEvent(
         f: typeof payload.f === "string" ? payload.f : "",
         t: typeof payload.t === "string" ? payload.t : "",
       };
-    case "tool_result":
+    case "tool_result": {
       // docs §5 "Structured tool results": the settled rich card, emitted just
-      // before the result's `## Tool:` section. `display` may be absent.
+      // before the result's `## Tool:` section. `display` may be absent (a
+      // non-file tool, a skipped call, or a failure); a failure's machine code
+      // rides along so the card can lead with a human sentence.
+      const error = toToolErrorCode(payload);
       return {
         type: "tool_result",
         i: typeof payload.i === "number" ? payload.i : 0,
         name: typeof payload.name === "string" ? payload.name : "",
         display: toToolDisplay(payload.display),
+        ...(error ? { error } : {}),
       };
+    }
     case "delta":
       return { type: "delta", t: typeof payload.t === "string" ? payload.t : "" };
     case "status":

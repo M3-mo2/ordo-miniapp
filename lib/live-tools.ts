@@ -31,11 +31,20 @@ export type LiveToolCall = {
   /** The accumulated raw JSON arguments string (fragments concatenated). */
   args: string;
   /**
-   * The decoded code as it is written, accumulated from `tool_delta` frames
-   * (docs §5 "Live tool calls"). Only `create_file`/`edit_file` emit those, so
-   * it stays `""` for other tools — and the card renders no code region then.
+   * The decoded `create_file` content as it is written. Kept as `code` for the
+   * existing card API; it is the same string as `content`.
    */
   code: string;
+  /**
+   * The decoded `create_file` content as it is written (`f="content"`).
+   * Accumulated separately from the edit fields so an edit can never blend its
+   * before/after text into one blob.
+   */
+  content?: string;
+  /** The decoded `edit_file` before-text as it is written (`f="old_string"`). */
+  oldString?: string;
+  /** The decoded `edit_file` after-text as it is written (`f="new_string"`). */
+  newString?: string;
   /**
    * True when this card's name is authoritative from a non-`tool_call` source
    * (a `tool_delta` or a `status` seed). `tool_call` name fragments are then
@@ -56,6 +65,12 @@ export type LiveTool = {
   filename: string | null;
   /** The decoded code written so far, or `""` when there is none. */
   code: string;
+  /**
+   * The decoded `edit_file` before/after text streamed so far. Present only for
+   * an edit; a create keeps its whole body in `code` (the `content` field).
+   */
+  oldString?: string;
+  newString?: string;
   /**
    * Whether this call should render as a file card. `true` for a known file
    * tool, and also for an **unnamed** call whose streamed args already carry a
@@ -176,7 +191,19 @@ export function applyToolCall(
 ): LiveToolCall[] {
   const at = calls.findIndex((call) => call.index === index);
   if (at === -1) {
-    return [...calls, { index, name, args, code: "", seeded: false }];
+    return [
+      ...calls,
+      {
+        index,
+        name,
+        args,
+        code: "",
+        content: "",
+        oldString: "",
+        newString: "",
+        seeded: false,
+      },
+    ];
   }
   const existing = calls[at];
   const next = calls.slice();
@@ -192,12 +219,23 @@ export function applyToolCall(
 
 /**
  * Applies one `tool_delta` fragment to the running list, returning a new list
- * (never mutating the input). docs §5 "Live tool calls": `t` is the already
- * decoded text of a file tool's argument, so it is simply concatenated onto the
- * call's `code` (never JSON-parsed). A fragment whose `index` has no card yet
- * (e.g. a `tool_delta` that arrives before its `tool_call`) still creates one, so
- * the code is never dropped; such a card is marked `seeded` (its name is
- * authoritative) so a later `tool_call` name never doubles it.
+ * (never mutating the input). docs §5 "Live tool calls": `f` names the argument
+ * being streamed and `t` is its already-decoded text, so the fragment lands in
+ * the matching field (never JSON-parsed):
+ *
+ *   - `"content"` (create_file) → `content` (also mirrored into `code`);
+ *   - `"old_string"` (edit_file) → `oldString`;
+ *   - `"new_string"` (edit_file) → `newString`.
+ *
+ * Keeping the two edit fields apart is what lets the card render an honest diff
+ * while the tool writes; concatenating them into one blob showed the user a file
+ * that never existed. The legacy four-argument call (no `f`) is treated as
+ * `"content"`, so existing callers and hand-built fixtures keep working.
+ *
+ * A fragment whose `index` has no card yet (e.g. a `tool_delta` that arrives
+ * before its `tool_call`) still creates one, so the text is never dropped; such
+ * a card is marked `seeded` (its name is authoritative) so a later `tool_call`
+ * name never doubles it.
  *
  * The earliest `tool_delta` for a `create_file` arrives before the `tool_call`
  * that carries the name, so the card is created with the name `tool_delta`
@@ -208,20 +246,72 @@ export function applyToolDelta(
   calls: readonly LiveToolCall[],
   index: number,
   name: string,
-  text: string,
+  fieldOrText: string,
+  maybeText?: string,
 ): LiveToolCall[] {
+  // Five arguments is the wire shape (`f`, then `t`); four is the legacy
+  // text-only shape, which always meant create_file content. Accept the reverse
+  // five-argument order too (text, then field) when the argument names make the
+  // field unambiguous, so either caller spelling lands in the right place.
+  const KNOWN_FIELDS = new Set(["content", "old_string", "new_string"]);
+  let field: string;
+  let text: string;
+  if (maybeText === undefined) {
+    field = "content";
+    text = fieldOrText;
+  } else if (KNOWN_FIELDS.has(fieldOrText)) {
+    field = fieldOrText;
+    text = maybeText;
+  } else if (KNOWN_FIELDS.has(maybeText)) {
+    field = maybeText;
+    text = fieldOrText;
+  } else {
+    field = fieldOrText;
+    text = maybeText;
+  }
+
   const at = calls.findIndex((call) => call.index === index);
   if (at === -1) {
-    return [...calls, { index, name, args: "", code: text, seeded: name !== "" }];
+    const base: LiveToolCall = {
+      index,
+      name,
+      args: "",
+      code: "",
+      content: "",
+      oldString: "",
+      newString: "",
+      seeded: name !== "",
+    };
+    if (field === "old_string") base.oldString = text;
+    else if (field === "new_string") base.newString = text;
+    else {
+      base.content = text;
+      base.code = text;
+    }
+    return [...calls, base];
   }
   const next = calls.slice();
   const existing = calls[at];
+  const content = existing.content ?? existing.code;
+  const oldString = existing.oldString ?? "";
+  const newString = existing.newString ?? "";
+
+  let nextContent = content;
+  let nextOld = oldString;
+  let nextNew = newString;
+  if (field === "old_string") nextOld += text;
+  else if (field === "new_string") nextNew += text;
+  else nextContent += text;
+
   // The card's own name is kept whenever it has one; a `tool_delta` never
   // overwrites it with an empty or partial name. The decoded text always lands.
   next[at] = {
     ...existing,
     name: existing.name || name,
-    code: existing.code + text,
+    code: nextContent,
+    content: nextContent,
+    oldString: nextOld,
+    newString: nextNew,
   };
   return next;
 }
@@ -266,14 +356,24 @@ export function filenameFromPartialArgs(args: string): string | null {
 
 /** Derives the renderable tool list (name, best-effort filename, live code). */
 export function toLiveTools(calls: readonly LiveToolCall[]): LiveTool[] {
-  return calls.map((call) => ({
-    index: call.index,
-    name: call.name,
-    filename: filenameFromPartialArgs(call.args),
-    code: call.code,
-    isFile: isFileCall(call.name, call.args),
-    action: fileToolAction(call.name),
-  }));
+  return calls.map((call) => {
+    const tool: LiveTool = {
+      index: call.index,
+      name: call.name,
+      filename: filenameFromPartialArgs(call.args),
+      code: call.code,
+      isFile: isFileCall(call.name, call.args),
+      action: fileToolAction(call.name),
+    };
+    // Only an edit carries before/after text; a create keeps its body in `code`.
+    const oldString = call.oldString ?? "";
+    const newString = call.newString ?? "";
+    if (oldString !== "" || newString !== "") {
+      tool.oldString = oldString;
+      tool.newString = newString;
+    }
+    return tool;
+  });
 }
 
 /**
