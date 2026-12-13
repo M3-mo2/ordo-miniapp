@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { preloadMarkdownRenderer } from "@/components/ai-elements/message";
 import { ToolFileCard } from "@/components/tool-file-card";
@@ -41,20 +41,21 @@ describe("ToolFileCard", () => {
     expect(card.textContent).not.toContain("## Tool:");
   });
 
-  it("glows the filename while writing and settles it clear when done", () => {
+  it("glows the filename while writing and settles it clear when done", async () => {
     const { rerender } = render(
       <ToolFileCard filename="main.py" code="x = 1" language="python" active />,
     );
-    // While writing: the name shimmers (the "reloading" glow) and no check yet.
-    expect(screen.getByTestId("tool-file-name").className).toContain("shimmer");
-    expect(screen.queryByTestId("tool-file-check")).not.toBeInTheDocument();
+    // While writing: the name shimmers (the "reloading" glow) and the check is
+    // only a transparent layer waiting to crossfade in.
+    expect(screen.getByTestId("tool-file-name").querySelector(".shimmer")).not.toBeNull();
+    expect(screen.getByTestId("tool-file-check").getAttribute("class")).toContain("opacity-0");
 
     rerender(<ToolFileCard display={create} code={create.content} language="python" />);
-    // Once settled: solid white, no shimmer, with the check stamped in.
+    // Once settled: solid white, with the check crossfaded in.
     const name = screen.getByTestId("tool-file-name");
-    expect(name.className).not.toContain("shimmer");
-    expect(name.className).toContain("text-foreground");
-    expect(screen.getByTestId("tool-file-check")).toBeInTheDocument();
+    expect(name.querySelector(".tool-file-name-done")).not.toBeNull();
+    await waitFor(() => expect(name.querySelector(".shimmer")).toBeNull());
+    expect(screen.getByTestId("tool-file-check").getAttribute("class")).toContain("opacity-100");
   });
 
   it("counts the live code lines while writing", () => {
@@ -172,10 +173,9 @@ describe("ToolFileCard", () => {
     expect(rendered.at(-1)).toBe("line 30");
   });
 
-  it("folds the body automatically when the file finishes writing", () => {
-    // A card that takes over from its live card has its code open while writing;
-    // the instant it settles it folds shut on its own (even a single file), so
-    // the thread stays compact. The header stays a toggle to reopen it.
+  it("stays open when the file finishes writing", () => {
+    // Settling never folds the card on its own: the finished card stays open
+    // (only a user click folds it), so the body does not snap shut.
     const { rerender } = render(
       <ToolFileCard filename="main.py" code="x = 1" language="python" active />,
     );
@@ -183,50 +183,45 @@ describe("ToolFileCard", () => {
     expect(screen.getByTestId("tool-file-card").querySelector("pre")).not.toBeNull();
 
     rerender(<ToolFileCard display={create} code={create.content} language="python" />);
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    // The body's disclosure is hidden (collapsed to `grid-rows-[0fr]`).
-    expect(
-      screen.getByTestId("tool-file-card").querySelector('[aria-hidden="true"]'),
-    ).not.toBeNull();
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    const disclosure = screen
+      .getByTestId("tool-file-card")
+      .querySelector("[data-animated-height]");
+    expect(disclosure).not.toBeNull();
+    expect(disclosure).not.toHaveAttribute("aria-hidden", "true");
   });
 
-  it("keeps the live body mounted through the fold, then swaps it off-screen", () => {
-    // The collapse must animate from the height the card is actually showing. If
-    // the full highlighted body replaced the short live one on the SAME frame the
-    // fold started, the grid track would re-resolve against the taller body and
-    // the card would JUMP before shrinking. So the live body stays mounted until
-    // the `grid-template-rows` transition ends.
+  it("swaps the live tail for the highlighted body on settle", () => {
+    // The live tail is a bounded plain `<pre>`; once settled the full
+    // highlighted body takes over while the card stays open.
     const { rerender } = render(
       <ToolFileCard filename="main.py" code={"x = 1\ny = 2\n"} language="python" active />,
     );
-    expect(screen.getByTestId("tool-file-card").querySelector("pre[data-tool-code-live]")).not.toBeNull();
+    expect(
+      screen.getByTestId("tool-file-card").querySelector("pre[data-tool-code-live]"),
+    ).not.toBeNull();
 
-    // Settle: still the live body (fold in progress).
     rerender(<ToolFileCard display={create} code={create.content} language="python" />);
     const card = screen.getByTestId("tool-file-card");
-    const disclosure = card.querySelector(":scope > div[aria-hidden='true']") as HTMLElement;
-    expect(disclosure).not.toBeNull();
-    expect(disclosure.querySelector("pre[data-tool-code-live]")).not.toBeNull();
-    expect(disclosure.querySelector('[data-streamdown="code-block"]')).toBeNull();
-
-    // The fold finishes: now (and only now) the highlighted body takes over.
-    fireEvent.transitionEnd(disclosure, { propertyName: "grid-template-rows" });
-    expect(disclosure.querySelector("pre[data-tool-code-live]")).toBeNull();
-    expect(disclosure.querySelector('[data-streamdown="code-block"]')).not.toBeNull();
+    expect(card.querySelector("pre[data-tool-code-live]")).toBeNull();
+    expect(card.querySelector('[data-streamdown="code-block"]')).not.toBeNull();
+    expect(screen.getByRole("button", { expanded: true })).toBeInTheDocument();
   });
 
-  it("starts a history card folded and toggles it", async () => {
+  it("starts a history card open and folds it on click", async () => {
     const user = userEvent.setup();
     render(<ToolFileCard display={create} code={create.content} language="python" />);
 
-    const trigger = screen.getByRole("button", { expanded: false });
+    const trigger = screen.getByRole("button", { expanded: true });
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
     await user.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
   });
 
   it("suppresses the entrance animation on a handed-over card", () => {
     // A card that takes over from its live card mounts with `entered={false}`,
-    // so the 300ms slide never re-fires at the handover.
+    // so the 160ms entrance never re-fires at the handover.
     const handedOver = render(
       <ToolFileCard display={create} code={create.content} language="python" entered={false} />,
     );

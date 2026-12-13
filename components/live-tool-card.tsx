@@ -145,7 +145,7 @@ export function LiveToolCard({ tools, activeTool, className }: LiveToolCardProps
                 className="text-muted-foreground flex w-full min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-[13px]"
               >
                 <QueueIcon
-                  className="size-3.5 shrink-0 animate-pulse text-primary"
+                  className="size-3.5 shrink-0 animate-pulse text-primary motion-reduce:animate-none"
                   aria-hidden="true"
                 />
                 <span

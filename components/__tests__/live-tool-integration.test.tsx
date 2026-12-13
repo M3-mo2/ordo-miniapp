@@ -151,7 +151,7 @@ describe("live file card over a real SSE stream", () => {
     expect(streaming).toHaveAttribute("data-state", "running");
   });
 
-  it("folds the handed-over card shut once the file finishes", async () => {
+  it("keeps the handed-over card open once the file finishes", async () => {
     render(<Harness cid={CID} />);
     await act(async () => {
       screen.getByText("go").click();
@@ -192,12 +192,12 @@ describe("live file card over a real SSE stream", () => {
     });
 
     const settled = screen.queryAllByTestId("tool-file-card")[0];
-    // Same DOM node across the handover, now folded shut automatically.
+    // Same DOM node across the handover, still open: settling does not fold.
     expect(settled).toBe(live);
     expect(settled).toHaveAttribute("data-state", "done");
     expect(settled.querySelector("button[aria-expanded]")).toHaveAttribute(
       "aria-expanded",
-      "false",
+      "true",
     );
   });
 });

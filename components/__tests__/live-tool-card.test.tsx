@@ -28,7 +28,7 @@ describe("LiveToolCard", () => {
     const card = screen.getByTestId("tool-file-card");
     expect(card).toHaveAttribute("data-action", "create");
     expect(screen.getByTestId("tool-file-name")).toHaveTextContent("main.py");
-    expect(screen.getByTestId("tool-file-name").className).toContain("shimmer");
+    expect(screen.getByTestId("tool-file-name").querySelector(".shimmer")).not.toBeNull();
     expect(screen.queryByTestId("live-tool-row")).not.toBeInTheDocument();
   });
 
@@ -50,7 +50,7 @@ describe("LiveToolCard", () => {
     expect(screen.getByTestId("tool-file-name")).toHaveTextContent("main.py");
     expect(card.querySelector("pre")?.textContent).toContain("def add(a, b):");
     // A streaming card glows its name.
-    expect(screen.getByTestId("tool-file-name").className).toContain("shimmer");
+    expect(screen.getByTestId("tool-file-name").querySelector(".shimmer")).not.toBeNull();
   });
 
   it("keeps one active file card and queues the earlier running files", () => {
