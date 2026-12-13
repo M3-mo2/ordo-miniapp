@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
+import { cookies, headers } from "next/headers";
 import { Geist, IBM_Plex_Sans_Arabic } from "next/font/google";
 import Script from "next/script";
+import { Suspense, type ReactNode } from "react";
+import { SkinProvider } from "@/components/skins/skin-provider";
+import { resolveSkin } from "@/lib/skins";
 import "./globals.css";
 
 const geist = Geist({
@@ -22,6 +26,27 @@ export const metadata: Metadata = {
     "Ordo — a ChatGPT-style chat interface for the Ordo Telegram bot.",
 };
 
+/**
+ * Resolve the skin on the server. The cookie is httpOnly, so this is the only
+ * place that can read the QA preview switch; the build env is inlined at build
+ * time. Reading `cookies()` is request-time data, so the boundary is wrapped in
+ * `<Suspense>` below: the document shell still prerenders, while the skin (and
+ * the page it wraps) streams per request.
+ */
+async function ResolvedSkin({ children }: { children: ReactNode }) {
+  const [cookie, header] = await Promise.all([
+    cookies().then((store) => store.get("ordo_skin")?.value ?? null),
+    headers(),
+  ]);
+  const skin = resolveSkin({
+    env: process.env.NEXT_PUBLIC_UI_SKIN,
+    cookie,
+    query: header.get("x-ordo-skin-query"),
+    previewEnabled: process.env.NEXT_PUBLIC_SKIN_PREVIEW === "1",
+  });
+  return <SkinProvider skin={skin}>{children}</SkinProvider>;
+}
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
@@ -40,7 +65,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           src="https://telegram.org/js/telegram-web-app.js"
           strategy="beforeInteractive"
         />
-        {children}
+        <Suspense fallback={null}>
+          <ResolvedSkin>{children}</ResolvedSkin>
+        </Suspense>
       </body>
     </html>
   );

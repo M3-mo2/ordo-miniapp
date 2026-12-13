@@ -21,11 +21,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { BalanceWall } from "@/components/balance-wall";
-import { ChatThread } from "@/components/chat-thread";
 import { Composer } from "@/components/composer";
 import { GateScreen } from "@/components/gate-screen";
 import { OpenInTelegram } from "@/components/open-in-telegram";
 import { Sidebar } from "@/components/sidebar";
+import { SkinThread } from "@/components/skins/skin-thread";
 import { SwitchAccountDialog } from "@/components/switch-account-dialog";
 import { TopBar } from "@/components/top-bar";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -524,7 +524,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       />
 
       <div className="flex min-h-0 flex-1 flex-col">
-        <ChatThread
+        <SkinThread
           messages={chat.messages}
           conversationId={currentId}
           thinking={chat.thinking}
