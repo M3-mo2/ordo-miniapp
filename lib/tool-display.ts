@@ -108,6 +108,57 @@ export function readRangeLabel(display: ToolDisplayRead): string {
   return truncated ? `${label} · truncated` : label;
 }
 
+/**
+ * The short, human sentence for a failed file tool, keyed by the machine code
+ * the server sent alongside its result. The raw tool text stays available in
+ * the card's details disclosure — it is never led with, but never deleted.
+ */
+const FILE_ERROR_SENTENCE: Record<string, string> = {
+  invalid_filename: "That filename isn't allowed. Use a plain file name.",
+  not_found: "That file wasn't found.",
+  too_large: "That file is too large to open.",
+  permission_denied: "Permission was denied for that file.",
+  unknown: "The file tool failed.",
+};
+
+/** The human sentence for a file-tool error code (`unknown` when unrecognized). */
+export function fileErrorSentence(code: string): string {
+  return Object.hasOwn(FILE_ERROR_SENTENCE, code)
+    ? FILE_ERROR_SENTENCE[code]
+    : FILE_ERROR_SENTENCE.unknown;
+}
+
+/**
+ * A best-effort machine code read from a failed file tool's raw text, used only
+ * when the wire did not carry an explicit `error` code (e.g. older history).
+ * The UI still keeps the raw text in the details disclosure.
+ */
+export function fileErrorCodeFromBody(body: string): string {
+  const text = body.toLowerCase();
+  if (text.includes("invalid filename") || text.includes("invalid_filename")) {
+    return "invalid_filename";
+  }
+  if (text.includes("permission denied") || text.includes("permission_denied")) {
+    return "permission_denied";
+  }
+  if (text.includes("too large") || text.includes("too_large")) {
+    return "too_large";
+  }
+  if (
+    text.includes("not found") ||
+    text.includes("not_found") ||
+    text.includes("does not exist")
+  ) {
+    return "not_found";
+  }
+  return "unknown";
+}
+
+/** Whether a file tool's raw body reads as a failure (not a normal result). */
+export function isFileErrorBody(body: string): boolean {
+  return /^\s*(?:tool\s+)?error\b/i.test(body);
+}
+
 /** Maps a filename extension to a Shiki/Streamdown language id. */
 const LANGUAGE_BY_EXTENSION: Record<string, string> = {
   py: "python",

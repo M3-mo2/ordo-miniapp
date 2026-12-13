@@ -214,6 +214,13 @@ export type ToolDisplay = ToolDisplayCreate | ToolDisplayEdit | ToolDisplayRead;
 export type ToolResult = {
   name: string;
   display?: ToolDisplay;
+  /**
+   * The machine code of a failed file tool (`invalid_filename`, `not_found`,
+   * `too_large`, `permission_denied`, `unknown`), when the `tool_result` event
+   * carried one. The card turns it into a human sentence and keeps the raw text
+   * in a details disclosure.
+   */
+  error?: string;
 };
 
 // docs/miniapp-api.md §5 "SSE streaming" — the parsed event shapes produced by
@@ -259,7 +266,7 @@ export type StreamEvent =
   | { type: "reasoning"; t: string }
   | { type: "tool_call"; i: number; name: string; a: string }
   | { type: "tool_delta"; i: number; name: string; f: string; t: string }
-  | { type: "tool_result"; i: number; name: string; display?: ToolDisplay }
+  | { type: "tool_result"; i: number; name: string; display?: ToolDisplay; error?: string }
   | { type: "delta"; t: string }
   | { type: "status"; tools: string[] }
   | { type: "attachment"; filename: string; size: number; zipped: boolean; count: number }

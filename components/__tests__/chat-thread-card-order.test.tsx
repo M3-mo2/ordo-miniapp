@@ -106,20 +106,19 @@ describe("file card order is a property of state, not arrival", () => {
     });
     await waitFor(() => expect(screen.queryByTestId("chat-thread")).not.toBeNull());
 
-    // A then B start together; only B writes, so A rests above it.
+    // A then B start together; only B gets the live card, and A waits as its own
+    // compact queued row above it — neither file disappears while it runs.
     await act(async () => {
       hanging.push(frame("delta", { t: "Making two files." }));
       hanging.push(frame("tool_call", { i: 0, name: "create_file", a: '{"filename":"a.py"' }));
       hanging.push(frame("tool_call", { i: 1, name: "create_file", a: '{"filename":"b.py"' }));
     });
     await waitFor(() =>
-      expect(cardOrder()).toEqual([
-        { name: "a.py", state: "done" },
-        { name: "b.py", state: "running" },
-      ]),
+      expect(cardOrder()).toEqual([{ name: "b.py", state: "running" }]),
     );
+    expect(screen.getByTestId("tool-file-queued")).toHaveTextContent("a.py");
 
-    // B's result + section land FIRST: B is done while A still writes.
+    // B's result + section land FIRST: B is done while A takes the live card.
     await act(async () => {
       hanging.push(frame("tool_result", { i: 1, name: "create_file", display: display("b.py") }));
       hanging.push(frame("delta", { t: section("b.py") }));

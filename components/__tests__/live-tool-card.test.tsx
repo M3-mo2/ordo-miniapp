@@ -53,10 +53,11 @@ describe("LiveToolCard", () => {
     expect(screen.getByTestId("tool-file-name").className).toContain("shimmer");
   });
 
-  it("renders at most one active file card when several file tools stream", () => {
-    // The wire can stream several file tools concurrently, but the presentation
-    // must read sequentially: only the latest writes; earlier ones rest.
-    const { container } = render(
+  it("keeps one active file card and queues the earlier running files", () => {
+    // The wire can stream several file tools concurrently. The newest gets the
+    // live card; every earlier one stays visible as its own compact queued row
+    // (never a fake done-looking card), in call order above the active card.
+    render(
       <LiveToolCard
         tools={[
           { index: 0, name: "create_file", filename: "a.py", code: "x = 1\n" },
@@ -66,13 +67,13 @@ describe("LiveToolCard", () => {
     );
 
     const cards = screen.getAllByTestId("tool-file-card");
-    expect(cards).toHaveLength(2);
-    const running = container.querySelectorAll('[data-testid="tool-file-card"][data-state="running"]');
-    expect(running).toHaveLength(1);
-    expect(running[0]).toHaveTextContent("b.py");
-    const done = container.querySelectorAll('[data-testid="tool-file-card"][data-state="done"]');
-    expect(done).toHaveLength(1);
-    expect(done[0]).toHaveTextContent("a.py");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toHaveAttribute("data-state", "running");
+    expect(cards[0]).toHaveTextContent("b.py");
+    const queued = screen.getAllByTestId("tool-file-queued");
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toHaveTextContent("a.py");
+    expect(queued[0]).toHaveAttribute("data-state", "running");
   });
 
   it("renders the active body as a plain pre, without mounting Streamdown", () => {

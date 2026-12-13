@@ -31,6 +31,7 @@ import type {
   TimelineStep,
 } from "@/components/assistant-ui/elements/tool-timeline";
 import { parseToolCalls } from "@/lib/tool-calls";
+import { fileErrorCodeFromBody, isFileErrorBody } from "@/lib/tool-display";
 import type { ToolDisplay, ToolResult } from "@/lib/types";
 
 /** The verb + glyph shown for one known tool name. */
@@ -56,6 +57,9 @@ const TOOL_META: Record<string, ToolMeta> = {
 
 /** Tools whose work changes a file, so they contribute a file stat. */
 const FILE_MODIFYING = new Set(["create_file", "write_file", "edit_file"]);
+
+/** File tools that normally render a structured card (docs §5). */
+const FILE_TOOL = new Set(["create_file", "edit_file", "read_file"]);
 
 /**
  * The first `'…'` quoted token in a line, anchored so a filename containing an
@@ -140,7 +144,14 @@ function describeTool(
 export type TimelineBlock =
   | { type: "prose"; text: string }
   | { type: "tools"; steps: TimelineStep[]; stats: TimelineStat[] }
-  | { type: "toolFileCard"; name: string; display: ToolDisplay };
+  | { type: "toolFileCard"; name: string; display: ToolDisplay }
+  | {
+      type: "toolFileError";
+      name: string;
+      filename: string | null;
+      code: string;
+      details: string;
+    };
 
 /**
  * Walks an assistant reply in order and yields blocks the thread renders top to
@@ -187,7 +198,8 @@ export function toTimelineBlocks(
       return;
     }
 
-    const display = tools?.[section]?.display;
+    const result = tools?.[section];
+    const display = result?.display;
     section += 1;
 
     // Still streaming and this section has no terminator yet: hold it back so
@@ -199,6 +211,24 @@ export function toTimelineBlocks(
     if (display) {
       blocks.push({ type: "toolFileCard", name: segment.name, display });
       return;
+    }
+
+    // A failed file tool is a card, not the model's text: lead with a short
+    // sentence derived from the machine code and keep the raw result in the
+    // card's details disclosure. The code rides on the `tool_result` when the
+    // wire carries it, with a best-effort fallback from the body for history.
+    if (FILE_TOOL.has(segment.name)) {
+      const error = result?.error;
+      if (error || isFileErrorBody(segment.body)) {
+        blocks.push({
+          type: "toolFileError",
+          name: segment.name,
+          filename: fileNameFromBody(segment.body),
+          code: error ?? fileErrorCodeFromBody(segment.body),
+          details: segment.body,
+        });
+        return;
+      }
     }
 
     const { step, stat } = describeTool(segment.name, segment.body, String(index));

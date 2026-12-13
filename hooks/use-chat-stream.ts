@@ -750,6 +750,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
               liveCallsRef.current,
               scopedIndex(event.i),
               event.name,
+              event.f,
               event.t,
             );
             commitLiveTools(toLiveTools(liveCallsRef.current));
@@ -758,8 +759,17 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
             // docs §5 "Structured tool results": the settled rich card for
             // one tool, emitted just before its `## Tool:` section. Keep its
             // `display` (in arrival order) so the finalized reply can carry
-            // the aligned `tools[]` (docs §4). It never enters the answer.
-            toolResults = [...toolResults, { name: event.name, display: event.display }];
+            // the aligned `tools[]` (docs §4). A failed file tool's machine
+            // code rides along for the human sentence; neither ever enters
+            // the answer.
+            toolResults = [
+              ...toolResults,
+              {
+                name: event.name,
+                display: event.display,
+                ...(event.error ? { error: event.error } : {}),
+              },
+            ];
             return;
           case "delta":
             assistant += event.t;
@@ -814,6 +824,9 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
                 name,
                 args: "",
                 code: "",
+                content: "",
+                oldString: "",
+                newString: "",
                 seeded: true,
               }));
               seededRoundRef.current = liveRoundRef.current;
