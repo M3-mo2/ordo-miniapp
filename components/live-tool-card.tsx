@@ -142,7 +142,7 @@ export function LiveToolCard({ tools, activeTool, className }: LiveToolCardProps
                 key={tool.index}
                 data-testid="tool-file-queued"
                 data-state="running"
-                className="text-muted-foreground flex items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-[13px]"
+                className="text-muted-foreground flex w-full min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-[13px]"
               >
                 <QueueIcon
                   className="size-3.5 shrink-0 animate-pulse text-primary"
@@ -180,7 +180,7 @@ export function LiveToolCard({ tools, activeTool, className }: LiveToolCardProps
           <div
             key={tool.index}
             data-testid="live-tool-row"
-            className="text-muted-foreground flex items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-[13px]"
+            className="text-muted-foreground flex w-full min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-[13px]"
           >
             <Icon className="size-3.5 shrink-0 animate-pulse" aria-hidden="true" />
             <span className="shimmer motion-reduce:animate-none">{liveVerb(tool.name)}</span>

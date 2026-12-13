@@ -28,7 +28,7 @@ export function MessageAttachments({
   return (
     <div
       data-testid="message-attachments"
-      className={cn("flex min-w-0 max-w-full flex-wrap gap-1.5", className)}
+      className={cn("flex w-full min-w-0 max-w-full flex-wrap gap-1.5", className)}
     >
       {attachments.map((attachment, index) => {
         const children = (

@@ -132,7 +132,7 @@ function UserMessage({ content }: { content: string }) {
       }}
       onPointerCancel={clearTimer}
     >
-      <MessageContent>
+      <MessageContent className="w-fit">
         <span
           dir="auto"
           className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]"
@@ -241,7 +241,11 @@ function AssistantReply({
     if (block.type === "prose") {
       items.push({
         key: `prose:${index}`,
-        node: <MessageResponse dir="auto">{block.text}</MessageResponse>,
+        node: (
+          <div data-testid="message-prose" className="w-full min-w-0">
+            <MessageResponse dir="auto">{block.text}</MessageResponse>
+          </div>
+        ),
         running: false,
       });
       return;
@@ -359,7 +363,7 @@ function AssistantReply({
     .map(({ item }) => item);
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex w-full min-w-0 flex-col gap-3">
       {orderedItems.map((item) => (
         <Fragment key={item.key}>{item.node}</Fragment>
       ))}
@@ -432,7 +436,7 @@ const MessageRow = memo(function MessageRow({
       {isUser ? (
         <UserMessage content={message.content} />
       ) : (
-        <MessageContent>
+        <MessageContent className="w-full">
           {/* The live turn's reasoning, above the answer. Only the last
               assistant bubble can be live; the hook clears `thinking`
               when the turn ends, so this never persists into history. */}
@@ -562,7 +566,7 @@ export function ChatThread({
         {/* Typing indicator when the last assistant bubble is absent entirely. */}
         {streaming && messages.at(-1)?.role !== "assistant" ? (
           <Message from="assistant">
-            <MessageContent>
+            <MessageContent className="w-full">
               <TypingIndicator />
             </MessageContent>
           </Message>
