@@ -19,9 +19,10 @@
 // scroll container fought the outer conversation's stick-to-bottom.
 //
 // The instant the tool settles the icon settles to white and a green check
-// scales in; the code body then folds away — the card rests as just its header
-// — and the header becomes a toggle that opens it again, rendering the full
-// highlighted Streamdown body.
+// crossfades in. A short pause later the body folds away through the measured
+// height animator and the card rests as a compact header. A click during that
+// pause (or the fold) cancels it and leaves the card open; a history card that
+// mounts already settled starts folded, with no transition.
 //
 // It is purely presentational: no state, no fetching. The only local state is
 // the disclosure (open/closed) and the brief "copied" flash on the copy button.
@@ -38,9 +39,10 @@ import {
   Maximize2,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
+import { useAnimatedHeight } from "@/hooks/use-animated-height";
 import { cn } from "@/lib/utils";
 import {
   countLines,
@@ -61,10 +63,69 @@ const ACTION_ICON: Record<ToolDisplay["action"], LucideIcon> = {
 const WRITE_ICON: LucideIcon = FilePlus2;
 
 /**
+ * A calm crossfade between two header values. The outgoing value fades out while
+ * the incoming one fades in, both stacked in the same grid cell so nothing in
+ * the header shifts. Under reduced motion the value simply swaps.
+ */
+function Crossfade({
+  token,
+  children,
+  className,
+  durationMs = 120,
+}: {
+  /** Identity of the value; a change starts the crossfade. */
+  token: string;
+  children: ReactNode;
+  className?: string;
+  durationMs?: number;
+}) {
+  const [shown, setShown] = useState<{ token: string; node: ReactNode }>({
+    token,
+    node: children,
+  });
+  const [exiting, setExiting] = useState<{ token: string; node: ReactNode } | null>(null);
+
+  // Adjust state during render (the documented pattern) so the crossfade starts
+  // on the same paint the value changes. No ref is read or written in render.
+  if (token !== shown.token) {
+    setExiting(shown);
+    setShown({ token, node: children });
+  }
+
+  useEffect(() => {
+    if (!exiting) return;
+    const timer = setTimeout(() => setExiting(null), durationMs);
+    return () => clearTimeout(timer);
+  }, [exiting, durationMs]);
+
+  return (
+    <span className={cn("relative inline-grid items-center", className)}>
+      {exiting ? (
+        <span
+          key={`out-${exiting.token}`}
+          aria-hidden="true"
+          className="fade-out animate-out fill-mode-forwards pointer-events-none col-start-1 row-start-1 motion-reduce:animate-none"
+          style={{ animationDuration: `${durationMs}ms` }}
+        >
+          {exiting.node}
+        </span>
+      ) : null}
+      <span
+        key={`in-${shown.token}`}
+        className="fade-in animate-in fill-mode-both col-start-1 row-start-1 motion-reduce:animate-none"
+        style={{ animationDuration: `${durationMs}ms` }}
+      >
+        {shown.node}
+      </span>
+    </span>
+  );
+}
+
+/**
  * How many trailing lines the live (streaming) body shows. The window is a
- * fixed-size tail rather than the whole growing file, so the card height is
- * bounded and the outer conversation (and its auto-scroll) never churns; the
- * full file is rendered highlighted once the card settles.
+ * fixed max-height tail rather than the whole growing file, so the card height
+ * grows smoothly while the window fills and then stays flat; the full file is
+ * rendered highlighted once the card settles.
  */
 const LIVE_TAIL_LINES = 12;
 
@@ -118,6 +179,19 @@ type ToolFileCardProps = {
 /** How long the "Copied" confirmation stays on the copy button. */
 const COPY_FLASH_MS = 1500;
 
+/** How long the finished check stays up before the body starts folding. */
+const SETTLE_FOLD_DELAY_MS = 600;
+
+/** The one-shot entrance: a 160 ms fade with a 4 px rise. A card that takes
+ * over from a live card at the same position mounts with `entered={false}`, so
+ * this never replays on handover. */
+const ENTRANCE_CLASS =
+  "fade-in slide-in-from-bottom-1 animate-in fill-mode-both duration-[160ms] motion-reduce:animate-none";
+
+/** The quiet icon link shared by the open-file and show-full-file actions. */
+const FILE_LINK_CLASS =
+  "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
 export function ToolFileCard({
   display,
   filename,
@@ -138,23 +212,19 @@ export function ToolFileCard({
   // class: adding `animate-in` to an already-mounted element would replay the
   // slide. A card that takes over from a live card mounts with `entered={false}`.
   const [animateIn] = useState(entered);
-  // The disclosure follows the card's state BY DEFAULT: open while the file is
-  // being written, folded once it finishes (so the settled card rests as just its
-  // header and the thread stays compact). The header toggle overrides that for
-  // good — once the user opens or closes it, the card no longer follows the
-  // state. `null` means "no override yet", so we never call a setter inside an
-  // effect; the default is derived during render.
-  const [override, setOverride] = useState<boolean | null>(null);
-  // Which body to render. The live body is a short, bounded plain `<pre>`; the
-  // settled body is the full highlighted Streamdown mount. Swapping them on the
-  // SAME frame the card starts folding made the collapse JUMP: the grid track
-  // (`1fr`) re-resolved against the much taller settled body at the transition's
-  // start, so it snapped up to full height before shrinking. Instead we keep the
-  // live body through the fold and swap only once it has collapsed (see the
-  // disclosure's `onTransitionEnd`), so the card shrinks smoothly from the height
-  // it was actually showing. A card that mounts already settled (history) starts
-  // on the settled body; a live card starts on the live one.
+  // A card mounted already settled (history) starts folded, at once and with
+  // no transition; a live card starts open and folds only after it settles.
+  const [open, setOpen] = useState(active);
+  // Which body renders: the bounded live tail, or the full highlighted body.
+  // A history card mounts on the highlighted body; a live card keeps the tail
+  // through the settle pause and switches as it folds (see the effect below).
   const [settledBody, setSettledBody] = useState(!active);
+  // The pending auto-fold. A click while it is set cancels it (stay open).
+  const foldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The settled row shows how long the write took (spec: name + counter + ✓ +
+  // duration), stamped when the card finishes rather than from a live clock.
+  const activeStartedAt = useRef<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null);
 
   // The settled display's action wins; before it exists the streaming tool name
   // (a live `read_file` has no code body, so it must not read as "Writing…").
@@ -199,35 +269,96 @@ export function ToolFileCard({
   // that would claim nothing was removed, so only the known side is shown.
   const showRemovedHalf = display !== undefined || removedLines > 0;
 
-  // The disclosure. While writing the body is always shown; once settled it
-  // follows the user's toggle if they made one, and otherwise folds shut (the
-  // default is derived here, so no effect writes state on transition).
-  const defaultOpen = active;
-  const open = override ?? defaultOpen;
+  // The disclosure: open while writing, then folded by the settled auto-fold
+  // (or by the header toggle). A live card cannot be folded mid-write.
   const bodyVisible = hasBody && (active || open);
   const expandable = !active && hasBody;
+  const {
+    containerRef,
+    contentRef,
+    style: heightStyle,
+    reducedMotion,
+  } = useAnimatedHeight(open);
 
-  // Render the short live body until the collapse has finished, then the full
-  // highlighted body. Keeping the SAME body mounted across the fold is what makes
-  // the shrink smooth: the grid track animates from the height it is actually
-  // showing, instead of re-resolving against the taller settled body on the first
-  // frame. The swap happens off-screen (the disclosure is already at `0fr`), so it
-  // is invisible; opening again grows the settled body from zero.
-  //
-  // Only create/edit stream a live body; a read has none (no `tool_delta`), so it
-  // goes straight to the settled body — otherwise `settledBody` would never flip
-  // (there is no fold to end) and a settled read would render as plain text.
+  // Keep the reduced-motion read available to the transition effect without
+  // making a mid-delay preference change tear the pending fold down.
+  const reducedMotionRef = useRef(reducedMotion);
+  useEffect(() => {
+    reducedMotionRef.current = reducedMotion;
+  }, [reducedMotion]);
+
+  // On the active → settled transition, let the check land first and then fold
+  // the body through the animator. Under reduced motion the fold is instant.
+  // The same effect stamps the duration the settled row shows.
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && activeStartedAt.current === null) {
+      activeStartedAt.current = Date.now();
+    }
+    const settled = wasActive.current && !active && hasBody;
+    wasActive.current = active;
+    if (!settled) return;
+
+    if (activeStartedAt.current !== null) {
+      setElapsedMs(Date.now() - activeStartedAt.current);
+      activeStartedAt.current = null;
+    }
+
+    // The full highlighted body takes over in the same commit as the fold:
+    // invisible while the card clips to zero, and measured off-screen so a
+    // later click opens it in one move.
+    const fold = () => {
+      setSettledBody(true);
+      setOpen(false);
+    };
+
+    if (reducedMotionRef.current) {
+      fold();
+      return;
+    }
+
+    foldTimer.current = setTimeout(() => {
+      foldTimer.current = null;
+      fold();
+    }, SETTLE_FOLD_DELAY_MS);
+
+    return () => {
+      if (foldTimer.current !== null) {
+        clearTimeout(foldTimer.current);
+        foldTimer.current = null;
+      }
+    };
+  }, [active, hasBody]);
+
+  const toggle = useCallback(() => {
+    if (!expandable) return;
+    if (foldTimer.current !== null) {
+      // A click during the pause means "keep it open" — and now that the user
+      // is looking, show the whole file rather than the streaming tail.
+      clearTimeout(foldTimer.current);
+      foldTimer.current = null;
+      setSettledBody(true);
+      return;
+    }
+    setOpen((value) => !value);
+  }, [expandable]);
+
+  // Only create/edit stream a live body; a read has none (no `tool_delta`), so
+  // it goes straight to the settled body. The live tail stays mounted through
+  // the settle pause and the fold: swapping it for the tall highlighted body
+  // while the card is still open would balloon the card to the whole file and
+  // then collapse it again (and drag the conversation's auto-scroll with it).
   const streamsCode = cardAction !== "read";
-  const liveBody = streamsCode && (active || !settledBody);
+  const liveBody = streamsCode && !settledBody && (active || open);
 
   // The live tail: only the newest `LIVE_TAIL_LINES` lines are rendered while
-  // writing, in a fixed-height window. This bounds both the DOM and the card
-  // height, so no inner scroll container is needed and the outer conversation
-  // never churns against a moving inner window. The window is bottom-anchored
-  // (see the CSS), so the newest — not the oldest — lines are the ones in view.
+  // writing, in a fixed max-height window (see the JSX). This bounds both the
+  // DOM and the card height: the card grows smoothly while the window fills and
+  // then stays flat, with the newest — not the oldest — lines in view.
+  const liveLines = liveDiff.split("\n");
   const liveCode =
-    liveDiff.split("\n").length > LIVE_TAIL_LINES
-      ? liveDiff.split("\n").slice(-LIVE_TAIL_LINES).join("\n")
+    liveLines.length > LIVE_TAIL_LINES
+      ? liveLines.slice(-LIVE_TAIL_LINES).join("\n")
       : liveDiff;
 
   // What Copy puts on the clipboard: the file's text. For an edit that is the
@@ -274,8 +405,7 @@ export function ToolFileCard({
         data-error-code={error.code}
         className={cn(
           "flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-card",
-          animateIn &&
-            "fade-in slide-in-from-bottom-1 animate-in fill-mode-both duration-300 motion-reduce:animate-none",
+          animateIn && ENTRANCE_CLASS,
           className,
         )}
       >
@@ -322,8 +452,7 @@ export function ToolFileCard({
       data-state={active ? "running" : "done"}
       className={cn(
         "flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-card",
-        animateIn &&
-          "fade-in slide-in-from-bottom-1 animate-in fill-mode-both duration-300 motion-reduce:animate-none",
+        animateIn && ENTRANCE_CLASS,
         className,
       )}
     >
@@ -338,32 +467,40 @@ export function ToolFileCard({
 
         <button
           type="button"
-          onClick={() => expandable && setOverride((value) => !(value ?? defaultOpen))}
+          onClick={toggle}
           aria-expanded={bodyVisible}
           className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
         >
+          {/* The name and counter crossfade instead of snapping: the outgoing
+              value fades out as the incoming one fades in, in the same cell. */}
           {name ? (
-            <span
-              data-testid="tool-file-name"
-              dir="ltr"
-              className={cn(
-                "truncate font-mono text-[13px] transition-colors duration-300",
-                // While writing: the name shimmers (the "reloading" glow) and a
-                // warm caret blinks at its end. Once settled: a solid, clear
-                // white with a soft glow.
-                active
-                  ? "tool-code-caret shimmer motion-reduce:animate-none text-foreground/60"
-                  : "tool-file-name-done text-foreground",
-              )}
-            >
-              {name}
+            <span data-testid="tool-file-name" dir="ltr" className="min-w-0 truncate">
+              <Crossfade
+                token={`${active ? "writing" : "done"}:${name}`}
+                className="max-w-full"
+              >
+                {/* While writing: the name shimmers (the "reloading" glow) and
+                    a warm caret blinks at its end. Once settled: a solid, clear
+                    white with a soft glow. */}
+                <span
+                  className={cn(
+                    "block truncate font-mono text-[13px]",
+                    active
+                      ? "tool-code-caret shimmer motion-reduce:animate-none text-foreground/60"
+                      : "tool-file-name-done text-foreground",
+                  )}
+                >
+                  {name}
+                </span>
+              </Crossfade>
             </span>
           ) : (
-            <span
-              data-testid="tool-file-name"
-              className="shimmer motion-reduce:animate-none text-[13px] text-muted-foreground"
-            >
-              {liveLabel}
+            <span data-testid="tool-file-name" className="min-w-0 truncate">
+              <Crossfade token={`placeholder:${liveLabel}`} className="max-w-full">
+                <span className="shimmer motion-reduce:animate-none block truncate text-[13px] text-muted-foreground">
+                  {liveLabel}
+                </span>
+              </Crossfade>
             </span>
           )}
           {/* The counter tells the truth while streaming: create_file shows
@@ -374,7 +511,9 @@ export function ToolFileCard({
               data-testid="tool-file-lines"
               className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-emerald-400"
             >
-              +{createLines}
+              <Crossfade token={`create:${createLines}`}>
+                <span className="block">+{createLines}</span>
+              </Crossfade>
             </span>
           ) : null}
           {showEditCounter ? (
@@ -382,29 +521,54 @@ export function ToolFileCard({
               data-testid="tool-file-lines"
               className="shrink-0 font-mono text-[11px] font-medium tabular-nums"
             >
-              {showRemovedHalf ? (
-                <span className="text-red-400">−{removedLines}</span>
-              ) : null}
-              {showRemovedHalf && addedLines > 0 ? " " : null}
-              {addedLines > 0 ? (
-                <span className="text-emerald-400">+{addedLines}</span>
-              ) : null}
+              <Crossfade
+                token={`edit:${showRemovedHalf ? removedLines : "?"}:${addedLines}`}
+              >
+                <span className="block whitespace-nowrap">
+                  {showRemovedHalf ? (
+                    <span className="text-red-400">−{removedLines}</span>
+                  ) : null}
+                  {showRemovedHalf && addedLines > 0 ? " " : null}
+                  {addedLines > 0 ? (
+                    <span className="text-emerald-400">+{addedLines}</span>
+                  ) : null}
+                </span>
+              </Crossfade>
             </span>
           ) : null}
         </button>
 
-        {/* Settled: a green check stamped in. */}
-        {!active ? (
+        {/* The spec's settled row: name, counter, a check — and how long the
+            write took. Stamped once, so it never ticks. */}
+        {!active && elapsedMs !== null ? (
+          <span className="text-[11px] text-muted-foreground/60">
+            {Math.max(1, Math.round(elapsedMs / 1000))}s
+          </span>
+        ) : null}
+
+        {/* The status icon lives in a fixed-size slot so active → settled never
+            shifts the header; a quiet amber dot crossfades into the green check. */}
+        <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">
+          <span
+            aria-hidden="true"
+            className={cn(
+              "absolute size-1.5 rounded-full bg-primary transition-opacity duration-150 motion-reduce:transition-none",
+              active ? "animate-pulse opacity-100" : "opacity-0",
+            )}
+          />
           <Check
             data-testid="tool-file-check"
-            className="size-3.5 shrink-0 text-emerald-500"
+            className={cn(
+              "absolute size-3.5 text-emerald-500 transition-opacity duration-150 motion-reduce:transition-none",
+              active ? "opacity-0" : "opacity-100",
+            )}
             aria-hidden="true"
           />
-        ) : null}
+        </span>
         <ChevronRight
           aria-hidden="true"
           className={cn(
-            "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-200",
+            "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-[280ms] ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none",
             bodyVisible && "rotate-90",
           )}
         />
@@ -428,7 +592,7 @@ export function ToolFileCard({
           <a
             href={downloadHref}
             aria-label={`Open ${name}`}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={FILE_LINK_CLASS}
           >
             <ExternalLink className="size-3.5" aria-hidden="true" />
           </a>
@@ -437,51 +601,52 @@ export function ToolFileCard({
           <a
             href={downloadHref}
             aria-label="Show full file"
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={FILE_LINK_CLASS}
           >
             <Maximize2 className="size-3.5" aria-hidden="true" />
           </a>
         ) : null}
       </div>
 
-      {/* The disclosure: a grid-rows 0fr↔1fr transition, so the body folds to
-          nothing and opens again without any measured height. When the fold
-          finishes (and only when it was a real collapse, not the initial mount)
-          we swap the live body for the full highlighted one off-screen. */}
+      {/* The disclosure: one measured height (`useAnimatedHeight`) that grows
+          and shrinks to its content and folds to zero from the height the card
+          is actually showing. The inner element is what is measured; the outer
+          clips and animates. */}
       <div
+        ref={containerRef}
+        data-animated-height=""
         aria-hidden={!bodyVisible}
-        onTransitionEnd={(event) => {
-          if (event.propertyName !== "grid-template-rows") return;
-          if (!bodyVisible && !settledBody) setSettledBody(true);
-        }}
-        className={cn(
-          "grid overflow-hidden transition-[grid-template-rows] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none",
-          bodyVisible ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
-        )}
+        style={heightStyle}
       >
-        <div className="min-h-0">
+        <div ref={contentRef}>
           {hasBody ? (
             <div className="border-t border-border/60">
               {liveBody ? (
-                // The live body is a plain, non-scrolling monospace tail: no
-                // Streamdown/Shiki (which would re-highlight the whole file per
-                // fragment and flash), and no inner scroll to fight the outer
-                // stick-to-bottom. The dissolve mask keeps the "fading in from
-                // an edge" read. It also stays mounted through the settle fold so
-                // the collapse animates smoothly (see `liveBody`).
+                // The live body is a plain monospace tail: no Streamdown/Shiki
+                // (re-highlighting the whole file per fragment was O(n²) and
+                // flashed). The window has a fixed max height, clips overflow,
+                // and pins the newest line to the bottom, with a soft top fade —
+                // no scrollbar chrome, and no sudden jump as lines arrive.
                 <div
                   data-tool-code=""
-                  className="tool-code-dissolve min-w-0 max-w-full overflow-hidden"
+                  className="min-w-0 max-w-full overflow-hidden"
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "flex-end",
+                    maxHeight: `calc(${LIVE_TAIL_LINES} * 1.7 * 0.8125rem + 1.5rem)`,
+                    maskImage:
+                      "linear-gradient(to bottom, transparent 0%, #000 18%, #000 100%)",
+                    WebkitMaskImage:
+                      "linear-gradient(to bottom, transparent 0%, #000 18%, #000 100%)",
+                  }}
                 >
-                  <pre data-tool-code-live="" dir="ltr">
+                  <pre data-tool-code-live="" dir="ltr" style={{ flexShrink: 0 }}>
                     {liveCode}
                   </pre>
                 </div>
               ) : (
-                <div
-                  data-tool-code=""
-                  className={cn(bodyVisible && "fade-in animate-in duration-300")}
-                >
+                <div data-tool-code="">
                   <MessageResponse mode="static">{markdown}</MessageResponse>
                 </div>
               )}
