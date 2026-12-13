@@ -11,8 +11,9 @@
 //
 // The first render has no measured height and is therefore sized by its
 // content (`height: auto`); the first measurement matches that same height.
-// A card that mounts already folded starts at `height: 0` with no transition,
-// then animates from `0` once its content height is known.
+// A wrapper that mounts already folded starts at `height: 0` with no
+// transition, and keeps that zero height when its (off-screen) content is
+// remeasured later.
 
 import {
   useEffect,
@@ -31,32 +32,6 @@ const OPACITY_DURATION_MS = 140;
 const EASING = "cubic-bezier(0.4, 0, 0.2, 1)";
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
-function readHeight(element: HTMLElement): number {
-  const rect = element.getBoundingClientRect();
-  if (rect && rect.height > 0) return rect.height;
-  if (element.scrollHeight > 0) return element.scrollHeight;
-  if (element.offsetHeight > 0) return element.offsetHeight;
-  return 0;
-}
-
-/** `true` when the user asked the OS to remove non-essential motion. */
-function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return;
-    }
-    const query = window.matchMedia(REDUCED_MOTION_QUERY);
-    const update = () => setReduced(query.matches);
-    update();
-    query.addEventListener?.("change", update);
-    return () => query.removeEventListener?.("change", update);
-  }, []);
-
-  return reduced;
-}
-
 export type AnimatedHeight = {
   /** Attach to the wrapper whose height animates (and clips its content). */
   containerRef: RefObject<HTMLDivElement | null>;
@@ -68,16 +43,33 @@ export type AnimatedHeight = {
   reducedMotion: boolean;
 };
 
+/** The height the wrapper would take right now, which is what it animates from
+ * (`0` for a body that is not rendered yet). */
+function measure(element: HTMLElement): number {
+  return element.getBoundingClientRect().height;
+}
+
 export function useAnimatedHeight(open: boolean): AnimatedHeight {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [contentHeight, setContentHeight] = useState<number | null>(null);
   const measuredRef = useRef(0);
   const frameRef = useRef<number | null>(null);
-  const reducedMotion = usePrefersReducedMotion();
+  const [reducedMotion, setReducedMotion] = useState(false);
+
+  // Follow the OS preference, including a change made while the card is open.
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia(REDUCED_MOTION_QUERY);
+    const update = () => setReducedMotion(query.matches);
+    update();
+    query.addEventListener?.("change", update);
+    return () => query.removeEventListener?.("change", update);
+  }, []);
 
   useEffect(() => {
     const element = contentRef.current;
+    // jsdom (and any non-observing host) simply keeps the content height.
     if (!element || typeof ResizeObserver === "undefined") return;
 
     const commit = () => {
@@ -90,17 +82,13 @@ export function useAnimatedHeight(open: boolean): AnimatedHeight {
 
     const schedule = () => {
       // Coalesce: one commit for every measurement that lands in this frame.
-      if (frameRef.current !== null) return;
-      frameRef.current = requestAnimationFrame(commit);
+      if (frameRef.current === null) frameRef.current = requestAnimationFrame(commit);
     };
 
     const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      const reported = entry?.contentRect?.height;
-      const next =
-        typeof reported === "number" && reported > 0
-          ? reported
-          : readHeight(element);
+      // `contentRect` is the untransformed content box; fall back to the used
+      // height for a browser that reports a zero box.
+      const next = entries[0]?.contentRect?.height || measure(element);
       if (next === measuredRef.current) return;
       measuredRef.current = next;
       schedule();
@@ -111,7 +99,7 @@ export function useAnimatedHeight(open: boolean): AnimatedHeight {
     // Browsers fire an initial `ResizeObserver` callback, but some batch it to
     // the next frame; seed the first height so an already-settled card is at
     // its final size immediately.
-    const initial = readHeight(element);
+    const initial = measure(element);
     if (initial > 0 && initial !== measuredRef.current) {
       measuredRef.current = initial;
       schedule();

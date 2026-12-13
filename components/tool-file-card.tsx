@@ -182,6 +182,16 @@ const COPY_FLASH_MS = 1500;
 /** How long the finished check stays up before the body starts folding. */
 const SETTLE_FOLD_DELAY_MS = 600;
 
+/** The one-shot entrance: a 160 ms fade with a 4 px rise. A card that takes
+ * over from a live card at the same position mounts with `entered={false}`, so
+ * this never replays on handover. */
+const ENTRANCE_CLASS =
+  "fade-in slide-in-from-bottom-1 animate-in fill-mode-both duration-[160ms] motion-reduce:animate-none";
+
+/** The quiet icon link shared by the open-file and show-full-file actions. */
+const FILE_LINK_CLASS =
+  "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
 export function ToolFileCard({
   display,
   filename,
@@ -205,8 +215,14 @@ export function ToolFileCard({
   // A card mounted already settled (history) starts folded, at once and with
   // no transition; a live card starts open and folds only after it settles.
   const [open, setOpen] = useState(active);
+  // Which body renders: the bounded live tail, or the full highlighted body.
+  // A history card mounts on the highlighted body; a live card keeps the tail
+  // through the settle pause and switches as it folds (see the effect below).
+  const [settledBody, setSettledBody] = useState(!active);
   // The pending auto-fold. A click while it is set cancels it (stay open).
   const foldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The settled row shows how long the write took (spec: name + counter + ✓ +
+  // duration), stamped when the card finishes rather than from a live clock.
   const activeStartedAt = useRef<number | null>(null);
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
 
@@ -273,7 +289,7 @@ export function ToolFileCard({
 
   // On the active → settled transition, let the check land first and then fold
   // the body through the animator. Under reduced motion the fold is instant.
-  // The same effect stamps the start time for the settled duration.
+  // The same effect stamps the duration the settled row shows.
   const wasActive = useRef(active);
   useEffect(() => {
     if (active && activeStartedAt.current === null) {
@@ -287,14 +303,23 @@ export function ToolFileCard({
       setElapsedMs(Date.now() - activeStartedAt.current);
       activeStartedAt.current = null;
     }
-    if (reducedMotionRef.current) {
+
+    // The full highlighted body takes over in the same commit as the fold:
+    // invisible while the card clips to zero, and measured off-screen so a
+    // later click opens it in one move.
+    const fold = () => {
+      setSettledBody(true);
       setOpen(false);
+    };
+
+    if (reducedMotionRef.current) {
+      fold();
       return;
     }
 
     foldTimer.current = setTimeout(() => {
       foldTimer.current = null;
-      setOpen(false);
+      fold();
     }, SETTLE_FOLD_DELAY_MS);
 
     return () => {
@@ -308,26 +333,32 @@ export function ToolFileCard({
   const toggle = useCallback(() => {
     if (!expandable) return;
     if (foldTimer.current !== null) {
+      // A click during the pause means "keep it open" — and now that the user
+      // is looking, show the whole file rather than the streaming tail.
       clearTimeout(foldTimer.current);
       foldTimer.current = null;
+      setSettledBody(true);
       return;
     }
     setOpen((value) => !value);
   }, [expandable]);
 
   // Only create/edit stream a live body; a read has none (no `tool_delta`), so
-  // it goes straight to the settled body. On settle the live tail swaps to the
-  // full highlighted body and the measured height animates the growth.
+  // it goes straight to the settled body. The live tail stays mounted through
+  // the settle pause and the fold: swapping it for the tall highlighted body
+  // while the card is still open would balloon the card to the whole file and
+  // then collapse it again (and drag the conversation's auto-scroll with it).
   const streamsCode = cardAction !== "read";
-  const liveBody = streamsCode && active;
+  const liveBody = streamsCode && !settledBody && (active || open);
 
   // The live tail: only the newest `LIVE_TAIL_LINES` lines are rendered while
   // writing, in a fixed max-height window (see the JSX). This bounds both the
   // DOM and the card height: the card grows smoothly while the window fills and
   // then stays flat, with the newest — not the oldest — lines in view.
+  const liveLines = liveDiff.split("\n");
   const liveCode =
-    liveDiff.split("\n").length > LIVE_TAIL_LINES
-      ? liveDiff.split("\n").slice(-LIVE_TAIL_LINES).join("\n")
+    liveLines.length > LIVE_TAIL_LINES
+      ? liveLines.slice(-LIVE_TAIL_LINES).join("\n")
       : liveDiff;
 
   // What Copy puts on the clipboard: the file's text. For an edit that is the
@@ -374,8 +405,7 @@ export function ToolFileCard({
         data-error-code={error.code}
         className={cn(
           "flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-card",
-          animateIn &&
-            "fade-in slide-in-from-bottom-1 animate-in fill-mode-both duration-[160ms] motion-reduce:animate-none",
+          animateIn && ENTRANCE_CLASS,
           className,
         )}
       >
@@ -422,8 +452,7 @@ export function ToolFileCard({
       data-state={active ? "running" : "done"}
       className={cn(
         "flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-card",
-        animateIn &&
-          "fade-in slide-in-from-bottom-1 animate-in fill-mode-both duration-[160ms] motion-reduce:animate-none",
+        animateIn && ENTRANCE_CLASS,
         className,
       )}
     >
@@ -509,6 +538,8 @@ export function ToolFileCard({
           ) : null}
         </button>
 
+        {/* The spec's settled row: name, counter, a check — and how long the
+            write took. Stamped once, so it never ticks. */}
         {!active && elapsedMs !== null ? (
           <span className="text-[11px] text-muted-foreground/60">
             {Math.max(1, Math.round(elapsedMs / 1000))}s
@@ -561,7 +592,7 @@ export function ToolFileCard({
           <a
             href={downloadHref}
             aria-label={`Open ${name}`}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={FILE_LINK_CLASS}
           >
             <ExternalLink className="size-3.5" aria-hidden="true" />
           </a>
@@ -570,7 +601,7 @@ export function ToolFileCard({
           <a
             href={downloadHref}
             aria-label="Show full file"
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={FILE_LINK_CLASS}
           >
             <Maximize2 className="size-3.5" aria-hidden="true" />
           </a>

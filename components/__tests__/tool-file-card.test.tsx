@@ -191,9 +191,11 @@ describe("ToolFileCard", () => {
     expect(disclosure).not.toHaveAttribute("aria-hidden", "true");
   });
 
-  it("swaps the live tail for the highlighted body on settle", () => {
-    // The live tail is a bounded plain `<pre>`; once settled the full
-    // highlighted body takes over while the card stays open.
+  it("keeps the streaming tail while the settled card is still open", () => {
+    // The full highlighted body is only swapped in as the card folds. Swapping
+    // it on the settle frame grew the open card to the whole file (a bloom the
+    // conversation's auto-scroll had to chase) and then collapsed it 600 ms
+    // later; the bound test is in `file-card-settle-collapse.test.tsx`.
     const { rerender } = render(
       <ToolFileCard filename="main.py" code={"x = 1\ny = 2\n"} language="python" active />,
     );
@@ -203,9 +205,9 @@ describe("ToolFileCard", () => {
 
     rerender(<ToolFileCard display={create} code={create.content} language="python" />);
     const card = screen.getByTestId("tool-file-card");
-    expect(card.querySelector("pre[data-tool-code-live]")).toBeNull();
-    expect(card.querySelector('[data-streamdown="code-block"]')).not.toBeNull();
     expect(screen.getByRole("button", { expanded: true })).toBeInTheDocument();
+    expect(card.querySelector("pre[data-tool-code-live]")).not.toBeNull();
+    expect(card.querySelector('[data-streamdown="code-block"]')).toBeNull();
   });
 
   it("starts a history card folded and toggles it on click", async () => {

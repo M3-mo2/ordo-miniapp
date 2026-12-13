@@ -104,6 +104,59 @@ describe("settled file card auto-collapse", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps the live tail mounted until the fold, then swaps the full body", () => {
+    renderWritingThenSettle();
+
+    // The card is settled but still open: the bounded streaming tail is what is
+    // on screen, so the card is not ballooned to the whole file before folding.
+    expect(document.querySelector("pre[data-tool-code-live]")).not.toBeNull();
+    expect(document.querySelector('[data-streamdown="code-block"]')).toBeNull();
+
+    advance(600);
+    // The fold is what swaps in the highlighted body — invisibly, clipped to
+    // zero — so a later click opens the whole file in one move.
+    expect(body()).toHaveAttribute("aria-hidden", "true");
+    expect(document.querySelector("pre[data-tool-code-live]")).toBeNull();
+    expect(document.querySelector('[data-streamdown="code-block"]')).not.toBeNull();
+  });
+
+  it("shows the whole file when a click cancels the pause", () => {
+    const { trigger } = renderWritingThenSettle();
+
+    advance(300);
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    // Cancelling means the user is reading it now: not a 12-line tail.
+    expect(document.querySelector("pre[data-tool-code-live]")).toBeNull();
+    expect(document.querySelector('[data-streamdown="code-block"]')).not.toBeNull();
+  });
+
+  it("reopens the folded card on a click during the fold", () => {
+    const { trigger } = renderWritingThenSettle();
+
+    advance(600);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+    // The height is still animating down; a click turns it back around and the
+    // card stays open with the full body.
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(document.querySelector('[data-streamdown="code-block"]')).not.toBeNull();
+  });
+
+  it("stamps the settled row with how long the write took", () => {
+    const view = render(
+      <ToolFileCard filename="main.py" code={"x = 1\n"} language="python" active />,
+    );
+    advance(3000);
+    view.rerender(
+      <ToolFileCard display={create} code={create.content} language="python" />,
+    );
+    // One stamp, not a ticking clock (the spec's settled row: name + counter +
+    // ✓ + duration).
+    expect(screen.getByText("3s")).toBeInTheDocument();
+  });
+
   it("renders a history card folded at once, with no first-frame transition", () => {
     render(<ToolFileCard display={create} code={create.content} language="python" />);
 
