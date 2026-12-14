@@ -22,6 +22,8 @@
 // the client boundary explicit and avoids implying the browser ever reached
 // Ordo.
 
+import { MAX_UPLOAD_BYTES } from "@/lib/limits";
+
 /** The single multipart field name the uploads route expects (§4/§6). */
 const UPLOAD_FIELD = "file";
 
@@ -29,12 +31,12 @@ const UPLOAD_FIELD = "file";
 const GENERIC_ERROR = "error";
 
 /**
- * The 20 MB document cap (docs §3 `file_too_large` / §6). This mirrors
- * `MAX_UPLOAD_BYTES` in `lib/route-helpers.ts`, which is server-only; the
- * client needs its own importable copy so it can refuse the file before
- * spending a slow-link upload on a request the server will reject.
+ * The 20 MB document cap (docs §3 `file_too_large` / §6), shared with the
+ * server through `lib/limits.ts` so the client refuses exactly what the route
+ * would. Re-exported here because this is the module the composer already
+ * imports.
  */
-export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+export { MAX_UPLOAD_BYTES };
 
 /** Human-readable size for the local `file_too_large` refusal. */
 export function uploadSizeMessage(size: number): string {

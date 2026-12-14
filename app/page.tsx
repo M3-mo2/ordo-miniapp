@@ -40,7 +40,7 @@ import {
   isBlockedCode,
   refusalMessage,
 } from "@/lib/refusal";
-import { turnErrorCopy } from "@/lib/turn-errors";
+import { STILL_WORKING_COPY, turnErrorCopy } from "@/lib/turn-errors";
 import { UploadError, uploadDocument } from "@/lib/upload";
 import type { ConversationDetail } from "@/lib/types";
 
@@ -69,7 +69,11 @@ function BootstrapLoading() {
  * code stays visible underneath for support.
  */
 function BootstrapError({ state }: { state: BootstrapState }) {
-  const { title, body } = bootstrapErrorCopy(state.error, state.errorStatus);
+  const { title, body } = bootstrapErrorCopy(
+    state.error,
+    state.errorStatus,
+    state.retryAfterSeconds,
+  );
   return (
     <main
       data-testid="bootstrap-error"
@@ -733,7 +737,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
           data-testid="still-working"
           className="mx-3 mb-2 flex items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs text-muted-foreground"
         >
-          Still working…
+          {STILL_WORKING_COPY}
         </p>
       ) : null}
 

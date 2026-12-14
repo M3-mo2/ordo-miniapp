@@ -28,7 +28,14 @@ npm run lint && npm run typecheck && npm run test
 
 `npm run typecheck` runs `next typegen` before `tsc --noEmit` — the generated
 route types (e.g. `LayoutProps<"/">`) live in gitignored `.next/`, so the
-generation step is required for a fresh clone to typecheck.
+generation step is required for a fresh clone to typecheck. A bare
+`tsc --noEmit` fails on a clean checkout with `TS2304: Cannot find name
+'LayoutProps'`.
+
+Build with `npm run build`, never `next build` alone: the hash-based CSP needs
+npm's `postbuild` hook (`scripts/apply-csp-hashes.mjs`) to replace the
+`script-src 'self'` placeholder with the hashes of the exact inline scripts the
+build emitted. A bare `next build` ships a policy that blocks every boot script.
 
 Other scripts: `npm run build`, `npm run start`.
 
@@ -52,18 +59,18 @@ real `.env`.
 
 ## Security headers
 
-The app sends two CSP headers and the browser enforces their intersection. The
-enforcing `Content-Security-Policy` contains only `frame-ancestors` plus
-`base-uri 'none'`, `form-action 'self'`, `object-src 'none'` and
-`frame-src 'none'` — directives whose failure mode is a blocked navigation or
-plugin, never a broken page. Everything else (`default-src`, `script-src`,
-`style-src`, `connect-src`, `img-src`, `font-src`, `media-src`, `worker-src`,
-`manifest-src`, `upgrade-insecure-requests`) stays
-`Content-Security-Policy-Report-Only` until it can be promoted safely. Promoting
-`script-src` first needs a nonce or hash to replace Next's inline bootstrap, plus
-collected report data (`/api/csp-report`) showing no legitimate violations; only
-then can it be staged up. `X-Content-Type-Options`, `Referrer-Policy`,
-`Permissions-Policy` and a short HSTS max-age are sent alongside.
+The app sends one **enforcing** `Content-Security-Policy` (there is no
+`Content-Security-Policy-Report-Only` copy). `lib/security-headers.ts` assembles
+it; `npm run build`'s `postbuild` step then replaces the placeholder
+`script-src 'self'` with the SHA-256 hashes of the exact inline boot scripts Next
+emitted (26 script + 1 style hash in the current build), so the page runs and no
+other inline script can. The policy locks `default-src`, `script-src`,
+`style-src`, `img-src`, `font-src`, `connect-src`, `media-src`, `worker-src`,
+`manifest-src`, `object-src 'none'`, `base-uri 'none'`, `form-action 'self'`,
+`frame-src 'none'` and `frame-ancestors` (the four Telegram Web hosts in
+`TELEGRAM_WEB_ORIGINS`). Violations report to `/api/csp-report`.
+`X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` and a short
+HSTS max-age are sent alongside.
 
 ## Cache headers
 

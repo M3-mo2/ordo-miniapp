@@ -31,7 +31,7 @@ import { useRef, useState, type ChangeEvent } from "react";
 import { AlertCircle, Loader2, Paperclip, X } from "lucide-react";
 import { sanitizeFileName } from "@/lib/safe-filename";
 import { toast } from "@/lib/toast";
-import { turnErrorCopy } from "@/lib/turn-errors";
+import { tooManyUploadsCopy, turnErrorCopy } from "@/lib/turn-errors";
 import {
   PromptInput,
   PromptInputButton,
@@ -117,16 +117,11 @@ export function uploadErrorMessage(error: unknown): string {
         return "Images aren't supported";
       case "file_too_large":
         return "That file is over the 20 MB limit";
-      // D7: the upload cap is per identity (2 at once) and the route now names
-      // the wait in `Retry-After`. Saying so beats "couldn't upload".
-      case "too_many_uploads": {
-        const wait = error.retryAfterSeconds ?? 1;
-        return `Too many uploads at once — only 2 can run. Wait ${wait} second${wait === 1 ? "" : "s"} and try again.`;
-      }
-      case "rate_limited": {
-        const wait = error.retryAfterSeconds ?? 1;
-        return `Too many uploads — wait ${wait} second${wait === 1 ? "" : "s"} and try again.`;
-      }
+      // D7: both upload budgets name the shared per-identity cap and the wait
+      // the route put in `Retry-After`; one sentence, one source.
+      case "too_many_uploads":
+      case "rate_limited":
+        return tooManyUploadsCopy(error.retryAfterSeconds);
       // N10: the session is being re-exchanged, or the conversation was
       // dropped, in the background. That is not a bad file, and the generic
       // line blames the upload for something the upload did nothing wrong.

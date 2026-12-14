@@ -46,12 +46,15 @@ describe("message attachments", () => {
   });
 
 
-  it("strips bidi controls from a user-bubble attachment name", () => {
+  it("strips bidi controls from a user-bubble attachment name but keeps Arabic", () => {
     const messages: ChatMessage[] = [
       {
         role: "user",
         content: "",
-        attachments: [{ filename: "\u202Egpj.exe" }],
+        attachments: [
+          { filename: "\u202Egpj.txt" },
+          { filename: "تقرير.pdf" },
+        ],
       },
     ];
 
@@ -63,14 +66,18 @@ describe("message attachments", () => {
       />,
     );
 
-    const chip = screen.getByTestId("message-attachment");
-    expect(chip).toHaveTextContent("gpj.exe");
-    expect(chip.textContent).not.toContain("\u202E");
-    expect(chip).toHaveAttribute("download", "gpj.exe");
-    expect(chip.getAttribute("aria-label")).toBe("Download gpj.exe");
-    expect(chip.getAttribute("href")).toBe(
-      "/api/conversations/c_9f2a1b/files/%E2%80%AEgpj.exe",
+    const chips = screen.getAllByTestId("message-attachment");
+    expect(chips[0]).toHaveTextContent("gpj.txt");
+    expect(chips[0].textContent).not.toContain("\u202E");
+    expect(chips[0]).toHaveAttribute("download", "gpj.txt");
+    expect(chips[0].getAttribute("aria-label")).toBe("Download gpj.txt");
+    expect(chips[0].getAttribute("href")).toBe(
+      "/api/conversations/c_9f2a1b/files/%E2%80%AEgpj.txt",
     );
+    // A normal right-to-left filename is rendered verbatim.
+    expect(chips[1]).toHaveTextContent("تقرير.pdf");
+    expect(chips[1]).toHaveAttribute("download", "تقرير.pdf");
+    expect(chips[1].getAttribute("aria-label")).toBe("Download تقرير.pdf");
   });
 
   it("renders no chips for a message without attachments", () => {

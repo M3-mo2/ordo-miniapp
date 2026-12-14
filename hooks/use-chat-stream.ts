@@ -29,7 +29,7 @@
 //            MUST persist through it (not be cleared), each dropping only as
 //            its own `## Tool:` result section streams in
 //   attachment → collect a produced file for download (never part of the reply)
-//   notice → a `sonner` toast (e.g. the balance ran out during the turn)
+//   notice → an app toast (e.g. the balance ran out during the turn)
 //   error  → terminal failure; discard the partial when `content_blocked`
 //   done   → terminal success; finalize with `reply`
 //
@@ -76,73 +76,86 @@ import type { Attachment, ChatMessage, StreamEvent } from "@/lib/types";
 /** Fallback code for a call that never produced a `{ code }` envelope. */
 const GENERIC_ERROR = "error";
 
+const TEST_ENV = process.env.NODE_ENV === "test";
+
 /**
- * The silence watchdog's thresholds, in milliseconds. It measures the *stream*,
- * not the answer: every frame resets it — a `delta`, a `reasoning` delta, a
- * `tool_*` event, or a bare `: keep-alive` comment.
+ * Every timer this hook owns, in milliseconds, in one injectable object.
  *
- * Ordo sends a `: keep-alive` comment every 15 s (`SSE_KEEPALIVE_SECONDS = 15`)
- * precisely so a long silent phase cannot look like a dead connection. The
- * thresholds are derived from that cadence, tolerating missed keep-alives:
- *   20 s = 15 s + 5 s   (one missed keep-alive is normal jitter)
- *   60 s = 4 × 15 s     (four missed keep-alives means the stream is dead)
- * So the old 90 s threshold was wrong: a healthy two-minute thinking turn with
- * keep-alives every 15 s must never be ended by the client. A turn that keeps
- * receiving keep-alives may run indefinitely. Exported so the test drives them.
+ * The defaults fork on `NODE_ENV` exactly once (tests get short timings so the
+ * suite is fast), but the hook takes a partial config so a test can construct
+ * the real ladder and observe each boundary instead of mutating a module
+ * global. Production uses `DEFAULT_CHAT_STREAM_CONFIG` unchanged.
  */
-export const TURN_WATCHDOG = {
-  stillWorkingMs: 20_000,
-  timeoutMs: 60_000,
-} as const;
-
-/**
- * How long `stop()` waits for the server's terminal frame before ending the
- * turn locally. The server answers a stop with trailing `attachment` frames and
- * a terminal `error {"code":"stopped"}` (docs §5); this bounds the wait so a
- * dropped stream can never leave the UI hanging on the typing indicator.
- */
-const STOP_FALLBACK_MS = 5000;
-
-/**
- * Re-attach backoff after a dropped stream. The first retry is quick (the
- * transport often recovers immediately); later ones back off so a genuinely
- * long turn does not hammer the attach endpoint. The turn stays streaming
- * throughout, and after two failures the UI says so honestly
- * ("Still working on the server. The answer will appear here.").
- */
-const RECONNECT_BASE_MS = process.env.NODE_ENV === "test" ? 20 : 250;
-const RECONNECT_MAX_MS = 4000;
-/**
- * How long a dropped turn keeps trying to re-attach before the UI gives up.
- *
- * The server does not cancel a turn when its reader disappears (#234): it keeps
- * producing and persists the result, which for a many-round turn can take
- * minutes. Giving up after two quick attempts turned a turn that was still
- * being written into "Something went wrong" — the exact complaint this window
- * exists to stop. Three minutes covers a long tool-heavy turn; after that the
- * honest "still working on the server" line stays and the poll loop keeps
- * looking for the finished row.
- */
-/**
- * How often the live reply may be re-committed while deltas stream. A per-token
- * commit re-parses and re-renders the whole reply, which is O(n²) over a turn;
- * 50 ms caps the work at ~20 renders a second without visible lag. Tests set
- * this to 0 (the module default under `NODE_ENV=test`) to commit synchronously.
- */
-export const liveRender = {
-  ms: process.env.NODE_ENV === "test" ? 0 : 50,
-};
-
-export const reconnectWindow = {
+export type ChatStreamConfig = {
   /**
-   * Milliseconds a dropped turn keeps trying before the UI gives up.
-   *
-   * Three minutes in the app: the server does not cancel a turn when its reader
-   * disappears (#234) and a tool-heavy turn can take that long. A test that
-   * needs to observe several attempts sets this on the module.
+   * Re-attach backoff after a dropped stream. The first retry is quick (the
+   * transport often recovers immediately); later ones back off so a genuinely
+   * long turn does not hammer the attach endpoint. The turn stays streaming
+   * throughout, and after two failures the UI says so honestly
+   * ("Still working on the server. The answer will appear here.").
    */
-  ms: process.env.NODE_ENV === "test" ? 250 : 180_000,
+  reconnectBaseMs: number;
+  reconnectMaxMs: number;
+  /**
+   * How long a dropped turn keeps trying to re-attach before the UI gives up.
+   *
+   * The server does not cancel a turn when its reader disappears (#234): it
+   * keeps producing and persists the result, which for a many-round turn can
+   * take minutes. Giving up after two quick attempts turned a turn that was
+   * still being written into "Something went wrong" — the exact complaint this
+   * window exists to stop. Three minutes covers a long tool-heavy turn; after
+   * that the honest "still working on the server" line stays and the poll loop
+   * keeps looking for the finished row.
+   */
+  reconnectWindowMs: number;
+  /**
+   * How often the live reply may be re-committed while deltas stream. A
+   * per-token commit re-parses and re-renders the whole reply, which is O(n²)
+   * over a turn; 50 ms caps the work at ~20 renders a second without visible
+   * lag. Tests set this to 0 to commit synchronously.
+   */
+  liveRenderMs: number;
+  /**
+   * The silence watchdog's thresholds. It measures the *stream*, not the
+   * answer: every frame resets it — a `delta`, a `reasoning` delta, a
+   * `tool_*` event, or a bare `: keep-alive` comment.
+   *
+   * Ordo sends a `: keep-alive` comment every 15 s (`SSE_KEEPALIVE_SECONDS =
+   * 15`) precisely so a long silent phase cannot look like a dead connection.
+   * The thresholds are derived from that cadence, tolerating missed
+   * keep-alives:
+   *   20 s = 15 s + 5 s   (one missed keep-alive is normal jitter)
+   *   60 s = 4 × 15 s     (four missed keep-alives means the stream is dead)
+   * So the old 90 s threshold was wrong: a healthy two-minute thinking turn
+   * with keep-alives every 15 s must never be ended by the client. A turn that
+   * keeps receiving keep-alives may run indefinitely.
+   */
+  stillWorkingMs: number;
+  watchdogTimeoutMs: number;
+  /**
+   * How long `stop()` waits for the server's terminal frame before ending the
+   * turn locally. The server answers a stop with trailing `attachment` frames
+   * and a terminal `error {"code":"stopped"}` (docs §5); this bounds the wait
+   * so a dropped stream can never leave the UI hanging on the typing indicator.
+   */
+  stopFallbackMs: number;
 };
+
+export const DEFAULT_CHAT_STREAM_CONFIG: ChatStreamConfig = {
+  reconnectBaseMs: TEST_ENV ? 20 : 250,
+  reconnectMaxMs: 4000,
+  reconnectWindowMs: TEST_ENV ? 250 : 180_000,
+  liveRenderMs: TEST_ENV ? 0 : 50,
+  stillWorkingMs: 20_000,
+  watchdogTimeoutMs: 60_000,
+  stopFallbackMs: 5000,
+};
+
+/** Read-only view of the watchdog thresholds for callers/tests that only read. */
+export const TURN_WATCHDOG = {
+  stillWorkingMs: DEFAULT_CHAT_STREAM_CONFIG.stillWorkingMs,
+  timeoutMs: DEFAULT_CHAT_STREAM_CONFIG.watchdogTimeoutMs,
+} as const;
 
 export type UseChatStreamResult = {
   /** The thread for the current conversation. */
@@ -175,7 +188,7 @@ export type UseChatStreamResult = {
    */
   stillWorkingOnServer: boolean;
   /**
-   * True when a streaming turn has gone silent for `TURN_WATCHDOG.stillWorkingMs`.
+   * True when a streaming turn has gone silent for `stillWorkingMs`.
    * The shell shows "Still working…" so a slow provider is distinguishable from
    * a frozen app. Cleared as soon as a frame arrives or the turn ends.
    */
@@ -243,7 +256,19 @@ async function readErrorInfo(
   return { code: GENERIC_ERROR, retryAfter: readRetryAfter(res) };
 }
 
-export function useChatStream(cid: string | null): UseChatStreamResult {
+export function useChatStream(
+  cid: string | null,
+  timing: Partial<ChatStreamConfig> = {},
+): UseChatStreamResult {
+  const {
+    reconnectBaseMs = DEFAULT_CHAT_STREAM_CONFIG.reconnectBaseMs,
+    reconnectMaxMs = DEFAULT_CHAT_STREAM_CONFIG.reconnectMaxMs,
+    reconnectWindowMs = DEFAULT_CHAT_STREAM_CONFIG.reconnectWindowMs,
+    liveRenderMs = DEFAULT_CHAT_STREAM_CONFIG.liveRenderMs,
+    stillWorkingMs = DEFAULT_CHAT_STREAM_CONFIG.stillWorkingMs,
+    watchdogTimeoutMs = DEFAULT_CHAT_STREAM_CONFIG.watchdogTimeoutMs,
+    stopFallbackMs = DEFAULT_CHAT_STREAM_CONFIG.stopFallbackMs,
+  } = timing;
   const [messages, setMessagesState] = useState<ChatMessage[]>([]);
   const [thinking, setThinkingState] = useState("");
   const [liveTools, setLiveToolsState] = useState<LiveTool[]>([]);
@@ -515,7 +540,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       };
       const scheduleLiveCommit = () => {
         // A test (or a caller that opts out) renders every delta.
-        if (liveRender.ms <= 0) {
+        if (liveRenderMs <= 0) {
           flushLive();
           return;
         }
@@ -523,7 +548,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         liveCommitTimerRef.current = setTimeout(() => {
           liveCommitTimerRef.current = null;
           flushLive();
-        }, liveRender.ms);
+        }, liveRenderMs);
       };
 
       // --- Frame cursor ----------------------------------------------------
@@ -802,7 +827,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           if (stale() || terminalRef.current) return;
           stillWorkingRef.current = true;
           if (mountedRef.current) setStillWorking(true);
-        }, TURN_WATCHDOG.stillWorkingMs);
+        }, stillWorkingMs);
         timers.timeout = setTimeout(() => {
           if (stale() || terminalRef.current) return;
           // Keep whatever the model already wrote, as with any failed turn.
@@ -814,7 +839,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           // hang forever behind a turn the user already saw fail.
           controller.abort();
           endTurn("llm_timeout", kept);
-        }, TURN_WATCHDOG.timeoutMs);
+        }, watchdogTimeoutMs);
       };
 
       // The watchdog covers the wait for headers as well as the stream body.
@@ -1191,7 +1216,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         setReconnecting(true);
 
         let attempts = 0;
-        const deadline = Date.now() + reconnectWindow.ms;
+        const deadline = Date.now() + reconnectWindowMs;
         while (!stale() && !terminalRef.current && Date.now() < deadline) {
           attempts += 1;
 
@@ -1249,7 +1274,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
 
             if (attempts >= 2) markSlowReconnect();
             await delay(
-              Math.min(RECONNECT_BASE_MS * 2 ** (attempts - 1), RECONNECT_MAX_MS),
+              Math.min(reconnectBaseMs * 2 ** (attempts - 1), reconnectMaxMs),
             );
             continue;
           }
@@ -1264,7 +1289,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           }
           if (attempts >= 2) markSlowReconnect();
           await delay(
-            Math.min(RECONNECT_BASE_MS * 2 ** (attempts - 1), RECONNECT_MAX_MS),
+            Math.min(reconnectBaseMs * 2 ** (attempts - 1), reconnectMaxMs),
           );
         }
 
@@ -1287,7 +1312,20 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       const ended = await consumeStream(res.body);
       if (!ended) await reconnect();
     },
-    [cid, clearReconnect, clearWatchdog, commit, commitThinking, commitLiveTools],
+    [
+      cid,
+      clearReconnect,
+      clearWatchdog,
+      commit,
+      commitThinking,
+      commitLiveTools,
+      reconnectBaseMs,
+      reconnectMaxMs,
+      reconnectWindowMs,
+      liveRenderMs,
+      stillWorkingMs,
+      watchdogTimeoutMs,
+    ],
   );
 
   const stop = useCallback(async (): Promise<void> => {
@@ -1375,7 +1413,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         stopTimerRef.current = null;
         if (myGen !== generationRef.current || terminalRef.current) return;
         finishStoppedRef.current?.();
-      }, STOP_FALLBACK_MS);
+      }, stopFallbackMs);
       return;
     }
 
@@ -1404,7 +1442,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
           : "stopped",
       );
     }
-  }, [cid, clearWatchdog, clearReconnect, fail]);
+  }, [cid, clearWatchdog, clearReconnect, fail, stopFallbackMs]);
 
   return {
     messages,

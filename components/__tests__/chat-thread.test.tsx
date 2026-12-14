@@ -55,6 +55,30 @@ describe("ChatThread", () => {
     expect(screen.getByTestId("chat-thread")).toBeInTheDocument();
   });
 
+  it("renders prose blocks that share a first line without a duplicate key", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    renderThread({
+      messages: [
+        {
+          role: "assistant",
+          content:
+            "Sure,\n\nfirst paragraph.\n\n" +
+            "## Tool: create_file\n\nCreated 'a.py'.\n<!-- /tool -->\n\n" +
+            "Sure,\n\nsecond paragraph.",
+        },
+      ],
+    });
+
+    const prose = screen.getAllByTestId("message-prose");
+    expect(prose).toHaveLength(2);
+    expect(prose[0]).toHaveTextContent("first paragraph.");
+    expect(prose[1]).toHaveTextContent("second paragraph.");
+    // React keys must be unique: the index tiebreaker is what prevents the
+    // same-first-line collision from remounting one block.
+    expect(error.mock.calls.flat().join(" ")).not.toMatch(/same key/i);
+    error.mockRestore();
+  });
+
   it("renders code blocks in a pre element", () => {
     renderThread({
       messages: [

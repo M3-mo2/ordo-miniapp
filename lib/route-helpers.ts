@@ -16,7 +16,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { OrdoError, type ApiErrorCode, type GateChannel } from "@/lib/types";
 import { SESSION_COOKIE } from "@/lib/session";
-import { MAX_UPLOAD_NAME_BYTES, normalizeSafeName } from "@/lib/filename";
+import { isSafeUploadName, MAX_UPLOAD_NAME_BYTES } from "@/lib/filename";
+import { MAX_UPLOAD_BYTES } from "@/lib/limits";
 
 /**
  * No response from a user-scoped proxy route may be cached: every one of them
@@ -454,7 +455,7 @@ export function rejectNonMultipartBody(req: NextRequest): NextResponse | null {
 // the post-parse check applies the exact 20 MB limit to the parts.
 
 /** docs/miniapp-api.md §6: the upload size limit Ordo enforces. */
-export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+export { MAX_UPLOAD_BYTES };
 
 /** Boundary lines, part headers and the field name around the file. */
 export const MAX_MULTIPART_SLACK_BYTES = 64 * 1024;
@@ -953,16 +954,12 @@ function isSocketAbort(error: unknown): boolean {
 export { MAX_UPLOAD_NAME_BYTES };
 
 /**
- * True when `name` is safe to hand to Ordo as a single path segment: no
- * separators, no traversal, no NUL or other control characters, bounded length.
- *
- * The rule itself lives in `lib/filename.ts` (it is shared with the download
- * routes and the signed-URL minter); this is the name the upload paths have
- * always imported.
+ * True when `name` is safe to hand to Ordo as a single path segment. The rule
+ * lives in `lib/filename.ts` (shared with the download routes and the
+ * signed-URL minter); this route-facing name is the *same binding*, re-exported
+ * rather than re-implemented.
  */
-export function isSafeUploadName(name: string): boolean {
-  return normalizeSafeName(name) !== null;
-}
+export { isSafeUploadName };
 
 /** `400 { code: "bad_upload" }` — docs/miniapp-api.md §3, §4. */
 export function badUpload(): NextResponse {

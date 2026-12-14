@@ -57,6 +57,7 @@ import {
 } from "@/lib/live-tools";
 import { languageFromFilename } from "@/lib/tool-display";
 import { toTimelineBlocks } from "@/lib/tool-timeline";
+import { STILL_WORKING_COPY } from "@/lib/turn-errors";
 import type { ChatMessage, ToolResult } from "@/lib/types";
 import { detectTextDirection } from "@/lib/utils";
 
@@ -237,13 +238,15 @@ function AssistantReply({
   // terminator lands, which shifts every later block index. Keying by index
   // remounted (and re-highlighted) the neighbours; keying by the block's own
   // identity does not.
-  const firstLineKey = (text: string) => {
+  const firstLineKey = (text: string, index: number) => {
     const line = text.trimStart().split("\n", 1)[0] ?? "";
     let hash = 5381;
     for (let i = 0; i < line.length; i += 1) {
       hash = ((hash * 33) ^ line.charCodeAt(i)) >>> 0;
     }
-    return `p:${hash.toString(36)}`;
+    // The index is the tiebreaker: two blocks that begin with the same line
+    // ("Sure,", an empty line) must not collide on one key and remount.
+    return `p:${hash.toString(36)}:${index}`;
   };
   let toolRun = 0;
 
@@ -269,7 +272,7 @@ function AssistantReply({
   blocks.forEach((block, index) => {
     if (block.type === "prose") {
       items.push({
-        key: firstLineKey(block.text),
+        key: firstLineKey(block.text, index),
         node: (
           <div
             data-testid="message-prose"
@@ -617,9 +620,7 @@ export function ChatThread({
           >
             <TypingIndicator className="py-0" />
             <span>
-              {stillWorkingOnServer
-                ? "Still working on the server. The answer will appear here."
-                : "Reconnecting\u2026"}
+              {stillWorkingOnServer ? STILL_WORKING_COPY : "Reconnecting\u2026"}
             </span>
           </div>
         ) : null}

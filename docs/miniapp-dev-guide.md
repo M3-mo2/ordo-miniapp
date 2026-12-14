@@ -258,10 +258,16 @@ and the service key.
 
 ## 7. Watching Content-Security-Policy violations
 
-The policy in `next.config.ts` ships as **`Content-Security-Policy-Report-Only`**:
-it refuses nothing, it only reports. That is deliberate — the policy has to
-survive Telegram's webview (`frame-ancestors`, the `web.telegram.org` frame, the
-Gloss buttons), and a broken CSP there is a blank Mini App for every user.
+The policy ships **enforcing** (there is no `Content-Security-Policy-Report-Only`
+copy). `lib/security-headers.ts` assembles it, and `npm run build`'s `postbuild`
+step (`scripts/apply-csp-hashes.mjs`) replaces its placeholder `script-src
+'self'` with the SHA-256 hashes of the exact inline boot scripts the build
+emitted (26 script + 1 style hash today). That is why the build command is
+mandatory: a bare `next build` leaves the placeholder and every boot script is
+blocked. The policy is strict enough to be worth watching — `default-src`,
+`script-src`, `style-src`, `img-src`, `font-src`, `connect-src` are all `'self'`,
+`frame-src`/`object-src` are `'none'`, and `frame-ancestors` names only the four
+Telegram Web hosts (`web`, `webk`, `weba`, `webz`).
 
 Reports land at `POST /api/csp-report` (`app/api/csp-report/route.ts`). To watch
 them, read the deploy log and grep the prefix:
@@ -276,8 +282,8 @@ Three things about that line:
 - **It is already redacted.** Every URL is reduced to origin + path before it is
   logged (query and fragment dropped — a document URL can carry a token there),
   and every field is length-bounded. `lib/csp.ts` holds the rules.
-- **`report` means the policy is not enforced yet.** Once promoted, the same
-  violation logs as `enforce`.
+- **Every line is `enforce`.** The policy is not report-only: a violation is a
+  request a real client tried and the browser refused.
 - **Nothing here is authenticated.** The route never reads the session cookie:
   a boot failure is exactly when a violation is most interesting. It refuses
   bodies over 16 KB measured in bytes, and the body is read through a bounded
@@ -296,12 +302,11 @@ Three things about that line:
   limiter in this deployment) — acceptable for a log line, which is why this
   endpoint must never be given state to change.
 
-**To promote the policy** (drop the `-Report-Only` suffix in `next.config.ts`),
-you need evidence first: a real Telegram session — web, iOS, Android, desktop —
-with no `[csp]` lines, in particular no `img-src` violations. If `img-src`
-violations appear for third-party image hosts, the decision is whether those
-images are worth `img-src 'self' https:`; the log is what turns that from a guess
-into a measurement.
+**Changing the policy** needs evidence first: a real Telegram session — web,
+iOS, Android, desktop — with no `[csp]` lines, in particular no `img-src`
+violations. If `img-src` violations appear for third-party image hosts, the
+decision is whether those images are worth opening `img-src`; the log is what
+turns that from a guess into a measurement.
 
 ---
 

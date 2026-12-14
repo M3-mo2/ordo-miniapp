@@ -18,8 +18,9 @@ import {
  * - `img-src`/`connect-src`/`font-src`/`default-src` are enforced `'self'`.
  * - `style-src` is enforced `'self'`; `style-src-attr 'unsafe-inline'` is the
  *   documented exception because React writes a height as a style attribute.
- * - `frame-ancestors` names only `web.telegram.org` (the Mini App frame) and
- *   our own origin. `https://*.telegram.org` let any subdomain frame the app.
+ * - `frame-ancestors` names only the four Telegram Web Mini App hosts
+ *   (`web`, `webk`, `weba`, `webz`) and our own origin.
+ *   `https://*.telegram.org` let any subdomain frame the app.
  * - no X-Frame-Options ever: Telegram renders the Mini App in a frame.
  * - HSTS stays short until Mohamed signs off on the ramp.
  */

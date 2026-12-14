@@ -1,9 +1,9 @@
 // lib/toast.ts — the app's toast store (tiny, dependency-free).
 //
 // The audit's defect was that every `toast.*` call was invisible because no
-// toast surface was mounted. Mounting sonner's `<Toaster/>` fixed the silence
+// toast surface was mounted. Mounting the old `<Toaster/>` fixed the silence
 // but cost 6–12 KB gzip on a route that was already at its 200 KB first-load
-// ceiling (the sonner core itself was ~10 KB of the old bundle), so the app now
+// ceiling (that library's core itself was ~10 KB of the old bundle), so the app now
 // owns the surface: a module-level queue plus `components/toast-host.tsx`.
 //
 // The API mirrors the three calls the app makes (`toast(message)`,

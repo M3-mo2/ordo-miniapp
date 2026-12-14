@@ -55,6 +55,7 @@
 import type { NextRequest } from "next/server";
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
+import { MAX_UPLOADS_PER_IDENTITY } from "@/lib/limits";
 
 /**
  * The bucket for a caller this deployment cannot tell apart (no trusted edge
@@ -286,7 +287,7 @@ export function takeThrottleToken(
 // is released in the pipeline's `finally`, so a failed upload cannot strand it.
 
 /** Concurrent uploads one identity may have in flight. */
-export const MAX_UPLOADS_PER_IDENTITY = 2;
+export { MAX_UPLOADS_PER_IDENTITY };
 
 /** Default process-wide concurrent-upload cap. */
 export const MAX_CONCURRENT_UPLOADS_FALLBACK = 4;

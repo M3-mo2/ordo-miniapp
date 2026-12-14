@@ -22,8 +22,9 @@ import {
  * dynamic rendering and would break the first-load budget.
  *
  * `frame-ancestors` is enforced here too. Telegram renders the Mini App in a
- * frame on web.telegram.org, so X-Frame-Options is not an option; the list is
- * narrowed to that one origin in the shared builder.
+ * frame on several Web hosts, so X-Frame-Options is not an option; the shared
+ * builder narrows the list to the four origins in `TELEGRAM_WEB_ORIGINS`
+ * (web, webk, weba, webz).
  */
 
 const PINNED_ORIGIN = (process.env.APP_ORIGIN ?? "").trim().replace(/\/+$/, "");

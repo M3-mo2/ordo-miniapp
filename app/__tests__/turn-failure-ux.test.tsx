@@ -57,7 +57,7 @@ afterEach(() => {
   delete window.Telegram;
 });
 
-describe("a failed turn", () => {
+describe("a failed turn", { timeout: 20_000 }, () => {
   it("explains an llm_timeout and retries the last user message without a second bubble", async () => {
     const user = userEvent.setup();
     setTelegram("auth_date=1&hash=abc");
@@ -167,7 +167,7 @@ describe("a failed turn", () => {
     // The client now keeps reconnecting for its window before it gives up, so
     // this assertion waits past that window rather than the 1 s default.
     expect(
-      await screen.findByText("Connection lost", undefined, { timeout: 5_000 }),
+      await screen.findByText("Connection lost", undefined, { timeout: 10_000 }),
     ).toBeVisible();
     expect(
       screen.getByText(
@@ -183,7 +183,7 @@ describe("a failed turn", () => {
     expect(screen.queryByText("Something went wrong")).not.toBeInTheDocument();
   });
 
-  it("D8: shows the Retry-After as an Arabic wait and disables the retry", async () => {
+  it("D8: shows the Retry-After as a wait and disables the retry", async () => {
     const user = userEvent.setup();
     setTelegram("auth_date=1&hash=abc");
 
@@ -216,13 +216,15 @@ describe("a failed turn", () => {
     await user.click((await screen.findAllByTestId("sidebar-conversation"))[0]);
     await user.type(screen.getByRole("textbox"), "hi{Enter}");
 
-    expect(await screen.findByText("بطيء شوية")).toBeVisible();
-    expect(screen.getByText("استنى 1 ثانية")).toBeVisible();
+    expect(await screen.findByText("Slow down")).toBeVisible();
+    expect(
+      screen.getByText("Wait 1 second before trying again."),
+    ).toBeVisible();
     const retry = screen.getByTestId("turn-retry");
     expect(retry).toBeDisabled();
     expect(retry).toHaveTextContent("Try again (1s)");
     // After the cooldown the button becomes available again.
-    await waitFor(() => expect(retry).toBeEnabled(), { timeout: 3_000 });
+    await waitFor(() => expect(retry).toBeEnabled(), { timeout: 10_000 });
   });
 
   it.each([

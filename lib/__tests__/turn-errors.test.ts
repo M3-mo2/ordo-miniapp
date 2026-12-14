@@ -53,8 +53,8 @@ const EXPECTED: Record<
     retryable: true,
   },
   rate_limited: {
-    title: "بطيء شوية",
-    body: "استنى شوية وجرّب تاني.",
+    title: "Slow down",
+    body: "Too many requests right now. Try again in a few seconds.",
     retryable: true,
   },
   bad_session: {
@@ -99,13 +99,13 @@ describe("turnErrorCopy", () => {
 
   it("fills a rate_limited wait from Retry-After", () => {
     expect(turnErrorCopy("rate_limited", 7)).toEqual({
-      title: "بطيء شوية",
-      body: "استنى 7 ثانية",
+      title: "Slow down",
+      body: "Wait 7 seconds before trying again.",
       retryable: true,
     });
     // Without a header the honest cooldown copy remains.
     expect(turnErrorCopy("rate_limited").body).toBe(
-      "استنى شوية وجرّب تاني.",
+      "Too many requests right now. Try again in a few seconds.",
     );
   });
 
