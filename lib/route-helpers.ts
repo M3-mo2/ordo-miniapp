@@ -331,6 +331,11 @@ function pinnedOrigin(): string | null {
   return value === undefined || value === "" ? null : value;
 }
 
+/** The deployment's own public origin, for routes that must name it (CORS). */
+export function appOrigin(): string | null {
+  return pinnedOrigin();
+}
+
 /**
  * Returns a `403 { code: "forbidden" }` when a mutating request is not provably
  * same-origin, or `null` when it may proceed. Fail-closed, in this order:

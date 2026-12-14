@@ -4,6 +4,7 @@ import {
   buildEnforcedCsp,
   buildSecurityHeaders,
   FRAME_ANCESTORS,
+  TELEGRAM_WEB_ORIGINS,
 } from "@/lib/security-headers";
 
 /**
@@ -77,12 +78,15 @@ describe("security headers", () => {
     expect(reportOnly).toBeUndefined();
   });
 
-  it("narrows frame-ancestors to the Mini App frame and our own origin", async () => {
+  it("narrows frame-ancestors to the Telegram Web hosts and our own origin", async () => {
     const csp = byKey(await headerList(), "Content-Security-Policy")!;
     expect(csp).toContain(FRAME_ANCESTORS);
+    // Every host that can frame a Mini App must be here: dropping one blanks the
+    // app on that client (web/k/a are all live, webz redirects to weba).
     expect(FRAME_ANCESTORS).toBe(
-      "frame-ancestors 'self' https://web.telegram.org",
+      "frame-ancestors 'self' https://web.telegram.org https://webk.telegram.org https://weba.telegram.org https://webz.telegram.org",
     );
+    expect(TELEGRAM_WEB_ORIGINS).toHaveLength(4);
     expect(csp).not.toContain("https://*.telegram.org");
     expect(csp).not.toContain("frame-ancestors 'none'");
   });

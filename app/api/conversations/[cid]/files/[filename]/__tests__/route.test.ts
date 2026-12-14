@@ -57,15 +57,19 @@ function bytesResponse(
 function request(
   cid: string,
   filename: string,
-  options: { withSession?: boolean; token?: string } = {},
+  options: { withSession?: boolean; token?: string; origin?: string } = {},
 ): NextRequest {
   const { withSession = true } = options;
   const query = options.token ? `?t=${encodeURIComponent(options.token)}` : "";
+  const headers: Record<string, string> = withSession
+    ? { cookie: `${SESSION_COOKIE}=${TOKEN}` }
+    : {};
+  if (options.origin) headers.origin = options.origin;
   return new NextRequest(
     `http://localhost/api/conversations/${cid}/files/${encodeURIComponent(filename)}${query}`,
     {
       method: "GET",
-      headers: withSession ? { cookie: `${SESSION_COOKIE}=${TOKEN}` } : {},
+      headers,
     },
   );
 }
@@ -109,7 +113,7 @@ describe("GET /api/conversations/[cid]/files/[filename]", () => {
     );
 
     const res = await fileGet(
-      request("c_9f2a1b", "main.py"),
+      request("c_9f2a1b", "main.py", { origin: "https://web.telegram.org" }),
       context("c_9f2a1b", "main.py"),
     );
 
@@ -129,10 +133,12 @@ describe("GET /api/conversations/[cid]/files/[filename]", () => {
     expect(res.headers.get("last-modified")).toBe(
       "Fri, 23 Oct 2026 14:55:27 GMT",
     );
-    // Telegram's WebApp.downloadFile reads the URL from web.telegram.org.
+    // Telegram's WebApp.downloadFile reads the URL from the web client origin,
+    // and Telegram Web ships several hosts — echo the caller, not one fixed host.
     expect(res.headers.get("access-control-allow-origin")).toBe(
       "https://web.telegram.org",
     );
+    expect(res.headers.get("vary")).toBe("Origin");
 
     const [url, init] = fetchMock.mock.calls.at(-1) ?? [];
     expect(String(url)).toBe(
@@ -271,6 +277,32 @@ describe("GET /api/conversations/[cid]/files/[filename]", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
+
+  it("echoes the requesting Telegram Web host and nothing else", async () => {
+    for (const origin of [
+      "https://webk.telegram.org",
+      "https://weba.telegram.org",
+      "https://webz.telegram.org",
+    ]) {
+      fetchMock.mockResolvedValueOnce(
+        bytesResponse(new TextEncoder().encode("x"), "text/plain", "f.txt"),
+      );
+      const res = await fileGet(
+        request("c_9f2a1b", "f.txt", { origin }),
+        context("c_9f2a1b", "f.txt"),
+      );
+      expect(res.headers.get("access-control-allow-origin")).toBe(origin);
+    }
+
+    fetchMock.mockResolvedValueOnce(
+      bytesResponse(new TextEncoder().encode("x"), "text/plain", "f.txt"),
+    );
+    const evil = await fileGet(
+      request("c_9f2a1b", "f.txt", { origin: "https://webk.telegram.org.evil.io" }),
+      context("c_9f2a1b", "f.txt"),
+    );
+    expect(evil.headers.get("access-control-allow-origin")).toBeNull();
+  });
 
   it("never writes the minted token to the log", async () => {
     const token = mintDownloadToken("c1", "main.py", TOKEN);

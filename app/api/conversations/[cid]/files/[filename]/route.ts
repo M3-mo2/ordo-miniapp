@@ -31,7 +31,8 @@ import {
   OrdoError,
   type ApiErrorCode,
 } from "@/lib/types";
-import { errorBody, invalidSession, NO_STORE } from "@/lib/route-helpers";
+import { appOrigin, errorBody, invalidSession, NO_STORE } from "@/lib/route-helpers";
+import { TELEGRAM_WEB_ORIGINS } from "@/lib/security-headers";
 import { withPublicRoute, type RouteArgs } from "@/lib/route-pipeline";
 import {
   isSafeDownloadFilename,
@@ -196,8 +197,16 @@ const handle = withPublicRoute({ cid: true }, async ({ req, cid }) => {
   headers.set("content-disposition", contentDisposition(name));
   headers.set("cache-control", "no-store");
   // Telegram's `WebApp.downloadFile` fetches this URL from the web client
-  // origin, so the token-bearing response must be readable there.
-  headers.set("Access-Control-Allow-Origin", "https://web.telegram.org");
+  // origin, so the token-bearing response must be readable there. Telegram Web
+  // ships several hosts (web/k/a), and echoing the exact requesting origin is
+  // the only correct form of a single-valued `ACAO`: set it when the caller is
+  // one of ours, stay silent otherwise.
+  const caller = req.headers.get("origin");
+  const allowed: readonly string[] = [...TELEGRAM_WEB_ORIGINS, appOrigin() ?? ""];
+  if (caller !== null && allowed.includes(caller)) {
+    headers.set("Access-Control-Allow-Origin", caller);
+    headers.set("Vary", "Origin");
+  }
 
   return new Response(upstream.body, { status: 200, headers });
 });
