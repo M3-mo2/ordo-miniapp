@@ -31,13 +31,13 @@ import {
   OrdoError,
   type ApiErrorCode,
 } from "@/lib/types";
-import { errorBody, NO_STORE } from "@/lib/route-helpers";
+import { errorBody, invalidSession, NO_STORE } from "@/lib/route-helpers";
 import { withPublicRoute, type RouteArgs } from "@/lib/route-pipeline";
 import {
   isSafeDownloadFilename,
   readDownloadSession,
 } from "@/lib/download-token";
-import { SESSION_COOKIE } from "@/lib/session";
+import { SESSION_COOKIE, isWellFormedSessionToken } from "@/lib/session";
 
 const FILE_NAMES = new WeakMap<NextRequest, string>();
 
@@ -119,7 +119,13 @@ const handle = withPublicRoute({ cid: true }, async ({ req, cid }) => {
   // we accept the signed token — and `readDownloadSession` compares the sealed
   // cid/filename against this request's own path, so a token minted for another
   // conversation or file cannot be replayed here.
-  const cookieSession = req.cookies.get(SESSION_COOKIE)?.value ?? null;
+  //
+  // A cookie that is not even a token's shape is not a session: it used to be
+  // forwarded to Ordo as `Bearer garbage` (finding 5), so it is dropped here.
+  // If no valid `?t=` token takes over, the answer is `invalid_session`.
+  const rawCookie = req.cookies.get(SESSION_COOKIE)?.value ?? null;
+  const cookieSession =
+    rawCookie !== null && isWellFormedSessionToken(rawCookie) ? rawCookie : null;
   let session: string | null;
   try {
     session = readDownloadSession(req, cid, name, cookieSession);
@@ -127,7 +133,9 @@ const handle = withPublicRoute({ cid: true }, async ({ req, cid }) => {
     // The signing key is missing or unusable; that is a refusal, not a 500.
     session = null;
   }
-  if (session === null) return badSession();
+  if (session === null) {
+    return rawCookie === null ? badSession() : invalidSession();
+  }
 
   const baseUrl = process.env.ORDO_API_URL;
   const apiKey = process.env.ORDO_API_KEY;

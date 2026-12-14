@@ -8,22 +8,56 @@
 // The guard → session → id → media type → capped body order is the pipeline's
 // (`withRoute`), including the answer to "a chunked body declares no length":
 // the form is parsed *through* the cap, never buffered by `req.formData()` and
-// checked afterwards.
+// checked afterwards. Admission (2 uploads per identity, 8 process-wide) is the
+// pipeline's too, so an unauthenticated caller cannot buy a buffered 20 MB body
+// with a made-up cookie (findings 1 and 2).
+//
+// **What is forwarded is not the bytes that arrived.** The raw part headers are
+// read by `lib/multipart.ts` first, because `FormData` cannot see a second
+// filename parameter (`filename="../../etc/passwd"; filename*=UTF-8''ok.txt`
+// parses as `ok.txt` here and as `../../etc/passwd` in python-multipart). Every
+// file part must carry exactly one filename parameter, its name must pass the
+// shared name rule, and the form is then rebuilt from the parsed parts so Ordo
+// never receives a byte this route did not verify.
 
 import { NextResponse } from "next/server";
 import { OrdoError } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
+import { normalizeSafeName } from "@/lib/filename";
+import { inspectMultipartFilenames } from "@/lib/multipart";
 import {
   badUpload,
   errorBody,
   fileTooLarge,
-  isSafeUploadName,
   MAX_MULTIPART_SLACK_BYTES,
   MAX_UPLOAD_BYTES,
   NO_STORE,
   uploadedBytes,
 } from "@/lib/route-helpers";
 import { withRoute } from "@/lib/route-pipeline";
+
+/**
+ * Rebuilds the multipart form with the canonical (NFC) name of every file part.
+ *
+ * `new File([value], …)` references the parsed part's blob rather than copying
+ * it, and `fetch` serialises the form as a stream, so this does not hold a
+ * second 20 MB copy. Returns `null` if a parsed name is not safe — which is a
+ * body the raw-header check should already have refused, kept as a second line
+ * because the two parsers are allowed to disagree.
+ */
+function canonicalForm(form: FormData): FormData | null {
+  const out = new FormData();
+  for (const [field, value] of form.entries()) {
+    if (typeof value === "string") {
+      out.append(field, value);
+      continue;
+    }
+    const name = normalizeSafeName(value.name);
+    if (name === null) return null;
+    out.append(field, new File([value], name, { type: value.type }));
+  }
+  return out;
+}
 
 export const POST = withRoute(
   {
@@ -32,7 +66,7 @@ export const POST = withRoute(
     limit: "upload",
   },
   async ({ session, cid, body }) => {
-    const { form, raw, contentType } = body;
+    const { form, bytes, contentType } = body;
     // A body that is not valid multipart cannot be forwarded; an empty form is
     // sent instead so Ordo answers its documented `400 no_file` rather than this
     // route inventing a different failure.
@@ -42,42 +76,43 @@ export const POST = withRoute(
       return fileTooLarge();
     }
 
-    // S-7: every file part's name is forwarded to Ordo with the service key, so
-    // every one of them is checked — not just the part named `file`. A body can
-    // carry further file parts, and they used to travel unchanged: `file2;
-    // filename="../../etc/passwd"` reached Ordo even when `file` itself was
-    // clean.
-    //
-    // An unsafe name is rejected, never renamed: a silent rename would make the
-    // name the user sees differ from the name Ordo stores. A second upload part
-    // is refused rather than dropped — the client sends exactly one `file`, so
-    // an extra one is a body we cannot vouch for, and dropping it silently would
-    // hide that from whoever has to debug the upload.
-    //
-    // Refusing keeps the body forwarded unchanged, so the invariant is simple:
-    // what reaches Ordo is exactly what a client sent, and it carries no file
-    // part this route did not look at.
-    //
-    // The forwarded body is the capped `Blob` (`raw`) with the original
-    // multipart boundary, not the parsed `FormData`: serialising FormData would
-    // materialise a second full copy of an upload that is already up to 20 MB.
-    let uploadParts = 0;
-    for (const [name, value] of form.entries()) {
-      if (typeof value === "string") continue;
-      if (!isSafeUploadName(value.name)) return badUpload();
-      uploadParts += 1;
-      if (name !== "file" || uploadParts > 1) return badUpload();
+    // S-7 / finding 1: every file part's *raw* name is inspected, and only a
+    // body whose names all validate is forwarded. A second filename parameter,
+    // or a raw name that differs from the parsed one, is refused — never
+    // "fixed".
+    if (bytes !== null && contentType !== null) {
+      const inspection = inspectMultipartFilenames(bytes, contentType);
+      if (!inspection.ok) return badUpload();
+
+      const parsedFiles = [...form.entries()].filter(
+        (entry): entry is [string, File] => typeof entry[1] !== "string",
+      );
+      // The two parsers must agree on how many file parts there are; a
+      // disagreement means one of them is reading a body this route did not.
+      if (parsedFiles.length !== inspection.names.length) return badUpload();
+      for (let i = 0; i < parsedFiles.length; i += 1) {
+        const [field, value] = parsedFiles[i] as [string, File];
+        const canonical = normalizeSafeName(value.name);
+        if (field !== "file" || canonical === null) return badUpload();
+        if (canonical !== inspection.names[i]) return badUpload();
+      }
+    } else if ([...form.entries()].some(([, value]) => typeof value !== "string")) {
+      // No raw bytes to verify, yet the form produced a file part: not a body
+      // this route can vouch for.
+      return badUpload();
     }
+
+    const forwarded = canonicalForm(form);
+    if (forwarded === null) return badUpload();
 
     let data: unknown;
     try {
       data = await ordoFetch(`/api/conversations/${cid}/uploads`, {
         method: "POST",
         session,
-        init:
-          raw === null || contentType === null
-            ? { body: form }
-            : { body: raw, headers: { "content-type": contentType } },
+        // The form, not the original `raw` blob: fetch sets a fresh boundary
+        // and serialises the names this route verified.
+        init: { body: forwarded },
       });
     } catch (error) {
       if (error instanceof OrdoError) {

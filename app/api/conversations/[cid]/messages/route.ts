@@ -34,7 +34,7 @@ type MessagesBody = {
 };
 
 export const POST = withRoute(
-  { cid: true, body: { kind: "json" }, limit: "turn" },
+  { cid: true, body: { kind: "json" }, limit: "turn", throttle: "turn" },
   async ({ req, session, cid, body: parsedValue, release: releaseSlot }) => {
     // Forward only the documented fields (`text`, `upload`, `retry`); anything
     // else in the body is not part of the contract. An absent, unparsable or

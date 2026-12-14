@@ -59,9 +59,11 @@ afterEach(() => {
 });
 
 describe("ApiErrorCode", () => {
-  it("matches the fifteen codes in docs/miniapp-api.md §3", () => {
-    // Guards against silent drift from the contract: the doc's table has
-    // exactly these codes, and `channels` appears only on `not_subscribed`.
+  it("matches the documented codes: Ordo's fifteen plus three Mini-App-local ones", () => {
+    // Guards against silent drift from the contract: Ordo's table has fifteen
+    // codes, and `invalid_session`/`too_many_uploads`/`rate_limited` are this
+    // app's own (docs §3 "Mini-App-local refusals"). `channels` appears only on
+    // `not_subscribed`.
     expect([...API_ERROR_CODES].sort()).toEqual(
       [
         "bad_api_key",
@@ -79,6 +81,9 @@ describe("ApiErrorCode", () => {
         "bad_upload",
         "unsupported_file_type",
         "error",
+        "invalid_session",
+        "too_many_uploads",
+        "rate_limited",
       ].sort(),
     );
   });

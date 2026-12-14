@@ -2,6 +2,16 @@
 // The /vitest entry point is the officially supported integration and does
 // not require Vitest globals to be enabled.
 import "@testing-library/jest-dom/vitest";
+import { beforeEach } from "vitest";
+import { resetRequestLimits } from "@/lib/request-limits";
+
+// The per-identity token buckets and upload slots are process-global state
+// (like the proxy semaphore). Every test starts from a clean budget so one
+// test's flood cannot leak into the next, and a test that exercises a cap does
+// not depend on file order.
+beforeEach(() => {
+  resetRequestLimits();
+});
 
 // jsdom does not implement ResizeObserver. `use-stick-to-bottom` (the
 // scroll container behind the AI Elements `Conversation`) constructs one in a

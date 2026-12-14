@@ -162,19 +162,25 @@ client can render the gate screen without a second request:
 | `bad_upload` | 400 | `POST .../messages` carried an `upload` name that is not a bare, sanitized filename present in this conversation's workspace. | Only send filenames the uploads route just returned. |
 | `error` | 500 | Unexpected server failure (e.g. `POST /api/conversations` could not read back the row it just created; a non-404 error under `/api`). | Retry once; if it persists, surface a generic error. |
 
-**Mini-App-local refusals.** Three codes come from this app's own routes, not
+**Mini-App-local refusals.** Six codes come from this app's own routes, not
 from Ordo, and are deliberately not rows in the table above (which mirrors
 Ordo's contract): `forbidden` (403) — a mutating request the proxy could not
 prove same-origin, so it never reached Ordo; do not retry the same request. The
 browser sets the headers this checks, so a client that sees it is either on a
-page served from another origin or talking to a misconfigured `APP_ORIGIN`.
-`unsupported_media_type` (415) — a body whose
-`Content-Type` was not `application/json` (or `multipart/form-data` on
+page served from another origin or talking to a misconfigured `APP_ORIGIN`
+(without a pin the guard fails closed). `unsupported_media_type` (415) — a body
+whose `Content-Type` was not `application/json` (or `multipart/form-data` on
 `.../uploads`), refused before parsing. `switch_required` (409) —
 `POST /api/session` carried a valid existing session for a different `initData`
 user and no `confirmSwitch: true`; ask the user before switching, then re-post
-with the flag. None of them clears the session cookie: a refusal is not a
-logout.
+with the flag. `invalid_session` (401) — the session cookie is present but is
+not even the shape of a token (empty, junk, too long, or carrying a byte a
+header cannot hold): re-exchange via `POST /api/session` exactly as for
+`bad_session`; the request never reached Ordo. `too_many_uploads` (429) — this
+client identity already has the maximum concurrent uploads in flight; wait for
+`Retry-After` seconds and retry once. `rate_limited` (429) — the per-identity
+budget for `POST /api/session` or a turn POST is empty; wait for `Retry-After`
+seconds. None of them clears the session cookie: a refusal is not a logout.
 
 The reverse holds for `POST /api/session`'s own failures: `400 bad_request`,
 `401 bad_initdata`, `403 banned` and `502 error` **do** clear the session cookie
@@ -222,8 +228,14 @@ unauthenticated (no bearer) route, and the entry point for every flow.
   ```
 
 - **Errors:** `401 bad_api_key`, `400 bad_request`, `401 bad_initdata`,
-  `403 banned`.
+  `403 banned`, `429 rate_limited`.
 - **Behavioral notes:**
+  - **Per-identity budget:** 6 requests in a burst, refilling at 0.2/s
+    (12/minute sustained), keyed on the client identity the edge reports (not
+    on a caller-supplied `X-Forwarded-For`). Over budget is
+    **`429 rate_limited`** with `Retry-After`; the request is refused before it
+    takes a concurrency slot, so a flood here cannot make other routes answer
+    `429 busy`. A launch is one exchange; six in a burst means a retry loop.
   - On first contact the user row is **created** exactly as the bot creates it:
     language is seeded to `"ar"` for any `ar*` Telegram `language_code`, otherwise
     to the server default (`en`); `is_admin` is set when the id is listed in
@@ -460,9 +472,9 @@ Send one chat turn and consume the **SSE stream**. See §5 for the stream format
 - **Success:** `200` with `Content-Type: text/event-stream` and the SSE body
   described in §5.
 - **Errors (HTTP, before the stream starts):** `401 bad_api_key`,
-  `401 bad_session`, `403 banned`, `404 not_found`, `403 not_subscribed`
-  (+`channels`), `403 no_balance`, `409 busy`, `400 empty_text`,
-  `400 bad_upload`.
+  `401 bad_session`, `401 invalid_session`, `403 banned`, `404 not_found`,
+  `403 not_subscribed` (+`channels`), `403 no_balance`, `409 busy`,
+  `429 rate_limited`, `400 empty_text`, `400 bad_upload`.
 - **Pre-chat check ordering (this decides which error you see first):**
 
   1. **Ownership** → `404 not_found`
@@ -480,6 +492,9 @@ Send one chat turn and consume the **SSE stream**. See §5 for the stream format
     "inspect this file and ask what is needed" instruction (see §6). With
     `upload` and `text`, the `text` is used verbatim as the request.
   - A bad `upload` name is rejected here, before the stream — no `200` is sent.
+  - **Per-identity budget:** 6 turns in a burst, refilling at 0.5/s (30/minute
+    sustained), for the same trusted identity as `/api/session`. Over budget is
+    `429 rate_limited` with `Retry-After`, before any concurrency slot is taken.
 
 ---
 
@@ -498,10 +513,18 @@ next `messages` call. This route does **not** contact the model.
 
   Use the returned `filename` as the `upload` value on the next `messages`
   call.
-- **Errors:** `401 bad_api_key`, `401 bad_session`, `403 banned`, `404 not_found`,
-  `403 not_subscribed` (+`channels`), `403 no_balance`, `413 file_too_large`,
-  `400 no_file`, `400 unsupported_file_type`.
+- **Errors:** `401 bad_api_key`, `401 bad_session`, `401 invalid_session`,
+  `403 banned`, `404 not_found`, `403 not_subscribed` (+`channels`),
+  `403 no_balance`, `429 too_many_uploads`, `413 file_too_large`, `400 no_file`,
+  `400 unsupported_file_type`, `400 bad_upload`.
 - **Behavioral notes:**
+  - **Admission before bytes.** The session cookie is verified for shape before
+    the body is read, and an upload is admitted only if this client identity has
+    fewer than **2** uploads in flight (process-wide, fewer than **4**). Over
+    either cap the answer is **`429 too_many_uploads`** with `Retry-After: 1`;
+    the slot is released when the request finishes, fails or is refused. This
+    is what stops an unauthenticated caller buying a buffered 20 MB body with a
+    made-up cookie.
   - Size cap: **20 MB** (`20 * 1024 * 1024` bytes). Oversize is detected twice:
     an early `Content-Length` pre-check (before reading the body) and a bounded
     chunked read; both answer `413`.
@@ -1075,10 +1098,24 @@ rule**: images sent to the Telegram bot directly are still accepted.
   characters. An unusable upload name falls back to the literal name **`file`**
   (it does **not** 400 the request).
 - The Mini App route refuses, with **`400 bad_upload`**, a name that is not a
-  single plain segment: empty, `.`, containing `..`, any `/` or `\`, a C0
-  control character (NUL included), or longer than 255 characters. It **refuses
-  rather than rewrites** — the name Ordo receives is byte-for-byte the name the
-  client sent, so the name the user sees is the name that was stored.
+  single plain segment: empty or an empty stem (`.env`), `.`, containing `..`,
+  any `/` or `\`, a C0/C1 control character (NUL included), a bidi control or
+  other invisible format character, a name longer than **255 bytes**, a name
+  with leading/trailing whitespace, or one ending in `.` or a space. Trailing
+  dots and spaces are refused because Windows/SMB and several normalisers drop
+  them, so `evil.txt.` and `evil.txt ` are the same file as `evil.txt`. It
+  **refuses rather than rewrites** a name that fails the rule.
+- The Mini App **reads the multipart part headers itself** before forwarding
+  anything. A file part must carry exactly one filename parameter; a part with
+  both `filename` and `filename*`, or two `filename` parameters, is refused
+  with `400 bad_upload` even when the two values agree. This closes the parser
+  disagreement where Node (undici) prefers `filename*` and Python
+  (`python-multipart`, Ordo's parser) ignores it:
+  `filename="../../etc/passwd"; filename*=UTF-8''ok.txt` validated here as
+  `ok.txt` and arrived at Ordo as `../../etc/passwd`. Every name is
+  NFC-normalised before it is validated and forwarded, and the forwarded body
+  is re-serialised from the verified parts — Ordo never receives the original
+  bytes.
 - Percent-escapes are decoded **once** for that check only: a name whose decoded
   form is a traversal or a separator (`%2e%2e%2fetc%2fpasswd`, `%2Fetc%2Fpasswd`)
   is refused, while an escape that decodes to something harmless (`%20`, the `%`

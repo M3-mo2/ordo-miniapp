@@ -133,12 +133,28 @@ function context(cid: string): { params: Promise<{ cid: string }> } {
 
 const originalFile = globalThis.File;
 const originalBlob = globalThis.Blob;
+const originalFormData = globalThis.FormData;
 
-beforeEach(() => {
-  // Restore Node's File/Blob so `req.formData()` can parse multipart (see the
-  // file header). Scoped to this test file.
+/**
+ * Node's (undici) `FormData` constructor, recovered from a parsed response.
+ * jsdom's `FormData.append` coerces a Node `File` to a plain `Blob`, dropping
+ * `.name`; undici's keeps it, which is what the route uses in production. The
+ * route is exercised against the real implementation, not the jsdom shim.
+ */
+async function nodeFormDataConstructor(): Promise<typeof FormData> {
+  const parsed = await new Response(
+    '--P\r\nContent-Disposition: form-data; name="x"\r\n\r\n1\r\n--P--\r\n',
+    { headers: { "content-type": "multipart/form-data; boundary=P" } },
+  ).formData();
+  return parsed.constructor as typeof FormData;
+}
+
+beforeEach(async () => {
+  // Restore Node's File/Blob/FormData so the multipart body round-trips (see
+  // the file header). Scoped to this test file.
   globalThis.File = NodeFile as unknown as typeof File;
   globalThis.Blob = NodeBlob as unknown as typeof Blob;
+  globalThis.FormData = await nodeFormDataConstructor();
 
   vi.stubEnv("ORDO_API_URL", ORDO_URL);
   vi.stubEnv("ORDO_API_KEY", API_KEY);
@@ -149,6 +165,7 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.File = originalFile;
   globalThis.Blob = originalBlob;
+  globalThis.FormData = originalFormData;
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -181,17 +198,16 @@ describe("POST /api/conversations/[cid]/uploads", () => {
     const headers = new Headers(init?.headers);
     expect(headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
     expect(headers.get("x-api-key")).toBe(API_KEY);
-    // The original boundary rides on the forwarded Blob; fetch must not
-    // re-serialise a FormData into a second full copy (S-2).
-    expect(headers.get("content-type")).toBe(
-      "multipart/form-data; boundary=----ordoUploadBoundary",
-    );
+    // The body is re-serialised from the verified form (finding 1), so no
+    // Content-Type is pinned here: fetch generates the multipart boundary.
+    expect(headers.get("content-type")).toBeNull();
 
-    const body = init?.body as Blob;
-    expect(body).toBeInstanceOf(Blob);
-    const text = await body.text();
-    expect(text).toContain('name="file"; filename="notes.txt"');
-    expect(text).toContain("hello");
+    const body = init?.body as FormData;
+    expect(body).toBeInstanceOf(FormData);
+    expect([...body.keys()]).toEqual(["file"]);
+    const uploaded = body.get("file") as File;
+    expect(uploaded.name).toBe("notes.txt");
+    expect(await uploaded.text()).toBe("hello");
   });
 
   it("passes through an unsupported_file_type 400", async () => {
@@ -224,11 +240,11 @@ describe("POST /api/conversations/[cid]/uploads", () => {
 
       expect(res.status).toBe(200);
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      const body = (fetchMock.mock.calls.at(-1)?.[1]?.body ?? {}) as Blob;
-      expect(body).toBeInstanceOf(Blob);
-      const text = await body.text();
-      expect(text).toContain('name="file"; filename="notes.txt"');
-      expect(text).toContain("hello");
+      const body = (fetchMock.mock.calls.at(-1)?.[1]?.body ?? {}) as FormData;
+      expect(body).toBeInstanceOf(FormData);
+      const uploaded = body.get("file") as File;
+      expect(uploaded.name).toBe("notes.txt");
+      expect(await uploaded.text()).toBe("hello");
     },
   );
 

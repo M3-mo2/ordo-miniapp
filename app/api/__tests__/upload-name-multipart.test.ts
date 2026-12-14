@@ -45,11 +45,23 @@ function uploadRequest(name: string): NextRequest {
 
 const originalFile = globalThis.File;
 const originalBlob = globalThis.Blob;
+const originalFormData = globalThis.FormData;
 
-beforeEach(() => {
-  // jsdom's File/Blob fail undici's brand assertion inside `req.formData()`.
+/** Node's (undici) FormData constructor; jsdom's drops a File's `.name`. */
+async function nodeFormDataConstructor(): Promise<typeof FormData> {
+  const parsed = await new Response(
+    '--P\r\nContent-Disposition: form-data; name="x"\r\n\r\n1\r\n--P--\r\n',
+    { headers: { "content-type": "multipart/form-data; boundary=P" } },
+  ).formData();
+  return parsed.constructor as typeof FormData;
+}
+
+beforeEach(async () => {
+  // jsdom's File/Blob/FormData fail undici's brand assertions inside
+  // `req.formData()` and drop the File name on append.
   globalThis.File = NodeFile as unknown as typeof File;
   globalThis.Blob = NodeBlob as unknown as typeof Blob;
+  globalThis.FormData = await nodeFormDataConstructor();
 
   vi.stubEnv("ORDO_API_URL", ORDO_URL);
   vi.stubEnv("ORDO_API_KEY", API_KEY);
@@ -67,6 +79,7 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.File = originalFile;
   globalThis.Blob = originalBlob;
+  globalThis.FormData = originalFormData;
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -145,16 +158,14 @@ function twoParts(second: { name: string; filename: string }): NextRequest {
 }
 
 /**
- * The multipart body the route actually handed to Ordo. The route forwards the
- * capped `Blob` (not a re-serialised `FormData`), so parse it here with the
- * original boundary to assert what Ordo would receive.
+ * The multipart form the route actually handed to Ordo. The route re-serialises
+ * the parsed form with the verified names (finding 1), so the body is a
+ * `FormData`, not the original bytes.
  */
 async function forwardedForm(): Promise<FormData> {
-  const sent = fetchMock.mock.calls[0]?.[1]?.body as Blob;
-  expect(sent).toBeInstanceOf(Blob);
-  return new Response(sent, {
-    headers: { "content-type": `multipart/form-data; boundary=${BOUNDARY}` },
-  }).formData();
+  const sent = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+  expect(sent).toBeInstanceOf(FormData);
+  return sent;
 }
 
 describe("uploads: a second file part beside `file`", () => {

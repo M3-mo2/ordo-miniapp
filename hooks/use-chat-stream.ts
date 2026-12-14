@@ -1326,7 +1326,9 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     if (terminalRef.current) {
       if (
         mountedRef.current &&
-        (code === "bad_session" || code === "not_found")
+        (code === "bad_session" ||
+          code === "invalid_session" ||
+          code === "not_found")
       ) {
         setError(code);
       }
@@ -1371,7 +1373,9 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     if (mountedRef.current) {
       setStreaming(false);
       setError(
-        code === "bad_session" || code === "not_found" ? code : "stopped",
+        code === "bad_session" || code === "invalid_session" || code === "not_found"
+          ? code
+          : "stopped",
       );
     }
   }, [cid, clearWatchdog, clearReconnect, fail]);

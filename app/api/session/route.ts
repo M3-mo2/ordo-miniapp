@@ -30,6 +30,7 @@ import {
   SESSION_COOKIE,
   clearSessionCookie,
   clearSessionUserCookie,
+  isWellFormedSessionToken,
   readSessionUser,
   setSessionCookie,
   setSessionUserCookie,
@@ -126,7 +127,7 @@ export const POST = withPublicRoute(
   // cannot send `application/json`, so the login-CSRF shape is refused at the
   // header). S-4's byte cap is its too: `req.json()` would buffer a chunked
   // body of any size before the `initData` length check could run.
-  { body: { kind: "json" } },
+  { body: { kind: "json" }, throttle: "session" },
   async ({ req, body }) => {
     const initData = (body as { initData?: unknown } | null)?.initData;
     if (typeof initData !== "string" || initData.length === 0) {
@@ -143,7 +144,12 @@ export const POST = withPublicRoute(
     // Read the ambient session directly (`readSession` is a pipeline step and
     // this public route intentionally does not use it). It is only a *hint*
     // that an account may already be signed in; Ordo remains the authority.
-    const existingToken = req.cookies.get(SESSION_COOKIE)?.value ?? null;
+    // A cookie that is not even a token's shape is no hint at all — it used to
+    // be forwarded to `GET /api/me` and answered by Ordo (finding 5), so it is
+    // ignored here and the exchange proceeds from a clean slate.
+    const ambient = req.cookies.get(SESSION_COOKIE)?.value ?? null;
+    const existingToken =
+      ambient !== null && isWellFormedSessionToken(ambient) ? ambient : null;
     const confirmSwitch =
       (body as { confirmSwitch?: unknown } | null)?.confirmSwitch === true;
 

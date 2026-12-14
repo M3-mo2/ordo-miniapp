@@ -166,17 +166,17 @@ describe("proxy concurrency limits", () => {
     vi.stubEnv("ORDO_MAX_CONCURRENT_REQUESTS", "1");
     fetchMock.mockImplementation(async () => sseResponse());
 
-    const turn = await messagesPost(turnRequest(undefined, "session-a"), context("c1"));
+    const turn = await messagesPost(turnRequest(undefined, "session.a"), context("c1"));
     expect(turn.status).toBe(200);
 
-    const blocked = await meGet(meRequest("session-b"));
+    const blocked = await meGet(meRequest("session.b"));
     expect(blocked.status).toBe(429);
     expect(await blocked.json()).toEqual({ code: "busy" });
 
     await turn.body?.cancel();
 
     fetchMock.mockResolvedValueOnce(jsonResponse({ balance_cents: 0, balance_usd: 0 }));
-    const allowed = await meGet(meRequest("session-b"));
+    const allowed = await meGet(meRequest("session.b"));
     expect(allowed.status).toBe(200);
   });
 });

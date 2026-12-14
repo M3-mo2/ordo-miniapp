@@ -16,6 +16,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { OrdoError, type ApiErrorCode, type GateChannel } from "@/lib/types";
 import { SESSION_COOKIE } from "@/lib/session";
+import { MAX_UPLOAD_NAME_BYTES, normalizeSafeName } from "@/lib/filename";
 
 /**
  * No response from a user-scoped proxy route may be cached: every one of them
@@ -154,6 +155,50 @@ export function badSession(): NextResponse {
   );
 }
 
+/**
+ * `401 { code: "invalid_session" }` — the cookie exists but is not even the
+ * shape of an Ordo token (empty, junk, too long, or carrying a byte `fetch`
+ * would refuse in a header). It is a session problem, and the client recovers
+ * the same way it recovers from `bad_session`: re-exchange, then retry once.
+ *
+ * Answered locally, before any body is read and before any upstream header is
+ * built (findings 5 and 6). `bad_session` remains the answer when the cookie is
+ * absent altogether, which is the code the client already keys on.
+ */
+export function invalidSession(): NextResponse {
+  return NextResponse.json(
+    { code: "invalid_session" },
+    { status: 401, headers: NO_STORE },
+  );
+}
+
+/**
+ * `429 { code: "too_many_uploads" }` — this identity already has the maximum
+ * concurrent uploads in flight. `Retry-After` is one second: an upload slot is
+ * released as soon as the previous body has been forwarded or refused, not on a
+ * fixed window.
+ */
+export function tooManyUploads(): NextResponse {
+  return NextResponse.json(
+    { code: "too_many_uploads" },
+    { status: 429, headers: { ...NO_STORE, "Retry-After": "1" } },
+  );
+}
+
+/** `429 { code: "rate_limited" }` — the per-identity token bucket is empty. */
+export function rateLimited(retryAfterSeconds: number): NextResponse {
+  return NextResponse.json(
+    { code: "rate_limited" },
+    {
+      status: 429,
+      headers: {
+        ...NO_STORE,
+        "Retry-After": String(Math.max(1, Math.ceil(retryAfterSeconds))),
+      },
+    },
+  );
+}
+
 // ---------------------------------------------------------------------------
 // S-3 — cross-site request guard for every mutating route.
 //
@@ -174,9 +219,11 @@ export function badSession(): NextResponse {
 //     is. With `APP_ORIGIN` set the comparison is the *whole* origin
 //     (scheme + host + port) — behind the Cloudflare tunnel the process may
 //     believe `http` while the browser says `https`, which is why the pin is a
-//     deploy-time setting rather than a guess. Only when the variable is unset
-//     does the check fall back to comparing the hosts the request arrived on;
-//     an unset pin is a known deployment weakness, not a supported mode.
+//     deploy-time setting rather than a guess. When the variable is unset the
+//     guard fails **closed**: `Sec-Fetch-Site` must be `same-origin`/`none`, and
+//     `Origin` is compared only against the host Next.js resolved — never the
+//     client-supplied `Host`/`X-Forwarded-Host` (finding 3). A deployment in
+//     that state logs one warning; it is a misconfiguration, not a mode.
 //   - Neither header present: refuse when the request carries the session
 //     cookie. A cookie-less request has no ambient credential to forge with,
 //     and refusing those would refuse curl and server-to-server callers too.
@@ -214,29 +261,6 @@ function hostOf(value: string): string | null {
 }
 
 /**
- * Every host this request may legitimately have arrived on: the `Host` the
- * browser used, the tunnel's `X-Forwarded-Host`, and the URL Next.js resolved.
- *
- * Fallback only, for when `APP_ORIGIN` is unset. An attacker cannot name our
- * host without controlling our DNS, but a pinned origin is stronger, so a
- * deployment should set `APP_ORIGIN` and stop relying on this.
- */
-function allowedHosts(req: NextRequest): Set<string> {
-  const hosts = new Set<string>();
-  const add = (value: string | null | undefined) => {
-    if (!value) return;
-    const first = value.split(",")[0].trim();
-    if (first.length === 0) return;
-    const host = first.includes("://") ? hostOf(first) : first.toLowerCase();
-    if (host !== null) hosts.add(host);
-  };
-  add(req.headers.get("host"));
-  add(req.headers.get("x-forwarded-host"));
-  add(req.nextUrl.host);
-  return hosts;
-}
-
-/**
  * True when the request carries the ambient credential — the session cookie.
  * Presence is the whole question: a forged or expired cookie is exactly what an
  * attacker would send, and parsing it here would be work done on their path.
@@ -246,23 +270,65 @@ function carriesSession(req: NextRequest): boolean {
 }
 
 /**
+ * True when `origin` names the host Next.js itself resolved for this request
+ * (`req.nextUrl.host`), which is the only host here that is not client-supplied.
+ *
+ * This is the *unpinned* comparison, and it is deliberately narrow: it ignores
+ * `Host` and `X-Forwarded-Host`, because both are attacker-controlled on a
+ * direct request (finding 3). A deployment behind a tunnel usually sees its
+ * internal host in `nextUrl` while the browser says the public one, so an
+ * unpinned app will refuse real same-origin POSTs — which is the intended
+ * fail-closed outcome: set `APP_ORIGIN`.
+ */
+function isResolvedOrigin(req: NextRequest, origin: string): boolean {
+  const originHost = hostOf(origin);
+  if (originHost === null) return false;
+  return originHost === req.nextUrl.host.toLowerCase();
+}
+
+/** One startup warning, not one per request, for an unpinned deployment. */
+let warnedUnpinnedOrigin = false;
+
+function warnUnpinnedOrigin(): void {
+  if (warnedUnpinnedOrigin) return;
+  warnedUnpinnedOrigin = true;
+  console.warn(
+    "APP_ORIGIN is not set: cross-site POSTs are refused unless Sec-Fetch-Site proves same-origin. Set APP_ORIGIN to the public Mini App origin.",
+  );
+}
+
+/** Test hook: lets a test observe the one-time warning again. */
+export function resetOriginWarningForTests(): void {
+  warnedUnpinnedOrigin = false;
+}
+
+/**
  * Is `origin` this app's own origin? `APP_ORIGIN`, when set, is the single
  * answer, compared as a full *origin* (scheme + host + port) so a deployment
  * behind a tunnel pins its public scheme deliberately instead of guessing it.
- * Unset, we fall back to the hosts this request arrived on.
+ *
+ * Unset, the answer is **not** "anything whose host we saw on the way in": the
+ * only host trusted then is the one Next.js resolved, and the caller has
+ * already required `Sec-Fetch-Site: same-origin|none` before asking.
  */
 function isOwnOrigin(req: NextRequest, origin: string): boolean {
-  const pinned = process.env.APP_ORIGIN?.trim();
-  if (pinned !== undefined && pinned !== "") {
+  const pinned = pinnedOrigin();
+  if (pinned !== null) {
     try {
       return new URL(origin).origin === new URL(pinned).origin;
     } catch {
-      // A malformed pin must not silently widen to the host fallback.
+      // A malformed pin must not silently widen to any fallback.
       return false;
     }
   }
-  const originHost = hostOf(origin);
-  return originHost !== null && allowedHosts(req).has(originHost);
+  warnUnpinnedOrigin();
+  return isResolvedOrigin(req, origin);
+}
+
+/** `APP_ORIGIN` when it is set to a non-empty value, else `null`. */
+function pinnedOrigin(): string | null {
+  const value = process.env.APP_ORIGIN?.trim();
+  return value === undefined || value === "" ? null : value;
 }
 
 /**
@@ -274,7 +340,11 @@ function isOwnOrigin(req: NextRequest, origin: string): boolean {
  *     and `same-site` are refused — an attacker page does not get to pick, and
  *     a sibling subdomain is not us.
  *  2. `Origin`, when present, must be our own origin. `Origin: null` (a
- *     sandboxed iframe, a `data:` document) is never ours.
+ *     sandboxed iframe, a `data:` document) is never ours. With `APP_ORIGIN`
+ *     unset this comparison uses only the host Next.js resolved — never `Host`
+ *     or `X-Forwarded-Host`, which a direct caller chooses (finding 3) — and a
+ *     request that sends `Origin` without `Sec-Fetch-Site` is refused, because
+ *     without the pin the browser's own statement is all there is to verify.
  *  3. Neither header present: the request cannot be attributed, so it is
  *     refused **only when it carries the session cookie**. That condition is a
  *     no-op for real clients — an engine that sends neither header here sends
@@ -300,6 +370,15 @@ export function rejectCrossSite(req: NextRequest): NextResponse | null {
   const origin = req.headers.get("origin");
   if (origin !== null) {
     if (origin.trim().toLowerCase() === "null") return forbidden();
+    // Unpinned: without a pin, only the browser's own `same-origin`/`none`
+    // statement can tie this request to our document. A caller that supplies
+    // `Origin` but not that statement is exactly the spoofed-host shape the
+    // finding used, and it is refused rather than compared against headers it
+    // chose itself.
+    if (pinnedOrigin() === null && site === null) {
+      warnUnpinnedOrigin();
+      return forbidden();
+    }
     if (!isOwnOrigin(req, origin)) return forbidden();
   }
 
@@ -560,7 +639,8 @@ export type CappedForm =
   | {
       ok: true;
       form: FormData;
-      raw: Blob | null;
+      /** The exact capped bytes behind `form`, for header-level inspection. */
+      bytes: Uint8Array | null;
       contentType: string | null;
     }
   | { ok: false; response: NextResponse };
@@ -588,25 +668,23 @@ export async function readFormDataCapped(
   if (!body.ok) return { ok: false, response: body.response };
 
   if (body.bytes === null || contentType === null) {
-    return { ok: true, form: new FormData(), raw: null, contentType };
+    return { ok: true, form: new FormData(), bytes: null, contentType };
   }
-  // The Blob wraps the already-capped bytes and keeps the original boundary.
-  // The form is parsed from that Blob for name/size validation; the route then
-  // forwards the Blob itself, so fetch never re-serialises the FormData into a
-  // second in-memory copy.
-  // `readBodyCapped` allocates this array from scratch, so its buffer is the
-  // exact body; the DOM lib only needs the ArrayBuffer-vs-ArrayBufferLike cast.
-  // Do not put the media type on the Blob: `Blob.type` is lower-cased, which
-  // mangles a case-sensitive multipart boundary. The original header is kept on
-  // the parsed Response and on the forwarded request instead.
-  const raw = new Blob([body.bytes.buffer as ArrayBuffer]);
+  // The form is parsed from the already-capped bytes; the upload route inspects
+  // the same bytes' part headers before it re-serialises the form, so Ordo
+  // never sees a name this app did not read (finding 1).
+  //
+  // No `Blob` wrapper: `new Blob([bytes])` copies the body, and the form parse
+  // copies it again. `Response` takes the `Uint8Array` directly, which keeps
+  // the peak at one copy of the raw bytes plus one of the parsed parts (the
+  // buffer still in memory is what makes the header inspection possible).
   try {
-    const form = await new Response(raw, {
+    const form = await new Response(body.bytes.buffer as ArrayBuffer, {
       headers: { "content-type": contentType },
     }).formData();
-    return { ok: true, form, raw, contentType };
+    return { ok: true, form, bytes: body.bytes, contentType };
   } catch {
-    return { ok: true, form: new FormData(), raw: null, contentType };
+    return { ok: true, form: new FormData(), bytes: null, contentType };
   }
 }
 
@@ -784,50 +862,18 @@ function isSocketAbort(error: unknown): boolean {
 // forwards the value — not in that module.
 
 /** ISO-9660 + Windows: 255 bytes is the practical maximum for one path segment. */
-export const MAX_UPLOAD_NAME_BYTES = 255;
+export { MAX_UPLOAD_NAME_BYTES };
 
 /**
  * True when `name` is safe to hand to Ordo as a single path segment: no
  * separators, no traversal, no NUL or other control characters, bounded length.
+ *
+ * The rule itself lives in `lib/filename.ts` (it is shared with the download
+ * routes and the signed-URL minter); this is the name the upload paths have
+ * always imported.
  */
 export function isSafeUploadName(name: string): boolean {
-  if (!isBareSegment(name)) return false;
-  // Percent-escapes hide the same hazards one decode away: a fully encoded
-  // `%2e%2e%2fetc%2fpasswd` contains no `.` and no `/` for the checks above to
-  // see, but it is a traversal the moment anything decodes it. Whether Ordo
-  // decodes a stored name is not our decision to depend on, so the decoded form
-  // is checked by the same rule. One pass is enough: `%252e` decodes to `%2e`,
-  // which is inert here and inert to a decoder that also runs once.
-  //
-  // The name forwarded to Ordo is always the original — this decides whether to
-  // refuse, it never rewrites.
-  return isBareSegment(decodePercentEscapesOnce(name));
-}
-
-/** The plain-segment rule, applied both to a name and to its decoded form. */
-function isBareSegment(name: string): boolean {
-  if (name.length === 0 || name.length > MAX_UPLOAD_NAME_BYTES) return false;
-  // `.` and `..` are directory references, and any `..` is traversal once Ordo
-  // decides to normalise the path.
-  if (name === "." || name.includes("..")) return false;
-  if (name.includes("/") || name.includes("\\")) return false;
-  for (const character of name) {
-    const code = character.codePointAt(0) ?? 0;
-    // C0 controls (including NUL) and DEL truncate or corrupt a path in every
-    // C-based API Ordo might use to open the file.
-    if (code < 0x20 || code === 0x7f) return false;
-  }
-  return true;
-}
-
-/**
- * One pass of percent-decoding; anything that is not a valid `%XX` escape is
- * left exactly as it is, so the `%` in `50%-off.txt` survives untouched.
- */
-function decodePercentEscapesOnce(value: string): string {
-  return value.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) =>
-    String.fromCharCode(Number.parseInt(hex, 16)),
-  );
+  return normalizeSafeName(name) !== null;
 }
 
 /** `400 { code: "bad_upload" }` — docs/miniapp-api.md §3, §4. */

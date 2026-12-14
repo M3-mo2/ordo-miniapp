@@ -14,6 +14,7 @@
 // module never throws (a route module can be loaded without secrets present).
 
 import { API_ERROR_CODES, OrdoError, type ApiErrorCode } from "@/lib/types";
+import { isHeaderSafeSessionToken } from "@/lib/session-token";
 
 export type OrdoFetchOptions = {
   method?: string;
@@ -59,7 +60,19 @@ function requireEnv(): { baseUrl: string; apiKey: string } {
 function buildHeaders(apiKey: string, session: string | undefined, base?: HeadersInit): Headers {
   const headers = new Headers(base);
   headers.set("X-Api-Key", apiKey);
-  if (session) headers.set("Authorization", `Bearer ${session}`);
+  if (session !== undefined) {
+    // A cookie value is attacker-chosen bytes. NUL/CR/LF make `fetch` throw
+    // (`TypeError: invalid header value`), which used to surface as `502` plus
+    // a stack log for what is a bad session (finding 6). Refuse it here, before
+    // the header exists, as the 401 it is — one line, no stack, no value.
+    if (!isHeaderSafeSessionToken(session)) {
+      console.warn(
+        "Ordo client: refused a malformed session token before building the Authorization header",
+      );
+      throw new OrdoError("invalid_session", 401);
+    }
+    headers.set("Authorization", `Bearer ${session}`);
+  }
   return headers;
 }
 

@@ -18,12 +18,20 @@
 //      refused request never learns whether a session exists.
 //   2. session — `401 bad_session` is the only code the client can recover
 //      from (docs/miniapp-api.md §2), so it comes before the path is judged.
+//      The value must also *look like* a token: a junk cookie is
+//      `401 invalid_session` here, before a body byte or an upstream header.
 //   3. cid — a malformed id answers `404 not_found` before the body is read:
 //      a `415` for a route that was never reached would send the client off to
 //      fix a Content-Type that was not the problem.
-//   4. media type — refuses the shapes only a cross-site form can send, at the
+//   3b. throttle — the per-identity token bucket for the anonymous exchange and
+//      turn POSTs. It runs before any semaphore slot is taken, so a flood of
+//      `/api/session` cannot make every other route answer `429 busy`.
+//   4. upload admission — 2 in flight per identity, 4 process-wide, before the
+//      body. These, with the byte cap below, are what bound the memory a
+//      made-up cookie can claim.
+//   5. media type — refuses the shapes only a cross-site form can send, at the
 //      header, before anything is parsed.
-//   5. capped body — read through the cap, never buffered and then checked.
+//   6. capped body — read through the cap, never buffered and then checked.
 //
 // Every step returns its own documented refusal, so a handler only ever runs on
 // a request that is provably same-origin, authenticated, addressable and small.
@@ -49,19 +57,28 @@ import {
   badSession,
   busy,
   errorBody,
+  invalidSession,
   isMutating,
+  rateLimited,
   readFormDataCapped,
   readJsonCapped,
   rejectCrossSite,
   rejectNonJsonBody,
   rejectNonMultipartBody,
   rejectOversizedBody,
+  tooManyUploads,
   type ReleaseSlot,
 } from "@/lib/route-helpers";
 import { OrdoError } from "@/lib/types";
 import { ordoFetch } from "@/lib/ordo";
-import { readSession } from "@/lib/session";
+import { isWellFormedSessionToken, readSession } from "@/lib/session";
 import { encodeCid } from "@/lib/cid";
+import {
+  acquireUploadSlot,
+  clientIdentity,
+  takeThrottleToken,
+  type ThrottleScope,
+} from "@/lib/request-limits";
 
 /** The second handler argument Next passes to a route handler. */
 export type RouteArgs = { params: Promise<Record<string, string>> };
@@ -84,8 +101,8 @@ export type BodySpec = NoBody | JsonBody | MultipartBody;
  */
 export type MultipartPayload = {
   readonly form: FormData;
-  /** The capped body as a `Blob`, or `null` when there was no usable body. */
-  readonly raw: Blob | null;
+  /** The capped bytes, for multipart header inspection (finding 1). */
+  readonly bytes: Uint8Array | null;
   /** The original `multipart/form-data; boundary=…` header. */
   readonly contentType: string | null;
 };
@@ -144,6 +161,12 @@ export type RouteSpec<
    * the handler returns, like every non-streaming proxy.
    */
   limit?: "turn" | "upload";
+  /**
+   * Per-identity token bucket applied before any slot is taken or body is read.
+   * The anonymous exchange (`session`) and turn POSTs (`turn`) have one; a
+   * refused request consumes neither a token nor the global semaphore.
+   */
+  throttle?: ThrottleScope;
 };
 
 /** A handler that runs only on an admitted request. */
@@ -193,7 +216,7 @@ async function readBody<S extends BodySpec>(
       ok: true,
       value: {
         form: capped.form,
-        raw: capped.raw,
+        bytes: capped.bytes,
         contentType: capped.contentType,
       } as BodyOf<S>,
     };
@@ -212,7 +235,14 @@ async function admit<
   C extends boolean,
   T extends boolean,
 >(
-  options: { cid?: C; turnId?: T; body?: S; auth: boolean; limit?: "turn" | "upload" },
+  options: {
+    cid?: C;
+    turnId?: T;
+    body?: S;
+    auth: boolean;
+    limit?: "turn" | "upload";
+    throttle?: ThrottleScope;
+  },
   req: NextRequest,
   args: RouteArgs | undefined,
 ): Promise<
@@ -231,10 +261,20 @@ async function admit<
   if (denied !== null) return { ok: false, response: denied };
 
   // 2 — the client's only recoverable code, so before the path is judged.
+  //
+  // The cookie is checked for *shape* here, locally, before anything else: an
+  // empty or garbage value is not a token, and forwarding it upstream costs a
+  // round trip, produces a 502 on bytes `fetch` refuses, and — before this
+  // check — let an attacker mint a signed download URL around a junk session
+  // (findings 5 and 6). This is a transport check, not authentication: a
+  // well-shaped forgery still goes to Ordo, which decides.
   let session = "";
   if (options.auth) {
     const token = readSession(req);
     if (token === null) return { ok: false, response: badSession() };
+    if (!isWellFormedSessionToken(token)) {
+      return { ok: false, response: invalidSession() };
+    }
     session = token;
   }
 
@@ -262,13 +302,41 @@ async function admit<
     }
   }
 
+  // 3b — the per-identity budget, before any slot is taken and before a byte is
+  // read. `/api/session` used to share the global 64-slot semaphore with every
+  // authenticated route, so 64 anonymous requests made the whole app `429 busy`
+  // (finding 4). A throttled request is refused here, holding nothing.
+  if (options.throttle !== undefined) {
+    const admission = takeThrottleToken(options.throttle, clientIdentity(req));
+    if (!admission.ok) {
+      return { ok: false, response: rateLimited(admission.retryAfterSeconds) };
+    }
+  }
+
+  // 4 — upload admission, still before the body. Two dimensions bound the bytes
+  // an unauthenticated caller can make us buffer: 2 in flight per identity and
+  // 4 process-wide (finding 2). The slot is released with the proxy slot, on
+  // every exit path.
+  const uploadRelease =
+    options.limit === "upload" ? acquireUploadSlot(clientIdentity(req)) : null;
+  if (options.limit === "upload" && uploadRelease === null) {
+    return { ok: false, response: tooManyUploads() };
+  }
+
   // Admission into the in-process limiter comes before the body is read: a
   // second turn or upload for the same session is refused without paying for
   // its body, and the global cap also bounds concurrent body buffering.
-  const release = acquireProxySlot(session, options.limit ?? null);
-  if (release === null) return { ok: false, response: busy() };
+  const proxyRelease = acquireProxySlot(session, options.limit ?? null);
+  if (proxyRelease === null) {
+    uploadRelease?.();
+    return { ok: false, response: busy() };
+  }
+  const release: ReleaseSlot = () => {
+    uploadRelease?.();
+    proxyRelease();
+  };
 
-  // 4 and 5 — media type, then the body read through its cap.
+  // 5 and 6 — media type, then the body read through its cap.
   const parsed = await (async () => {
     try {
       return await readBody(options.body ?? { kind: "none" }, req);
@@ -321,6 +389,7 @@ export function withRoute<
         body: spec.body,
         auth: true,
         limit: spec.limit,
+        throttle: spec.throttle,
       },
       req,
       args,
@@ -373,6 +442,7 @@ export function withPublicRoute<
         body: spec.body,
         auth: false,
         limit: spec.limit,
+        throttle: spec.throttle,
       },
       req,
       args,

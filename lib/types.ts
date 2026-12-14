@@ -7,9 +7,12 @@
 // contract changes, update these by hand.
 
 // docs/miniapp-api.md §3 "Error envelope" — every HTTP error response carries
-// `{ "code": "<machine-readable code>" }`. The table there lists exactly these
-// fifteen codes. Kept as a runtime tuple so the union and the runtime check
-// cannot drift ("single source of truth for the code list").
+// `{ "code": "<machine-readable code>" }`. The table there lists the fifteen
+// codes Ordo itself defines. Three more are Mini-App-local and documented in
+// the same section: `invalid_session` (401, the cookie is not even the shape of
+// a token), `too_many_uploads` (429) and `rate_limited` (429). They live in
+// this tuple because `OrdoError` and the error envelope share one type; Ordo
+// never sends them.
 export const API_ERROR_CODES = [
   "bad_api_key",
   "bad_request",
@@ -26,6 +29,9 @@ export const API_ERROR_CODES = [
   "bad_upload",
   "unsupported_file_type",
   "error",
+  "invalid_session",
+  "too_many_uploads",
+  "rate_limited",
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
@@ -34,7 +40,10 @@ export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 // own routes answer with that are *refusals*, not failures: the request was
 // refused either before it reached Ordo (`forbidden`, 403) or before its body
 // was parsed (`unsupported_media_type`, 415). They are deliberately absent from
-// `API_ERROR_CODES`, which mirrors Ordo's fifteen-code contract.
+// `API_ERROR_CODES`, whose leading fifteen entries mirror Ordo's contract. The
+// other three local codes (`invalid_session`, `too_many_uploads`,
+// `rate_limited`) *are* in that tuple, because `OrdoError` and the error
+// envelope share one type; Ordo never sends them.
 //
 // Two consequences the UI must honour: a refusal is never "try again" (the same
 // request is refused again), and it never clears the session cookie, so it must
