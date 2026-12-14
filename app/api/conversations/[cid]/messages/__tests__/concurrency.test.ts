@@ -123,6 +123,34 @@ describe("proxy concurrency limits", () => {
     await third.body?.cancel();
   });
 
+  it("D7: a second concurrent upload from one session is too_many_uploads with Retry-After", async () => {
+    // The upload route parses multipart with the Node/undici File brand.
+    globalThis.File = NodeFile as unknown as typeof File;
+    globalThis.Blob = NodeBlob as unknown as typeof Blob;
+
+    let releaseFirst!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseFirst = resolve;
+        }),
+    );
+
+    const first = uploadsPost(uploadRequest(), context("c1"));
+    // Wait until the first upload has passed admission and is held upstream.
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    const second = await uploadsPost(uploadRequest(), context("c1"));
+    expect(second.status).toBe(429);
+    expect(await second.json()).toEqual({ code: "too_many_uploads" });
+    expect(second.headers.get("Retry-After")).toBe("1");
+    expect(second.headers.get("cache-control")).toBe("no-store");
+
+    releaseFirst(jsonResponse({ filename: "notes.txt" }));
+    const firstResponse = await first;
+    expect(firstResponse.status).toBe(200);
+  });
+
   it("allows a turn and an upload for the same session together", async () => {
     // The upload route parses multipart with the Node/undici File brand; jsdom
     // replaces those globals, so restore them for this file (same note as the

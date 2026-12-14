@@ -200,6 +200,9 @@
     max-height: min(48vh, 24rem) !important;
     font-size: 0.8125rem !important;
     line-height: 1.7 !important;
+    /* D4: a wide line scrolls here instead of being clipped by the column. */
+    overflow-x: auto !important;
+    overflow-y: auto !important;
   }
   [data-streamdown="code-block-body"] code > span::before {
     width: 1.25rem !important;
@@ -245,6 +248,24 @@
   [data-streamdown="inline-code"] {
     font-size: 0.85em !important;
     padding: 0.1em 0.35em !important;
+    /*
+     * D4: a long unbroken token (hash, base64, path) must wrap inside the
+     * bubble instead of running past `<main>`'s clipped edge. Code blocks keep
+     * their own horizontal scroll; only inline code wraps.
+     */
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  /*
+   * D5: cap blockquote indent growth. Streamdown's own classes add a 4px border
+   * plus 16px padding (20px per level), so 12 levels inset the text by 240px
+   * and the 16-level chain this clamp guards would be unreadable at 320px.
+   * A 2px rule plus 6px padding keeps every level at 8px.
+   */
+  [data-streamdown="blockquote"] {
+    margin-block: 0.5rem !important;
+    border-left-width: 2px !important;
+    padding-inline-start: 6px !important;
   }
   /*
    * Inside a file card (components/tool-file-card.tsx) the card is already the

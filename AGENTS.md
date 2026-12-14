@@ -18,6 +18,15 @@ npm run lint && npm run typecheck && npm run test
 Also available: `npm run dev` (dev server, Turbopack), `npm run build`
 (production build), `npm run start` (serve a built app).
 
+**Always build with `npm run build`, never `next build` alone.** The CSP is
+hash-based: `next build` writes a `script-src 'self'` placeholder, and npm's
+`postbuild` lifecycle hook (`scripts/apply-csp-hashes.mjs`) then replaces it with
+the SHA-256 hashes of the exact inline scripts it emitted. A bare `next build`
+without that hook ships a policy that blocks every boot script (blank body, no
+SDK). `instrumentation.ts` refuses to start a production server whose routes
+manifest has no `script-src` hashes, so the unsafe artifact fails at start-up
+rather than in the browser.
+
 Never inflate timeouts to hide a hang — investigate the cause instead.
 
 ### Do not bump `@vitejs/plugin-react` past 5.x

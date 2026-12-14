@@ -178,7 +178,7 @@ export function MarkdownRenderer({
     >
       <Streamdown
         className={cn(
-          "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+          "size-full break-words [overflow-wrap:anywhere] [word-break:break-word] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
           className,
         )}
         plugins={plugins}

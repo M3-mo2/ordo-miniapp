@@ -136,7 +136,7 @@ function UserMessage({ content }: { content: string }) {
         <MessageContent className="w-fit">
           <span
             dir="auto"
-            className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]"
+            className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word] [unicode-bidi:plaintext]"
           >
             {content}
           </span>
@@ -271,7 +271,10 @@ function AssistantReply({
       items.push({
         key: firstLineKey(block.text),
         node: (
-          <div data-testid="message-prose" className="w-full min-w-0">
+          <div
+            data-testid="message-prose"
+            className="w-full min-w-0 break-words [overflow-wrap:anywhere] [word-break:break-word]"
+          >
             <MessageResponse dir="auto">{block.text}</MessageResponse>
           </div>
         ),

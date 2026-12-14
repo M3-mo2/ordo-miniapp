@@ -32,6 +32,9 @@ export const TURN_ERROR_CODES = [
   "context_too_long",
   "llm_misconfigured",
   "stream_lost",
+  "rate_limited",
+  "bad_session",
+  "invalid_session",
   "error",
 ] as const;
 
@@ -81,6 +84,23 @@ const TURN_ERROR_COPY: Record<TurnErrorCode, TurnErrorCopy> = {
     body: "The reply stopped arriving. Your message is still here \u2014 try again.",
     retryable: true,
   },
+  rate_limited: {
+    // The wait is filled from the 429's `Retry-After`; without one the honest
+    // fallback still tells the user this is a cooldown, not a broken turn.
+    title: "بطيء شوية",
+    body: "استنى شوية وجرّب تاني.",
+    retryable: true,
+  },
+  bad_session: {
+    title: "Your session expired",
+    body: "We couldn't renew it automatically. Your message is still here \u2014 try again.",
+    retryable: true,
+  },
+  invalid_session: {
+    title: "Your session expired",
+    body: "We couldn't renew it automatically. Your message is still here \u2014 try again.",
+    retryable: true,
+  },
   error: {
     title: "Something went wrong",
     body: "The reply did not finish. Your message is still here \u2014 try again.",
@@ -92,8 +112,20 @@ const TURN_ERROR_COPY: Record<TurnErrorCode, TurnErrorCopy> = {
  * The copy for a terminal turn failure. An unknown code (or no code) gets the
  * generic entry, which is retryable because an unexplained failure usually is.
  */
-export function turnErrorCopy(code: string | undefined): TurnErrorCopy {
+export function turnErrorCopy(
+  code: string | undefined,
+  retryAfterSeconds?: number | null,
+): TurnErrorCopy {
   if (code && Object.prototype.hasOwnProperty.call(TURN_ERROR_COPY, code)) {
+    if (code === "rate_limited") {
+      const wait = Math.max(1, Math.ceil(retryAfterSeconds ?? 0));
+      if (retryAfterSeconds != null && Number.isFinite(wait)) {
+        return {
+          ...TURN_ERROR_COPY.rate_limited,
+          body: `استنى ${wait} ثانية`,
+        };
+      }
+    }
     return TURN_ERROR_COPY[code as TurnErrorCode];
   }
   return TURN_ERROR_COPY.error;

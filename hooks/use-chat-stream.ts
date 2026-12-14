@@ -183,6 +183,11 @@ export type UseChatStreamResult = {
   /** The §5/§3 error code for the last failed turn, if any. */
   error?: string;
   /**
+   * The 429 `Retry-After` (in seconds) when the failed turn carried one, so the
+   * UI can disable its retry until the cooldown ends. `undefined` otherwise.
+   */
+  retryAfter?: number;
+  /**
    * Sends one turn: `POST /api/conversations/{cid}/messages`.
    *
    * `appendUser: false` re-sends the text without adding a second user bubble —
@@ -217,14 +222,25 @@ export type UseChatStreamResult = {
  * Reads the `{ code }` envelope from a non-2xx response (docs/miniapp-api.md
  * §3), falling back to the generic `error` code when the body is unparsable.
  */
-async function readErrorCode(res: Response): Promise<string> {
+function readRetryAfter(res: Response): number | undefined {
+  const raw = res.headers.get("retry-after");
+  if (raw === null) return undefined;
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined;
+}
+
+async function readErrorInfo(
+  res: Response,
+): Promise<{ code: string; retryAfter?: number }> {
   try {
     const body = (await res.json()) as { code?: unknown };
-    if (typeof body?.code === "string") return body.code;
+    if (typeof body?.code === "string") {
+      return { code: body.code, retryAfter: readRetryAfter(res) };
+    }
   } catch {
-    // No JSON envelope — keep the generic code.
+    // No JSON envelope — keep the generic code (the header may still exist).
   }
-  return GENERIC_ERROR;
+  return { code: GENERIC_ERROR, retryAfter: readRetryAfter(res) };
 }
 
 export function useChatStream(cid: string | null): UseChatStreamResult {
@@ -236,6 +252,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   const [reconnecting, setReconnectingState] = useState(false);
   const [stillWorkingOnServer, setStillWorkingOnServerState] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [retryAfter, setRetryAfter] = useState<number | undefined>(undefined);
 
   // Synchronous mirrors so async stream callbacks read the true current value,
   // not a stale render snapshot (React state updates are asynchronous).
@@ -399,13 +416,19 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   const cancel = useCallback(() => {
     abandonTurn();
     // Cancelling is not a user-visible failure.
-    if (mountedRef.current) setError(undefined);
+    if (mountedRef.current) {
+      setError(undefined);
+      setRetryAfter(undefined);
+    }
   }, [abandonTurn]);
 
   const fail = useCallback(
     (code: string) => {
       abandonTurn();
-      if (mountedRef.current) setError(code);
+      if (mountedRef.current) {
+        setError(code);
+        setRetryAfter(undefined);
+      }
     },
     [abandonTurn],
   );
@@ -433,6 +456,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       clearReconnect();
       setStreaming(true);
       setError(undefined);
+      setRetryAfter(undefined);
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -732,7 +756,11 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       };
 
       /** Applies the single terminal state of the turn (stale-guarded). */
-      const endTurn = (code: string | undefined, next: ChatMessage[]) => {
+      const endTurn = (
+        code: string | undefined,
+        next: ChatMessage[],
+        retryAfterSeconds?: number,
+      ) => {
         if (stale()) return;
         clearCommitTimer();
         terminalRef.current = true;
@@ -755,6 +783,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
         if (mountedRef.current) {
           setStreaming(false);
           setError(code);
+          setRetryAfter(retryAfterSeconds);
         }
       };
 
@@ -820,12 +849,11 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       // Non-2xx before the stream starts (§4 pre-chat errors): surface the code
       // and drop the empty assistant reply, keeping the user message.
       if (!res.ok) {
-        const code = await readErrorCode(res);
+        const info = await readErrorInfo(res);
         if (stale()) return;
-        if (code === "busy") {
-          toast.error("A response is already in progress. Try again shortly.");
-        }
-        endTurn(code, withUser);
+        // D10: `busy` has one surface — the inline card. A toast repeating it in
+        // different words was the second announcement the audit found.
+        endTurn(info.code, withUser, info.retryAfter);
         return;
       }
 
@@ -981,10 +1009,8 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
             toast("You've run out of balance. Top up to keep chatting.");
             return;
           case "error":
-            if (event.code === "busy") {
-              // In-stream busy (§5): same affordance as the HTTP 409.
-              toast.error("A response is already in progress. Try again shortly.");
-            }
+            // D10: an in-stream `busy` is shown once, by the inline card the
+            // shell renders from `error`; no second toast.
             if (event.code === "content_blocked") {
               // The offending text must never be rendered: drop the partial.
               endTurn(event.code, withUser);
@@ -1389,6 +1415,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
     stillWorkingOnServer,
     stillWorking,
     error,
+    retryAfter,
     send,
     stop,
     cancel,

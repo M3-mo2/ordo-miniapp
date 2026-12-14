@@ -28,9 +28,10 @@
 // `lib/session.ts`; the upload itself is delegated to the injected handler.
 
 import { useRef, useState, type ChangeEvent } from "react";
-import { Loader2, Paperclip, X } from "lucide-react";
+import { AlertCircle, Loader2, Paperclip, X } from "lucide-react";
 import { sanitizeFileName } from "@/lib/safe-filename";
 import { toast } from "@/lib/toast";
+import { turnErrorCopy } from "@/lib/turn-errors";
 import {
   PromptInput,
   PromptInputButton,
@@ -57,11 +58,34 @@ export const DOCUMENT_ACCEPT =
   ".html,.css,.js,.jsx,.ts,.tsx,.py,.sql,.sh,.ini,.toml,.rtf," +
   ".doc,.docx,.odt,.xls,.xlsx,.ods,.ppt,.pptx,.odp,.epub,.zip";
 
+/**
+ * A send the parent refused before it reached Ordo (e.g. the conversation could
+ * not be created because the session was stale). The composer keeps the draft
+ * and the pending attachment, shows this reason, and offers a retry.
+ */
+export type SendRejected = {
+  ok: false;
+  code?: string;
+  retryAfterSeconds?: number;
+};
+
+export type SendOutcome = void | boolean | SendRejected;
+
 type ComposerProps = {
   /** Disable input + send (e.g. no conversation is selected yet). */
   disabled?: boolean;
-  /** Send the typed text, optionally referencing a stored upload filename. */
-  onSend: (text: string, upload?: string) => void;
+  /**
+   * Send the typed text, optionally referencing a stored upload filename.
+   *
+   * A boolean `false` (or a resolved `{ ok: false }`) means the parent rejected
+   * the send before it was accepted; the draft and attachment stay in place so
+   * nothing the user typed is lost. Any other result means accepted and the
+   * composer clears itself.
+   */
+  onSend: (
+    text: string,
+    upload?: string,
+  ) => SendOutcome | Promise<SendOutcome>;
   /** Interrupt the in-flight turn. */
   onStop: () => void;
   /**
@@ -93,6 +117,16 @@ export function uploadErrorMessage(error: unknown): string {
         return "Images aren't supported";
       case "file_too_large":
         return "That file is over the 20 MB limit";
+      // D7: the upload cap is per identity (2 at once) and the route now names
+      // the wait in `Retry-After`. Saying so beats "couldn't upload".
+      case "too_many_uploads": {
+        const wait = error.retryAfterSeconds ?? 1;
+        return `Too many uploads at once — only 2 can run. Wait ${wait} second${wait === 1 ? "" : "s"} and try again.`;
+      }
+      case "rate_limited": {
+        const wait = error.retryAfterSeconds ?? 1;
+        return `Too many uploads — wait ${wait} second${wait === 1 ? "" : "s"} and try again.`;
+      }
       // N10: the session is being re-exchanged, or the conversation was
       // dropped, in the background. That is not a bad file, and the generic
       // line blames the upload for something the upload did nothing wrong.
@@ -119,6 +153,9 @@ export function Composer({
   // The stored filename of the attached document, or null when none.
   const [pending, setPending] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  // A send the parent refused before Ordo accepted it. The draft and pending
+  // file are still here; this is the reason plus the retry affordance.
+  const [sendError, setSendError] = useState<SendRejected | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // When the current send was dispatched. A double-tap is fast: the second tap
@@ -136,21 +173,58 @@ export function Composer({
     // pending file — doing so would silently lose the user's attachment.
     if (streaming) return;
     const trimmed = text.trim();
-    if (pending !== null) {
-      // A pending document is sent even with empty text — the server
-      // substitutes the standard instruction (§6 "Caption semantics").
-      sendAtRef.current = Date.now();
-      onSend(trimmed, pending);
-      setText("");
-      setPending(null);
-      return;
-    }
     // Blank input with no file is never sent (§4 `empty_text` is a server
     // error; the client must not provoke it).
-    if (trimmed.length === 0) return;
+    if (pending === null && trimmed.length === 0) return;
+
+    // Capture exactly what was submitted. If the parent's create call takes a
+    // moment, the user may type again; the success path must not clear text it
+    // never sent.
+    const sentUpload = pending;
+    const accept = () => {
+      setSendError(null);
+      setText((current) => (current === trimmed ? "" : current));
+      setPending((current) => (current === sentUpload ? null : current));
+    };
+    const reject = (outcome: SendRejected) => setSendError(outcome);
+
     sendAtRef.current = Date.now();
-    onSend(trimmed);
-    setText("");
+    let outcome: SendOutcome | Promise<SendOutcome>;
+    try {
+      outcome =
+        sentUpload === null
+          ? onSend(trimmed)
+          : onSend(trimmed, sentUpload);
+    } catch {
+      reject({ ok: false });
+      return;
+    }
+
+    if (outcome instanceof Promise) {
+      void outcome.then(
+        (resolved) => {
+          if (resolved === false) {
+            reject({ ok: false });
+          } else if (typeof resolved === "object" && resolved.ok === false) {
+            reject(resolved);
+          } else {
+            accept();
+          }
+        },
+        () => reject({ ok: false }),
+      );
+      return;
+    }
+
+    if (outcome === false) {
+      reject({ ok: false });
+      return;
+    }
+    if (typeof outcome === "object" && outcome.ok === false) {
+      reject(outcome);
+      return;
+    }
+    accept();
   }
 
   async function handlePick(event: ChangeEvent<HTMLInputElement>) {
@@ -240,6 +314,33 @@ export function Composer({
         className="hidden"
         onChange={handlePick}
       />
+
+      {sendError !== null ? (
+        <div
+          role="alert"
+          data-testid="send-error"
+          className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+        >
+          <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+          <p className="min-w-0 flex-1">
+            {(() => {
+              const copy = turnErrorCopy(
+                sendError.code,
+                sendError.retryAfterSeconds,
+              );
+              return `${copy.title} — ${copy.body}`;
+            })()}
+          </p>
+          <button
+            type="button"
+            data-testid="send-retry"
+            onClick={submit}
+            className="shrink-0 rounded-md border border-destructive/40 bg-background/60 px-2 py-0.5 font-medium text-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
+          >
+            Try again
+          </button>
+        </div>
+      ) : null}
 
       {pending !== null ? (
         <PromptInputHeader>

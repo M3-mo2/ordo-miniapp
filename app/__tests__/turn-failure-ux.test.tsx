@@ -183,6 +183,48 @@ describe("a failed turn", () => {
     expect(screen.queryByText("Something went wrong")).not.toBeInTheDocument();
   });
 
+  it("D8: shows the Retry-After as an Arabic wait and disables the retry", async () => {
+    const user = userEvent.setup();
+    setTelegram("auth_date=1&hash=abc");
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = urlOf(input);
+      if (url === "/api/session") return jsonResponse({ user: { id: 1 } });
+      if (url === "/api/me")
+        return jsonResponse({ balance_cents: 250, balance_usd: 2.5 });
+      if (url === "/api/gate")
+        return jsonResponse({ subscribed: true, channels: [] });
+      if (url === "/api/conversations") return jsonResponse(CONVERSATIONS);
+      if (url === "/api/conversations/c_old")
+        return jsonResponse({ meta: CONVERSATIONS[0], messages: [] });
+      if (url === "/api/conversations/c_old/messages") {
+        return new Response(JSON.stringify({ code: "rate_limited" }), {
+          status: 429,
+          headers: {
+            "content-type": "application/json",
+            "retry-after": "1",
+          },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    render(<Home />);
+    await screen.findByTestId("chat-shell");
+    await user.click(screen.getByRole("button", { name: /conversations/i }));
+    await user.click((await screen.findAllByTestId("sidebar-conversation"))[0]);
+    await user.type(screen.getByRole("textbox"), "hi{Enter}");
+
+    expect(await screen.findByText("بطيء شوية")).toBeVisible();
+    expect(screen.getByText("استنى 1 ثانية")).toBeVisible();
+    const retry = screen.getByTestId("turn-retry");
+    expect(retry).toBeDisabled();
+    expect(retry).toHaveTextContent("Try again (1s)");
+    // After the cooldown the button becomes available again.
+    await waitFor(() => expect(retry).toBeEnabled(), { timeout: 3_000 });
+  });
+
   it.each([
     ["content_blocked", "That reply was blocked."],
     ["stopped", "Stopped."],

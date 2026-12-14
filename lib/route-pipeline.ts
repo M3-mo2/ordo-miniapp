@@ -329,7 +329,14 @@ async function admit<
   const proxyRelease = acquireProxySlot(session, options.limit ?? null);
   if (proxyRelease === null) {
     uploadRelease?.();
-    return { ok: false, response: busy() };
+    // D7: an upload refused by the per-session slot is still an upload-limit
+    // refusal, not a turn `busy`. Returning `busy` (no Retry-After) told the
+    // composer only "couldn't upload" and left the client no wait to honour;
+    // the documented answer for either upload cap is `too_many_uploads`.
+    return {
+      ok: false,
+      response: options.limit === "upload" ? tooManyUploads() : busy(),
+    };
   }
   const release: ReleaseSlot = () => {
     uploadRelease?.();

@@ -50,13 +50,28 @@ export function uploadSizeMessage(size: number): string {
 export class UploadError extends Error {
   readonly code: string;
   readonly status: number;
+  /** The 429 `Retry-After` in seconds, when the refusal named a wait. */
+  readonly retryAfterSeconds?: number;
 
-  constructor(code: string, status: number, message?: string) {
+  constructor(
+    code: string,
+    status: number,
+    message?: string,
+    retryAfterSeconds?: number,
+  ) {
     super(message ?? `Upload failed: ${code} (HTTP ${status})`);
     this.name = "UploadError";
     this.code = code;
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+function readRetryAfter(res: Response): number | undefined {
+  const raw = res.headers.get("retry-after");
+  if (raw === null) return undefined;
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined;
 }
 
 /** Reads the §3 `{ code }` envelope, falling back to the generic code. */
@@ -112,7 +127,12 @@ export async function uploadDocument(
   }
 
   if (!res.ok) {
-    throw new UploadError(await readErrorCode(res), res.status);
+    throw new UploadError(
+      await readErrorCode(res),
+      res.status,
+      undefined,
+      readRetryAfter(res),
+    );
   }
 
   const data = (await res.json().catch(() => undefined)) as

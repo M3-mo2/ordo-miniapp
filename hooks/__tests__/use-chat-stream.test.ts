@@ -1373,7 +1373,7 @@ describe("useChatStream", () => {
     expect(result.current.streaming).toBe(false);
   });
 
-  it("toasts on a 409 busy without opening a stream", async () => {
+  it("shows a 409 busy once (no duplicate toast) without opening a stream", async () => {
     setFetch((url) => {
       if (url.includes("/messages")) return jsonResponse({ code: "busy" }, 409);
       throw new Error(`unexpected fetch: ${url}`);
@@ -1386,10 +1386,11 @@ describe("useChatStream", () => {
     });
 
     expect(result.current.error).toBe("busy");
-    expect(toast.error).toHaveBeenCalled();
+    // D10: the shell's inline card is the one surface; the toast repeated it.
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it("toasts on an in-stream busy error frame", async () => {
+  it("shows an in-stream busy once (no duplicate toast)", async () => {
     setFetch((url) => {
       if (url.includes("/messages")) {
         return sseResponse(['event: error\ndata: {"code":"busy"}\n\n']);
@@ -1404,7 +1405,31 @@ describe("useChatStream", () => {
     });
 
     expect(result.current.error).toBe("busy");
-    expect(toast.error).toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps a 429 Retry-After so the shell can disable its retry", async () => {
+    setFetch((url) => {
+      if (url.includes("/messages")) {
+        return new Response(JSON.stringify({ code: "rate_limited" }), {
+          status: 429,
+          headers: {
+            "content-type": "application/json",
+            "retry-after": "7",
+          },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { result } = renderHook(() => useChatStream(CID));
+
+    await act(async () => {
+      await result.current.send("hi");
+    });
+
+    expect(result.current.error).toBe("rate_limited");
+    expect(result.current.retryAfter).toBe(7);
   });
 
   it("toasts on a notice frame", async () => {

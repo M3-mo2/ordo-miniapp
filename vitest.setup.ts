@@ -4,6 +4,7 @@
 import "@testing-library/jest-dom/vitest";
 import { beforeEach } from "vitest";
 import { resetRequestLimits } from "@/lib/request-limits";
+import { resetToasts } from "@/lib/toast";
 
 // The per-identity token buckets and upload slots are process-global state
 // (like the proxy semaphore). Every test starts from a clean budget so one
@@ -11,6 +12,16 @@ import { resetRequestLimits } from "@/lib/request-limits";
 // not depend on file order.
 beforeEach(() => {
   resetRequestLimits();
+  // Toast queue is module-global too; a toast from an earlier case must not be
+  // mistaken for one this case produced (D10).
+  resetToasts();
+  // The restored-conversation id lives in localStorage (D11). Each test is a
+  // fresh boot, so no selection may leak between cases.
+  try {
+    window.localStorage.clear();
+  } catch {
+    // Storage unavailable in this environment.
+  }
 });
 
 // jsdom does not implement ResizeObserver. `use-stick-to-bottom` (the
