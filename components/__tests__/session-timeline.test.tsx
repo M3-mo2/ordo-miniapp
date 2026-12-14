@@ -74,6 +74,19 @@ describe("SessionTimeline", () => {
     const { steps, stats } = toolsBlock(CONTENT);
     render(<SessionTimeline steps={steps} stats={stats} streaming />);
 
-    expect(screen.getByText("Working")).toBeInTheDocument();
+    // The trigger crossfades two labels in the same grid cell; its accessible
+    // name is the active one, not both.
+    expect(screen.getByRole("button")).toHaveAccessibleName(
+      /^Working, 2 steps/,
+    );
+  });
+
+  it("does not announce a settled run as 'Working'", () => {
+    const { steps, stats } = toolsBlock(CONTENT);
+    render(<SessionTimeline steps={steps} stats={stats} streaming={false} />);
+
+    const trigger = screen.getByRole("button");
+    expect(trigger).toHaveAccessibleName("2 steps");
+    expect(trigger).not.toHaveAccessibleName(/Working/);
   });
 });
