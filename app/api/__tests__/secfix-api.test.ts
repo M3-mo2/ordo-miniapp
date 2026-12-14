@@ -14,6 +14,7 @@ import { SESSION_COOKIE } from "@/lib/session";
 import { resetCspReportBudget } from "@/lib/csp";
 import { resetProxySlots } from "@/lib/route-helpers";
 import { resetOriginWarningForTests } from "@/lib/route-helpers";
+import { resetRequestLimits } from "@/lib/request-limits";
 
 // Regression tests for the API security findings
 // (~/specs/security-api.md, task ~/specs/miniapp-secfix-api.md).
@@ -145,6 +146,7 @@ beforeEach(async () => {
   fetchMock.mockImplementation(async () => jsonResponse({ ok: true }));
   vi.stubGlobal("fetch", fetchMock);
   resetProxySlots();
+  resetRequestLimits();
   resetCspReportBudget();
   resetOriginWarningForTests();
 });
@@ -266,7 +268,8 @@ describe("P2: uploads are authenticated and bounded before the body is read", ()
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("429s a third concurrent upload from one identity, then accepts one after release", async () => {
+  it("429s an upload past the process-wide cap, then accepts one after release", async () => {
+    vi.stubEnv("ORDO_MAX_CONCURRENT_UPLOADS", "2");
     let releaseUpstream!: () => void;
     const gate = new Promise<void>((resolve) => {
       releaseUpstream = resolve;
@@ -276,7 +279,9 @@ describe("P2: uploads are authenticated and bounded before the body is read", ()
       return jsonResponse({ filename: "ok.txt" });
     });
 
-    // Different sessions (the per-session upload slot is 1), one identity.
+    // Different sessions (the per-session upload slot is 1). The cap under test
+    // is the process-wide one: the identity no longer merges callers, because
+    // with no trusted header uploads key on the session (review F1).
     const identity = "203.0.113.10";
     const first = uploadsPost(
       uploadRequest('name="file"; filename="a.txt"', {
@@ -311,7 +316,7 @@ describe("P2: uploads are authenticated and bounded before the body is read", ()
     expect((await first).status).toBe(200);
     expect((await second).status).toBe(200);
 
-    // The slot was released: the next upload from the same identity succeeds.
+    // The slot was released: the next upload from a different session succeeds.
     const fourth = await uploadsPost(
       uploadRequest('name="file"; filename="d.txt"', {
         identity,
@@ -400,6 +405,13 @@ describe("P3: APP_ORIGIN unset fails closed", () => {
 // ---------------------------------------------------------------------------
 
 describe("P4: /api/session has its own per-identity budget", () => {
+  // The budget is per address only behind an edge that overwrites a header the
+  // operator has named; that is the deployment this describe models (the
+  // default, header-less deployment is covered in limits-identity.test.ts).
+  beforeEach(() => {
+    vi.stubEnv("TRUSTED_CLIENT_IP_HEADER", "cf-connecting-ip");
+  });
+
   it("429s the 7th request in a burst with Retry-After, and leaves other identities alone", async () => {
     fetchMock.mockImplementation(async () =>
       jsonResponse({ user: { id: 1 }, token: TOKEN }),
@@ -611,6 +623,10 @@ describe("P6: a byte fetch refuses in a header is refused locally", () => {
 // ---------------------------------------------------------------------------
 
 describe("P7: /api/csp-report cannot be multiplied by rotating X-Forwarded-For", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   const BODY = JSON.stringify({
     "csp-report": {
       "document-uri": "https://x/y",
@@ -633,15 +649,20 @@ describe("P7: /api/csp-report cannot be multiplied by rotating X-Forwarded-For",
 
   it("rotating X-Forwarded-For does not multiply the allowance", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // No trusted header, so no header is read at all: every request is the
+    // same caller and draws on the one app-wide ceiling.
+    vi.stubEnv("ORDO_CSP_REPORT_GLOBAL_PER_MINUTE", "5");
 
-    for (let i = 0; i < 40; i += 1) {
+    for (let i = 0; i < 5; i += 1) {
       const res = await cspPost(cspRequest({ "x-forwarded-for": `10.10.${i}.1` }));
       expect(res.status).toBe(204);
     }
+    expect(warn.mock.calls.length).toBe(5);
 
-    // One identity ("unknown": the trusted header was absent), so the per-client
-    // limit caps the log at 30 lines no matter how many buckets the caller tried.
-    expect(warn.mock.calls.length).toBe(30);
+    warn.mockClear();
+    const over = await cspPost(cspRequest({ "x-forwarded-for": "10.10.99.1" }));
+    expect(over.status).toBe(204);
+    expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 

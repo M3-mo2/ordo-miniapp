@@ -38,12 +38,13 @@
 // omits `Sec-Fetch-Site` can still write bounded, redacted, prefixed lines, and
 // the lines are now shaped so they cannot be mistaken for several. The budget
 // is in-process (one Railway replica, no Redis) and keyed on the trusted edge
-// identity: a caller the edge cannot attribute shares the single `"unknown"`
-// bucket, so rotating headers buys nothing, but a genuinely distributed caller
+// identity: a caller the edge cannot attribute shares the single app-wide
+// ceiling, so rotating headers buys nothing, but a genuinely distributed caller
 // still has one budget per address. At 30 accepted reports/minute that is
-// ~60 KB of log per minute per client, and the global 240/minute is the hard
-// ceiling. That is acceptable for a log line; it would not be for anything
-// that changes state.
+// ~60 KB of log per minute per client; the app-wide ceiling is 600/minute, far
+// above what normal traffic produces, so one client cannot fill it alone.
+// That is acceptable for a log line; it would not be for anything that changes
+// state.
 
 import { NextResponse, type NextRequest } from "next/server";
 import {
@@ -54,7 +55,7 @@ import {
   parseCspReports,
 } from "@/lib/csp";
 import { mediaType } from "@/lib/route-helpers";
-import { clientIdentity } from "@/lib/request-limits";
+import { trustedClientIp } from "@/lib/request-limits";
 
 /** The two wire formats a CSP reporter can send (see lib/csp.ts). */
 const REPORT_MEDIA_TYPES = new Set([
@@ -76,12 +77,13 @@ function empty(status: number): NextResponse {
 }
 
 /**
- * The budget is keyed on `clientIdentity` (below), **not** on the first
+ * The budget is keyed on the **trusted** edge address, **not** on the first
  * `X-Forwarded-For` hop: that is a value the caller types, and rotating it used
- * to give every request a fresh bucket (finding 8). `clientIdentity` reads only
- * the header the edge overwrites (Cloudflare's `CF-Connecting-IP` by default)
- * and collapses everything it cannot attribute into one shared bucket, so a
- * rotating header cannot multiply the allowance.
+ * to give every request a fresh bucket (finding 8). Only the header named by
+ * `TRUSTED_CLIENT_IP_HEADER` is read, and only when the operator has named one;
+ * with no trusted header (this deployment, whose port is public) the identity
+ * is `null` and the app-wide ceiling is the whole budget, so a rotating header
+ * cannot multiply the allowance at all.
  */
 
 /** Why a read stopped: too large to accept, or broken mid-body. */
@@ -164,7 +166,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   // global allowance and dropped every real violation in that minute
   // (finding 8). An over-budget report still answers 204, not an error, so a
   // browser reporter stops rather than retrying forever.
-  if (!allowCspReport(clientIdentity(req))) return empty(204);
+  if (!allowCspReport(trustedClientIp(req))) return empty(204);
 
   // Output is budgeted too: the caps above bound one body, not one client, and
   // this deployment has no rate limiter. Disk is the exposure, so the cap is on

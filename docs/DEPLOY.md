@@ -35,6 +35,39 @@ Environment variables for `miniapp` (set in the Zerops UI, not in the repo):
   tunnel deploy without the pin will refuse real same-origin POSTs. The process
   logs one warning when it first sees a mutating request without the pin.
 - `NEXT_PUBLIC_BOT_URL` — `https://t.me/<test bot>`
+- `TRUSTED_CLIENT_IP_HEADER` — **leave it unset (or empty) on this deployment.**
+  It names the one request header the edge *overwrites* with the caller's
+  address, and only a header the client cannot set is usable as an identity.
+  Zerops publishes port 3000 directly (`httpSupport: true`) and its proxy does
+  not emit a header this app can rely on being rewritten, so trusting
+  `CF-Connecting-IP` here was wrong in both directions: every caller collapsed
+  into one bucket (30 turns/min and 12 sign-ins/min for the whole app), and a
+  client could set the header to mint a bucket or burn a named victim's.
+  With it unset: turns and uploads are budgeted per **session token hash** (a
+  caller cannot choose it), and `/api/session` — which runs before a session
+  exists — is bounded by an app-wide ceiling (`ORDO_SESSION_GLOBAL_PER_MINUTE`,
+  600/min), not by a header. Set it **only** when something in front really
+  overwrites that header: `x-real-ip` behind an nginx that sets it, or
+  `cf-connecting-ip` when Cloudflare is in front of the origin. The Worker in
+  step 3 is a blind relay, so check which header actually arrives (log one
+  request) rather than assuming Cloudflare's name is present at the origin. A
+  value that is absent or not a single IP collapses to the anonymous bucket; it
+  never opens a fresh one.
+
+Limits and timeouts (defaults are fine; documented so an operator can see them):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ORDO_MAX_CONCURRENT_REQUESTS` | 64 | In-flight proxied requests, process-wide. |
+| `ORDO_MAX_CONCURRENT_UPLOADS` | 4 | In-flight uploads, process-wide (2 per session on top). |
+| `ORDO_BODY_READ_TIMEOUT_MS` | 30000 | A body that has not finished arriving by then answers `408` and releases its slots. |
+| `ORDO_SESSION_GLOBAL_PER_MINUTE` | 600 | App-wide sign-ins/min. With no trusted header this is also the anonymous budget. |
+| `ORDO_TURN_GLOBAL_PER_MINUTE` | 1200 | App-wide turn POSTs/min, across every session. |
+| `ORDO_CSP_REPORT_GLOBAL_PER_MINUTE` | 600 | App-wide CSP reports/min (per-identity is 30 when an address is trusted). |
+
+Turn POSTs are also budgeted per session (12 burst, 30/min sustained) and
+`/api/session` per trusted address (6 burst, 12/min); both are in
+`lib/request-limits.ts` next to the numbers they use.
 
 Verify the origin before involving Cloudflare:
 

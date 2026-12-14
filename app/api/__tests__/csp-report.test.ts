@@ -31,13 +31,20 @@ afterEach(() => {
 
 function report(
   body: string,
-  options: { type?: string | null; site?: string | null; length?: number } = {},
+  options: {
+    type?: string | null;
+    site?: string | null;
+    length?: number;
+    /** The address the caller claims (only read behind a trusted header). */
+    ip?: string;
+  } = {},
 ): NextRequest {
   const headers: Record<string, string> = {};
   const type = options.type === undefined ? LEGACY : options.type;
   if (type !== null) headers["content-type"] = type;
   if (options.site !== null) headers["sec-fetch-site"] = options.site ?? "same-origin";
   if (options.length !== undefined) headers["content-length"] = String(options.length);
+  if (options.ip !== undefined) headers["cf-connecting-ip"] = options.ip;
   return new NextRequest("http://localhost/api/csp-report", {
     method: "POST",
     headers,
@@ -321,19 +328,67 @@ describe("output is budgeted, not just the input", () => {
 // HTTP client could write bounded lines as fast as it could connect. A small
 // fixed window answers over-budget reports 204 so a browser never retries.
 describe("the public sink has a time-windowed rate budget", () => {
-  it("logs the first report and silently drops the N+1th for one IP", async () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("logs the first report and silently drops the N+1th for one trusted IP", async () => {
+    // The per-identity dimension exists only when the operator names the header
+    // the edge overwrites (review F1/F4): on the public port the header is not
+    // read, so this test configures the edge instead of pretending.
+    vi.stubEnv("TRUSTED_CLIENT_IP_HEADER", "cf-connecting-ip");
+    resetCspReportBudget();
+
     for (let i = 0; i < CSP_REPORT_PER_IP_LIMIT; i += 1) {
-      const res = await POST(report(legacyBody(), { site: "same-origin" }));
+      const res = await POST(report(legacyBody(), { site: "same-origin", ip: "203.0.113.1" }));
       expect(res.status, `report ${i + 1}`).toBe(204);
     }
     expect(warn).toHaveBeenCalledTimes(CSP_REPORT_PER_IP_LIMIT);
 
     warn.mockClear();
-    const over = await POST(report(legacyBody(), { site: "same-origin" }));
+    const over = await POST(report(legacyBody(), { site: "same-origin", ip: "203.0.113.1" }));
 
     expect(over.status).toBe(204);
     expect(over.headers.get("cache-control")).toBe("no-store");
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("rotating a spoofed address buys no extra allowance", async () => {
+    // No trusted header: the header is not read at all, so every one of these
+    // is the same caller. On the reviewed build eight spoofed identities could
+    // fill the 240/min global counter and close the channel for everyone.
+    vi.stubEnv("ORDO_CSP_REPORT_GLOBAL_PER_MINUTE", "5");
+    resetCspReportBudget();
+
+    for (let i = 0; i < 5; i += 1) {
+      const res = await POST(report(legacyBody(), { site: "same-origin", ip: `10.9.9.${i + 1}` }));
+      expect(res.status, `report ${i + 1}`).toBe(204);
+    }
+    expect(warn).toHaveBeenCalledTimes(5);
+
+    warn.mockClear();
+    const over = await POST(report(legacyBody(), { site: "same-origin", ip: "10.9.9.99" }));
+    expect(over.status).toBe(204);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("does not let a burst close the channel for a later reporter", async () => {
+    // 240 reports from 8 spoofed addresses was exactly the old global ceiling;
+    // the next client's report was dropped. The app-wide ceiling must be far
+    // above what a single caller can produce.
+    for (let i = 0; i < 240; i += 1) {
+      const res = await POST(
+        report(legacyBody(), { site: "same-origin", ip: `10.20.${i % 8}.1` }),
+      );
+      expect(res.status, `flood ${i + 1}`).toBe(204);
+    }
+
+    warn.mockClear();
+    const fresh = await POST(report(legacyBody(), { site: "same-origin", ip: "10.9.9.9" }));
+
+    expect(fresh.status).toBe(204);
+    // Still evidence: the fresh client's report reaches the log.
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it("does not spend the per-IP budget on cross-site refusals", async () => {
