@@ -11,11 +11,24 @@ export const CSP_REPORT_PATH = "/api/csp-report";
 /**
  * Only the origins that actually frame a Mini App. `https://*.telegram.org`
  * used to be here, which let any telegram.org subdomain (a stale staging host,
- * a takeover-prone name) frame the app and drive its clicks. Telegram Web is
- * `web.telegram.org`; mobile is a native WebView and needs no frame ancestor.
+ * a takeover-prone name) frame the app and drive its clicks.
+ *
+ * Telegram Web ships several hosts and a Mini App can be framed by any of them:
+ * `web.telegram.org` (the default), `webk.telegram.org` and `weba.telegram.org`
+ * (K / A clients; `webz` redirects to `weba`). Mobile is a native WebView and
+ * needs no frame ancestor. Dropping a host here blanks the app on that client,
+ * so this list is a deployment fact, not a preference.
  */
-export const FRAME_ANCESTORS =
-  "frame-ancestors 'self' https://web.telegram.org";
+export const TELEGRAM_WEB_ORIGINS = [
+  "https://web.telegram.org",
+  "https://webk.telegram.org",
+  "https://weba.telegram.org",
+  "https://webz.telegram.org",
+] as const;
+
+export const FRAME_ANCESTORS = `frame-ancestors 'self' ${TELEGRAM_WEB_ORIGINS.join(
+  " ",
+)}`;
 
 export type CspHashOptions = {
   /** `'sha256-…'` tokens for every inline `<script>` in the built HTML. */
