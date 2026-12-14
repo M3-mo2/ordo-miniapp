@@ -54,7 +54,7 @@
 //   fallback timer) ends the turn.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
   applyToolCall,
   applyToolDelta,
@@ -123,6 +123,16 @@ const RECONNECT_MAX_MS = 4000;
  * honest "still working on the server" line stays and the poll loop keeps
  * looking for the finished row.
  */
+/**
+ * How often the live reply may be re-committed while deltas stream. A per-token
+ * commit re-parses and re-renders the whole reply, which is O(n²) over a turn;
+ * 50 ms caps the work at ~20 renders a second without visible lag. Tests set
+ * this to 0 (the module default under `NODE_ENV=test`) to commit synchronously.
+ */
+export const liveRender = {
+  ms: process.env.NODE_ENV === "test" ? 0 : 50,
+};
+
 export const reconnectWindow = {
   /**
    * Milliseconds a dropped turn keeps trying before the UI gives up.
@@ -182,7 +192,7 @@ export type UseChatStreamResult = {
     text: string,
     upload?: string,
     cidOverride?: string,
-    options?: { appendUser?: boolean },
+    options?: { appendUser?: boolean; replaceFailed?: boolean },
   ) => Promise<void>;
   /** Interrupts the in-flight turn: `POST /api/conversations/{cid}/stop`. */
   stop: () => Promise<void>;
@@ -270,15 +280,50 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
   // reaching into the send closure.
   const finishStoppedRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
+  // The pending reconnect `delay()` timer, so unmount can cancel the loop
+  // instead of leaving a 180 s chain of timers running on a dead component.
+  const delayTimerRef = useRef<{
+    timer: ReturnType<typeof setTimeout>;
+    resolve: () => void;
+  } | null>(null);
+  // The coalesced live-reply commit timer (see `scheduleLiveCommit`).
+  const liveCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      // Unmount is the same transition as `abandonTurn`: abort the reader so a
+      // tool-heavy turn cannot keep draining (and holding the socket and the
+      // whole reply) behind a shell that no longer exists, and clear every
+      // timer this hook owns.
+      generationRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      finishStoppedRef.current = null;
+      terminalRef.current = true;
+      streamingRef.current = false;
       if (stopTimerRef.current) {
         clearTimeout(stopTimerRef.current);
         stopTimerRef.current = null;
       }
+      if (delayTimerRef.current) {
+        clearTimeout(delayTimerRef.current.timer);
+        // Resolve the pending reconnect wait so the `send` promise settles
+        // instead of being parked on a timer that will never fire.
+        delayTimerRef.current.resolve();
+        delayTimerRef.current = null;
+      }
+      if (liveCommitTimerRef.current) {
+        clearTimeout(liveCommitTimerRef.current);
+        liveCommitTimerRef.current = null;
+      }
+      const timers = watchdogRef.current;
+      if (timers.stillWorking) clearTimeout(timers.stillWorking);
+      if (timers.timeout) clearTimeout(timers.timeout);
+      watchdogRef.current = {};
+      reconnectingRef.current = false;
+      slowReconnectRef.current = false;
     };
   }, []);
 
@@ -370,7 +415,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       text: string,
       upload?: string,
       cidOverride?: string,
-      options?: { appendUser?: boolean },
+      options?: { appendUser?: boolean; replaceFailed?: boolean },
     ): Promise<void> => {
       const targetCid = cidOverride ?? cid;
       // No conversation yet, or a turn is already in flight: no-op (Review
@@ -395,11 +440,24 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       // Snapshot the thread, append the user turn and an empty assistant turn
       // (the typing indicator shows while `streaming`). A retry re-sends text
       // that is already in the thread and on Ordo, so it skips the user bubble.
-      const base = messagesRef.current;
+      // A retry replaces the failed partial rather than stacking a second,
+      // identical assistant bubble beside it (the thread must match the row a
+      // reload will show). `appendUser: false` means the user turn is already
+      // in the thread and on Ordo.
+      let base = messagesRef.current;
+      if (
+        options?.replaceFailed &&
+        base.at(-1)?.role === "assistant"
+      ) {
+        base = base.slice(0, -1);
+      }
+      // The optimistic user turn carries the attachment, so the thread can show
+      // which file was sent even after the composer's chip is cleared. A
+      // file-only send has empty text but must never render an empty bubble.
+      const userTurn: ChatMessage = { role: "user", content: text };
+      if (upload) userTurn.attachments = [{ filename: upload }];
       const withUser: ChatMessage[] =
-        options?.appendUser === false
-          ? base
-          : [...base, { role: "user", content: text }];
+        options?.appendUser === false ? base : [...base, userTurn];
       let assistant = "";
       // The turn's produced files from `attachment` frames (§5 "Attachments").
       // Metadata only; they ride on the finalized assistant message. The server
@@ -414,6 +472,86 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       // section is settled by its terminator, not by its heading, so this is
       // both the redemption gate (below) and the alignment cache key.
       let lastSectionEndCount = 0;
+
+      // --- Live delta coalescing -------------------------------------------
+      // A `delta` can arrive per token. Committing on each one re-parses and
+      // re-renders the whole reply (O(n²) over a turn) and spams the live
+      // region. Accumulate the text and commit at most every DELTA_COMMIT_MS;
+      // the terminal always flushes immediately.
+      const clearCommitTimer = () => {
+        if (liveCommitTimerRef.current) {
+          clearTimeout(liveCommitTimerRef.current);
+          liveCommitTimerRef.current = null;
+        }
+      };
+      const flushLive = () => {
+        clearCommitTimer();
+        if (stale() || terminalRef.current) return;
+        commit([...withUser, assistantTurn(assistant)]);
+      };
+      const scheduleLiveCommit = () => {
+        // A test (or a caller that opts out) renders every delta.
+        if (liveRender.ms <= 0) {
+          flushLive();
+          return;
+        }
+        if (liveCommitTimerRef.current) return;
+        liveCommitTimerRef.current = setTimeout(() => {
+          liveCommitTimerRef.current = null;
+          flushLive();
+        }, liveRender.ms);
+      };
+
+      // --- Frame cursor ----------------------------------------------------
+      // The last delta payload applied, for a server that repeats a frame (a
+      // byte-identical duplicate append is never intended). And, while an
+      // attach stream is open, the text it has replayed so far: an attach that
+      // replays from frame 0 must not append its prefix a second time.
+      let lastDeltaText: string | null = null;
+      let attachReplay: string | null = null;
+      // The last few characters of applied reply text, so a `<!-- /tool -->`
+      // terminator split across two deltas is still noticed without scanning
+      // the whole reply on every token.
+      let sectionCarry = "";
+      const sectionEnded = (chunk: string): boolean => {
+        const hay = sectionCarry + chunk;
+        const found = hay.indexOf(TOOL_SECTION_END) !== -1;
+        sectionCarry = hay.slice(-(Math.max(1, TOOL_SECTION_END.length - 1)));
+        return found;
+      };
+
+      /**
+       * Applies one `delta` payload. Returns true when the accumulated reply
+       * grew. `replay` is true while consuming an attach stream.
+       */
+      const applyDelta = (t: string, replay: boolean): boolean => {
+        if (t === "") return false;
+        if (replay) {
+          attachReplay = (attachReplay ?? "") + t;
+          if (assistant.startsWith(attachReplay)) {
+            // Still inside the already-applied prefix.
+            return false;
+          }
+          if (
+            attachReplay.length > assistant.length &&
+            assistant === attachReplay.slice(0, assistant.length)
+          ) {
+            // The replay ended and this frame carried new text: append only
+            // the part past what we already had.
+            const fresh = attachReplay.slice(assistant.length);
+            attachReplay = null;
+            lastDeltaText = t;
+            assistant += fresh;
+            return true;
+          }
+          // Not a replay of what we have: fall through and append normally.
+          attachReplay = null;
+        }
+        if (t === lastDeltaText) return false;
+        lastDeltaText = t;
+        assistant += t;
+        return true;
+      };
 
       // The `tools[]` aligned to the reply's `## Tool:` sections, recomputed only
       // when the inputs that can change the mapping do: a `tool_result` landed
@@ -487,6 +625,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       /** Ends this turn locally as `stopped`, keeping all work already shown. */
       const finishStoppedLocally = () => {
         if (stale() || terminalRef.current) return;
+        clearCommitTimer();
         abortRef.current?.abort();
         abortRef.current = null;
         terminalRef.current = true;
@@ -595,6 +734,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       /** Applies the single terminal state of the turn (stale-guarded). */
       const endTurn = (code: string | undefined, next: ChatMessage[]) => {
         if (stale()) return;
+        clearCommitTimer();
         terminalRef.current = true;
         streamingRef.current = false;
         abortRef.current = null;
@@ -700,8 +840,12 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
       // the stream_lost warning can still name exactly what was seen.
       let lastLost: { framesSeen: number; lastFrameAt: number } | null = null;
 
-      /** Applies one parsed frame to the turn (shared by send and re-attach). */
-      const applyEvent = (event: StreamEvent): void => {
+      /**
+       * Applies one parsed frame to the turn (shared by send and re-attach).
+       * `replay` is true only for an attach stream, which may begin with frames
+       * this turn already applied.
+       */
+      const applyEvent = (event: StreamEvent, replay: boolean): void => {
         switch (event.type) {
           case "turn":
             // The first frame carrying the server-assigned turn id. Keep it for
@@ -772,21 +916,21 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
             ];
             return;
           case "delta":
-            assistant += event.t;
+            if (!applyDelta(event.t, replay)) return;
             // A tool's result section may have just completed: drop the
             // matching live card so the settled timeline owns it and the
             // tool never shows twice. This must run BEFORE the commit so
             // the same render can attach the settled `tools[]` (below): the
             // live card must hand its DOM node straight to the settled card,
             // never disappear for a frame and remount at `done`.
-            dropCompletedLiveTools(assistant);
+            // Only a delta that completed a section terminator needs the
+            // full-reply scan. The gate inside is the exact terminator count,
+            // so the common token never re-parses the reply.
+            if (sectionEnded(event.t)) dropCompletedLiveTools(assistant);
             // Carry the aligned `tools[]` while the turn is still streaming
-            // (not only on the finalized message). At the section terminator
-            // the live card is dropped and this commit renders its settled
-            // successor at the same key/position — the same React element —
-            // so the handover neither re-fires the entrance animation nor
-            // loses the card's local state.
-            commit([...withUser, assistantTurn(assistant)]);
+            // (not only on the finalized message), coalesced so N tokens do not
+            // mean N full-Markdown renders.
+            scheduleLiveCommit();
             return;
           case "attachment":
             // A produced file, offered for download (§5 "Attachments").
@@ -875,6 +1019,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
        */
       const consumeStream = async (
         body: ReadableStream<Uint8Array>,
+        replay = false,
       ): Promise<boolean> => {
         const reader = body.getReader();
         const decoder = new TextDecoder();
@@ -918,7 +1063,7 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
               // stale one (review I1): ignore everything once this turn has ended
               // or been superseded.
               if (stale() || terminalRef.current) break;
-              applyEvent(event);
+              applyEvent(event, replay);
             }
 
             if (terminalRef.current) {
@@ -940,7 +1085,13 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
 
       const delay = (ms: number) =>
         new Promise<void>((resolve) => {
-          setTimeout(resolve, ms);
+          const timer = setTimeout(() => {
+            if (delayTimerRef.current?.timer === timer) {
+              delayTimerRef.current = null;
+            }
+            resolve();
+          }, ms);
+          delayTimerRef.current = { timer, resolve };
         });
 
       const setReconnecting = (on: boolean) => {
@@ -1040,7 +1191,10 @@ export function useChatStream(cid: string | null): UseChatStreamResult {
               // Attached: the quiet reconnect line goes away; the original
               // spinner, thinking panel and live cards all remain untouched.
               setReconnecting(false);
-              const ended = await consumeStream(attached.body);
+              // A fresh attach starts its own replay cursor.
+              attachReplay = null;
+              lastDeltaText = null;
+              const ended = await consumeStream(attached.body, true);
               if (ended) return;
               // The attach ended without a terminal frame: the turn may have
               // finished between the drop and the attach, in which case the
