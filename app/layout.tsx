@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, IBM_Plex_Sans_Arabic } from "next/font/google";
 import Script from "next/script";
+import { ToastHost } from "@/components/toast-host";
 import "./globals.css";
 
 const geist = Geist({
@@ -26,6 +27,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
+      dir="ltr"
       className={`dark ${geist.variable} ${plexArabic.variable} h-full antialiased`}
     >
       <body className="flex h-[100dvh] flex-col overflow-hidden">
@@ -41,6 +43,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           strategy="beforeInteractive"
         />
         {children}
+        {/* The single app-wide toast surface. Every `toast.*` in the composer
+            and the stream hook — upload refusals, `busy`, `insufficient_funds`
+            — renders here; before this mount those calls were silent. */}
+        <ToastHost />
+
       </body>
     </html>
   );

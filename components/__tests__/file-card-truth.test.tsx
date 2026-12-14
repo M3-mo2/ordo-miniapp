@@ -13,7 +13,7 @@ import type { ChatMessage, ToolDisplayCreate } from "@/lib/types";
 // file visible, a settled file can be copied/opened, a failed file tool reads as
 // a sentence, and the attachment list offers the individual files beside the ZIP.
 
-vi.mock("sonner", () => {
+vi.mock("@/lib/toast", () => {
   const toast = Object.assign(vi.fn(), {
     error: vi.fn(),
     success: vi.fn(),

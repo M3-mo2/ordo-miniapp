@@ -58,8 +58,10 @@ const CSP_ENFORCED = [
  *   would first need the script-src story settled.
  * - `manifest-src 'self'` — no manifest is emitted, so this is kept measurable
  *   rather than pinned before a request exists.
- * - `upgrade-insecure-requests` — rewrites request schemes; waits for report
- *   data proving no legitimate asset would break inside a Telegram webview.
+ * - `upgrade-insecure-requests` — deliberately absent. Browsers ignore it in a
+ *   Report-Only policy and log a console error on every load, so listing it
+ *   protected nothing and made every cold start look broken. It belongs in the
+ *   enforced policy once mixed content is actually being blocked.
  */
 /**
  * Where a Report-Only violation goes.
@@ -108,7 +110,6 @@ const CSP_REPORT_ONLY = [
   "media-src 'self'",
   "worker-src 'self'",
   "manifest-src 'self'",
-  "upgrade-insecure-requests",
   ...REPORT_DIRECTIVES,
 ].join("; ");
 

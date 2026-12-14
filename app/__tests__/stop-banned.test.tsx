@@ -104,6 +104,8 @@ describe("a ban that surfaces on the stop route", () => {
 
     // The partial delta arrives, so the turn is streaming and Stop exists.
     await screen.findByText("hal");
+    // Wait out the 400 ms send window (the double-tap guard).
+    await new Promise((resolve) => setTimeout(resolve, 450));
     await user.click(await screen.findByRole("button", { name: "Stop" }));
 
     const blocked = await screen.findByTestId("blocked-screen");

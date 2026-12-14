@@ -134,6 +134,10 @@ function ChatShell({ state, refresh }: ChatShellProps) {
   // server. Shown once, above the kept user message, and cleared on any real
   // conversation change (never by the automatic reopen itself).
   const [chatReopened, setChatReopened] = useState(false);
+  // The conversation whose history failed to load. Rendering an empty thread
+  // as if the chat were empty reads as lost history; this keeps a retry on
+  // screen until the load succeeds or another chat is selected.
+  const [historyError, setHistoryError] = useState<string | null>(null);
   // Telegram's stable viewport height (null outside Telegram / before the SDK
   // attaches). Sizing the shell from it keeps a desktop resize in sync.
   const viewportStableHeight = useTelegramViewport();
@@ -190,6 +194,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       cancel();
       // A genuine switch: the reopened notice belongs to the old conversation.
       setChatReopened(false);
+      setHistoryError(null);
       // Fix round 1 (I1): the pending upload belongs to the conversation we are
       // leaving — drop it so it can never be sent against the new one.
       resetPendingUpload();
@@ -223,13 +228,19 @@ function ChatShell({ state, refresh }: ChatShellProps) {
           } catch {
             // No envelope: nothing terminal to escalate.
           }
+          // A refusal is handled above; anything else is a load we can retry,
+          // not an empty conversation.
+          if (myGen === selectionGenRef.current) setHistoryError(id);
           return;
         }
         const detail = (await res.json()) as ConversationDetail;
         if (myGen !== selectionGenRef.current) return;
         setMessages(detail.messages ?? []);
+        setHistoryError(null);
       } catch {
-        // A failed history load leaves an empty thread; the next send refills.
+        // Network failure, aborted request or unparsable JSON: say so and let
+        // the user retry instead of showing a blank thread as the truth.
+        if (myGen === selectionGenRef.current) setHistoryError(id);
       }
     },
     [cancel, fail, resetPendingUpload, setMessages],
@@ -291,10 +302,12 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     // notice so it is not sent against the new conversation.
     resetPendingUpload();
     setChatReopened(false);
+    setHistoryError(null);
+    // Cancel before awaiting the create: a turn finishing during that request
+    // would otherwise commit into the old thread a moment before it is wiped.
+    cancel();
     const created = await create();
     if (!created) return;
-    // Cancel any running turn from the conversation we are leaving (I1).
-    cancel();
     setCurrentId(created.id);
     setMessages([]);
   }, [cancel, create, resetPendingUpload, setMessages]);
@@ -308,7 +321,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     async (
       text: string,
       upload?: string,
-      options?: { appendUser?: boolean },
+      options?: { appendUser?: boolean; replaceFailed?: boolean },
     ) => {
       if (currentId) {
         void chat.send(text, upload, undefined, options);
@@ -338,7 +351,13 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       .reverse()
       .find((message) => message.role === "user");
     if (!lastUser) return;
-    void handleSend(lastUser.content, undefined, { appendUser: false });
+    // Re-send the same turn: same text, same attachment filename, and replace
+    // the failed partial instead of appending a second copy of it.
+    const upload = lastUser.attachments?.[0]?.filename;
+    void handleSend(lastUser.content, upload, {
+      appendUser: false,
+      replaceFailed: true,
+    });
   }, [chat.messages, handleSend]);
 
   /**
@@ -407,6 +426,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     ++selectionGenRef.current;
     resetPendingUpload();
     setChatReopened(false);
+    setHistoryError(null);
     cancel();
     setCurrentId(null);
     setMessages([]);
@@ -536,7 +556,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         />
       </div>
 
-      {chat.streaming && chat.stillWorking ? (
+      {chat.streaming && chat.stillWorking && !chat.reconnecting ? (
         <p
           role="status"
           data-testid="still-working"
@@ -546,13 +566,40 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         </p>
       ) : null}
 
+      {historyError ? (
+        <div
+          role="alert"
+          data-testid="history-error"
+          className="mx-3 mb-2 flex items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs text-foreground"
+        >
+          <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+          <p className="min-w-0 flex-1">
+            Couldn&apos;t load this chat. Your messages are still on the server.
+          </p>
+          <button
+            type="button"
+            data-testid="history-retry"
+            onClick={() => void selectConversation(historyError)}
+            className="shrink-0 rounded-md border border-border bg-background/60 px-2.5 py-1 font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
+
       {chat.error &&
       chat.error !== "no_balance" &&
       chat.error !== "not_subscribed" &&
       chat.error !== "bad_session" &&
       chat.error !== "not_found" ? (
         <div
-          role="alert"
+          // Stopping is a user action, not a failure: `alert` interrupts
+          // whatever the reader is on, so only unexpected failures are alerts.
+          role={
+            chat.error === "stopped" || chat.error === "content_blocked"
+              ? "status"
+              : "alert"
+          }
           data-testid="turn-error"
           className="mx-3 mb-2 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
         >
@@ -586,6 +633,9 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         onStop={() => void chat.stop()}
         onUploadFile={handleUploadFile}
         streaming={chat.streaming}
+        // Enter is swallowed while a dropped stream re-attaches; disabling the
+        // field says so instead of silently dropping the draft.
+        disabled={chat.reconnecting}
       />
 
       <Sidebar

@@ -26,7 +26,7 @@ import { MAX_UPLOAD_BYTES, UploadError } from "@/lib/upload";
 //
 // `toast` is mocked so no DOM toaster is needed.
 
-vi.mock("sonner", () => {
+vi.mock("@/lib/toast", () => {
   const toast = Object.assign(vi.fn(), {
     error: vi.fn(),
     success: vi.fn(),
@@ -37,7 +37,7 @@ vi.mock("sonner", () => {
   return { toast };
 });
 
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 
 function makeFile(content: string, name = "notes.txt"): File {
   return new File([content], name, { type: "text/plain" });
