@@ -69,6 +69,10 @@ async function requestJson<T>(
   return { ok: false, code };
 }
 
+export type ConversationCreateResult =
+  | { ok: true; conversation: Conversation }
+  | { ok: false; code: string };
+
 export type UseConversationsResult = {
   /** The caller's conversations, newest-first as the server returns them. */
   conversations: Conversation[];
@@ -83,6 +87,12 @@ export type UseConversationsResult = {
    * it to the list, or `null` on failure. Never throws.
    */
   create: () => Promise<Conversation | null>;
+  /**
+   * The same create, but keeps the §3 error code so a caller can show the
+   * reason a send could not start (e.g. `invalid_session`) instead of a generic
+   * failure. Never throws.
+   */
+  createDetailed: () => Promise<ConversationCreateResult>;
 };
 
 export function useConversations(): UseConversationsResult {
@@ -141,24 +151,34 @@ export function useConversations(): UseConversationsResult {
     void run();
   }, [load]);
 
-  const create = useCallback(async (): Promise<Conversation | null> => {
-    const result = await requestJson<Conversation>("/api/conversations", {
-      method: "POST",
-    });
-    if (!mountedRef.current) return null;
-    if (!result.ok) {
-      setError(result.code);
-      return null;
-    }
-    // Supersede every list load that began before this row existed, so its
-    // stale response cannot drop the new conversation from the sidebar. The
-    // next refresh starts a fresh generation and confirms the row.
-    loadGenRef.current += 1;
-    // Newest-first: the created conversation becomes the head of the list.
-    setConversations((prev) => [result.data, ...prev]);
-    setLoading(false);
-    return result.data;
-  }, []);
+  const createDetailed = useCallback(
+    async (): Promise<ConversationCreateResult> => {
+      const result = await requestJson<Conversation>("/api/conversations", {
+        method: "POST",
+      });
+      if (!mountedRef.current) {
+        return { ok: false, code: result.ok ? GENERIC_ERROR : result.code };
+      }
+      if (!result.ok) {
+        setError(result.code);
+        return { ok: false, code: result.code };
+      }
+      // Supersede every list load that began before this row existed, so its
+      // stale response cannot drop the new conversation from the sidebar. The
+      // next refresh starts a fresh generation and confirms the row.
+      loadGenRef.current += 1;
+      // Newest-first: the created conversation becomes the head of the list.
+      setConversations((prev) => [result.data, ...prev]);
+      setLoading(false);
+      return { ok: true, conversation: result.data };
+    },
+    [],
+  );
 
-  return { conversations, loading, error, refresh, create };
+  const create = useCallback(async (): Promise<Conversation | null> => {
+    const result = await createDetailed();
+    return result.ok ? result.conversation : null;
+  }, [createDetailed]);
+
+  return { conversations, loading, error, refresh, create, createDetailed };
 }

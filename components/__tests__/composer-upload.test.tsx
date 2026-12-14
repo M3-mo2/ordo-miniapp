@@ -132,6 +132,23 @@ describe("Composer document upload", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("D7: names the upload limit and the wait on too_many_uploads", async () => {
+    const user = userEvent.setup();
+    const onUploadFile = vi.fn(async () => {
+      throw new UploadError("too_many_uploads", 429, undefined, 1);
+    });
+    renderComposer({ onUploadFile });
+
+    await user.upload(fileInput(), makeFile("hello"));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Too many uploads at once — only 2 can run. Wait 1 second and try again.",
+      ),
+    );
+    expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
+  });
+
   it("toasts a file_too_large failure with the size limit", async () => {
     const user = userEvent.setup();
     const onUploadFile = vi.fn(async () => {
@@ -273,5 +290,32 @@ describe("Composer document upload", () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(chip).toBeInTheDocument();
     expect(screen.getByTestId("pending-upload")).toHaveTextContent("notes.txt");
+  });
+
+  it("D1: keeps the draft and attachment when the send is rejected", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn(() => ({ ok: false as const, code: "invalid_session" }));
+    render(
+      <Composer
+        onSend={onSend}
+        onStop={vi.fn()}
+        onUploadFile={async () => ({ filename: "notes.txt" })}
+      />,
+    );
+
+    await user.upload(fileInput(), makeFile("hello"));
+    await screen.findByTestId("pending-upload");
+    await user.type(screen.getByRole("textbox"), "do not lose me");
+    await user.keyboard("{Enter}");
+
+    await waitFor(() =>
+      expect(screen.getByTestId("send-error")).toHaveTextContent(
+        "Your session expired",
+      ),
+    );
+    // Both the typed text and the stored filename are still here.
+    expect(screen.getByRole("textbox")).toHaveValue("do not lose me");
+    expect(screen.getByTestId("pending-upload")).toHaveTextContent("notes.txt");
+    expect(screen.getByTestId("send-retry")).toBeInTheDocument();
   });
 });

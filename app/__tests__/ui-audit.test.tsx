@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import Home from "@/app/page";
 import RootLayout from "@/app/layout";
+import { resetToasts } from "@/lib/toast";
 import type { Conversation } from "@/lib/types";
 
 // `next/font/google` is a build-time transform; jsdom also lacks matchMedia
@@ -263,13 +264,18 @@ describe("the shell's audit fixes", { timeout: 15_000 }, () => {
     await waitFor(() => {
       expect(document.querySelector("[data-toast]")).not.toBeNull();
     });
+    // D9: the toast host is anchored to the top edge, not over the composer.
+    const host = screen.getByTestId("toast-host");
+    expect(host.className).toContain("top-[");
+    expect(host.className).not.toContain("bottom-[");
     expect(document.body.textContent).toContain("Images aren't supported");
     // No pending chip: a refused file is never silently kept.
     expect(screen.queryByTestId("pending-upload")).not.toBeInTheDocument();
   });
 
-  it("names a 409 busy as an in-progress reply, and surfaces the toast", async () => {
+  it("names a 409 busy as an in-progress reply, with one surface only", async () => {
     const user = userEvent.setup();
+    resetToasts();
     window.Telegram = { WebApp: { initData: "auth_date=1&hash=abc" } };
     mockFetch((url) => {
       if (url === "/api/conversations/c_old") {
@@ -294,7 +300,7 @@ describe("the shell's audit fixes", { timeout: 15_000 }, () => {
     const panel = await screen.findByTestId("turn-error");
     expect(panel).toHaveTextContent("A reply is already in progress");
     expect(panel).not.toHaveTextContent("Something went wrong");
-    // The toast is no longer invisible: a mounted Toaster renders it.
-    expect(document.querySelector("[data-toast]")).not.toBeNull();
+    // D10: the inline card is the one announcement — no second toast.
+    expect(document.querySelector("[data-toast]")).toBeNull();
   });
 });

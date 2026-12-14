@@ -45,7 +45,9 @@ export function ToastHost() {
   return (
     <div
       data-testid="toast-host"
-      className="pointer-events-none fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-[60] flex flex-col items-center gap-2 px-3"
+      // D9: the host sits above the conversation at the top edge, so a toast can
+      // never cover the composer (which owns the bottom of the shell).
+      className="pointer-events-none fixed inset-x-0 top-[calc(0.5rem+env(safe-area-inset-top,0px))] z-[60] flex flex-col items-center gap-2 px-3"
     >
       {toasts.map((item) => {
         const Icon = ICONS[item.kind];

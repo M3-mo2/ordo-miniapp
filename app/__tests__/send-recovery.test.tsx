@@ -102,17 +102,28 @@ describe("a send answered with a stale session refusal", () => {
 
     await user.type(screen.getByRole("textbox"), "hi{Enter}");
 
-    // The send ran once, then the one re-exchange and the refreshed profile.
+    // The send ran, then the one re-exchange, then exactly one automatic retry.
     await waitFor(() =>
       expect(calls.filter((u) => u === "/api/session")).toHaveLength(2),
     );
-    expect(calls.filter((u) => u === "/api/conversations/c_old/messages")).toHaveLength(1);
+    await waitFor(() =>
+      expect(
+        calls.filter((u) => u === "/api/conversations/c_old/messages"),
+      ).toHaveLength(2),
+    );
     await waitFor(() => expect(meCalls).toBe(3));
 
-    // Still a live shell: not a bootstrap error, not a retry dead end.
+    // Still a live shell: not a bootstrap error. The second 401 is no longer
+    // swallowed — it is one banner with an explicit retry, and no third silent
+    // attempt.
     expect(screen.getByTestId("chat-shell")).toBeInTheDocument();
     expect(screen.getByRole("textbox")).toBeInTheDocument();
     expect(screen.queryByTestId("bootstrap-error")).not.toBeInTheDocument();
-    expect(screen.queryByText(/try again/i)).not.toBeInTheDocument();
+    expect(await screen.findByText("Your session expired")).toBeVisible();
+    expect(screen.getByTestId("turn-retry")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      calls.filter((u) => u === "/api/conversations/c_old/messages"),
+    ).toHaveLength(2);
   });
 });

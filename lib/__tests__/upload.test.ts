@@ -65,6 +65,26 @@ describe("uploadDocument", () => {
     expect(new Headers(init?.headers).get("content-type")).toBeNull();
   });
 
+  it("D7: keeps a 429 Retry-After on the UploadError", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: "too_many_uploads" }), {
+        status: 429,
+        headers: {
+          "content-type": "application/json",
+          "retry-after": "1",
+        },
+      }),
+    );
+
+    const error = await uploadDocument("c_1", makeFile("hello")).catch(
+      (e: unknown) => e,
+    );
+
+    expect(error).toBeInstanceOf(UploadError);
+    expect((error as UploadError).code).toBe("too_many_uploads");
+    expect((error as UploadError).retryAfterSeconds).toBe(1);
+  });
+
   it("throws UploadError carrying the {code} on failure", async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({ code: "unsupported_file_type" }, 400),

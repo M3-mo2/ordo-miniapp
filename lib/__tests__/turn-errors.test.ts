@@ -52,6 +52,21 @@ const EXPECTED: Record<
     body: "The reply stopped arriving. Your message is still here \u2014 try again.",
     retryable: true,
   },
+  rate_limited: {
+    title: "بطيء شوية",
+    body: "استنى شوية وجرّب تاني.",
+    retryable: true,
+  },
+  bad_session: {
+    title: "Your session expired",
+    body: "We couldn't renew it automatically. Your message is still here \u2014 try again.",
+    retryable: true,
+  },
+  invalid_session: {
+    title: "Your session expired",
+    body: "We couldn't renew it automatically. Your message is still here \u2014 try again.",
+    retryable: true,
+  },
   error: {
     title: "Something went wrong",
     body: "The reply did not finish. Your message is still here \u2014 try again.",
@@ -75,8 +90,23 @@ describe("turnErrorCopy", () => {
       "llm_rate_limited",
       "ai_unavailable",
       "stream_lost",
+      "rate_limited",
+      "bad_session",
+      "invalid_session",
       "error",
     ]);
+  });
+
+  it("fills a rate_limited wait from Retry-After", () => {
+    expect(turnErrorCopy("rate_limited", 7)).toEqual({
+      title: "بطيء شوية",
+      body: "استنى 7 ثانية",
+      retryable: true,
+    });
+    // Without a header the honest cooldown copy remains.
+    expect(turnErrorCopy("rate_limited").body).toBe(
+      "استنى شوية وجرّب تاني.",
+    );
   });
 
   it("yields the generic retryable entry for an unknown code", () => {
