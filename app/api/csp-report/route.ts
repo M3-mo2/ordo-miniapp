@@ -1,11 +1,10 @@
-// POST /api/csp-report — the sink for the Report-Only policy in next.config.ts.
+// POST /api/csp-report — the sink for the enforced CSP in next.config.ts.
 //
-// Why this route exists: a `Content-Security-Policy-Report-Only` header with no
-// `report-uri`/`report-to` destination is inert in both directions — it blocks
-// nothing (by design) and reports nothing (for lack of a place to send it). That
-// left the promotion decision ("does this policy break Telegram Web?") resting
-// on someone opening devtools inside a webview. This endpoint is that missing
-// place, so promotion can be read off real traffic instead of guessed.
+// Why this route exists: a CSP header with no `report-uri`/`report-to`
+// destination blocks (or reports) nothing observable. Before promotion, that
+// left the decision ("does this policy break Telegram Web?") resting on a human
+// opening devtools inside a webview. This endpoint keeps that channel open now
+// that the policy is enforced, so regressions are read off real traffic.
 //
 // Deliberate properties, each of which is a way this endpoint could have been a
 // liability:

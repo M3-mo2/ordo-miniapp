@@ -29,6 +29,7 @@
 
 import { useRef, useState, type ChangeEvent } from "react";
 import { Loader2, Paperclip, X } from "lucide-react";
+import { sanitizeFileName } from "@/lib/safe-filename";
 import { toast } from "@/lib/toast";
 import {
   PromptInput,
@@ -247,7 +248,7 @@ export function Composer({
             className="flex items-center gap-2 rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-foreground"
           >
             <Paperclip className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="max-w-48 truncate">{pending}</span>
+            <span className="max-w-48 truncate">{sanitizeFileName(pending)}</span>
             <button
               type="button"
               aria-label="Remove file"

@@ -41,6 +41,21 @@ describe("ToolFileCard", () => {
     expect(card.textContent).not.toContain("## Tool:");
   });
 
+
+  it("strips bidi controls from a model-supplied filename", () => {
+    render(
+      <ToolFileCard
+        display={{ ...create, filename: "\u202Egpj.exe" }}
+        code={create.content}
+        language="python"
+      />,
+    );
+
+    const name = screen.getByTestId("tool-file-name");
+    expect(name).toHaveTextContent("gpj.exe");
+    expect(name.textContent).not.toContain("\u202E");
+  });
+
   it("glows the filename while writing and settles it clear when done", async () => {
     const { rerender } = render(
       <ToolFileCard filename="main.py" code="x = 1" language="python" active />,

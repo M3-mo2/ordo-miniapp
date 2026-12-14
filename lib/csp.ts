@@ -1,12 +1,11 @@
 // CSP violation reports — the instrument that makes promotion of the CSP a
 // measured decision instead of a guess.
 //
-// The policy ships as `Content-Security-Policy-Report-Only` (next.config.ts) and
-// its own comment says promotion waits until "QA confirms no violation in a real
-// Telegram session". Until now there was nowhere for a violation to go: a
-// report-only header without `report-uri`/`report-to` blocks nothing and tells
-// nobody anything, so the only way to look was a human opening devtools inside
-// a Telegram webview — which is exactly the step that never happens.
+// The policy ships as an enforcing `Content-Security-Policy` (next.config.ts).
+// Its reports still need somewhere to go: a CSP header without
+// `report-uri`/`report-to` blocks what it blocks but tells nobody anything, so
+// the only way to see a regression was a human opening devtools inside a
+// Telegram webview — which is exactly the step that never happens.
 //
 // This module is the parsing half (pure, unit-tested); the route is the sink.
 //

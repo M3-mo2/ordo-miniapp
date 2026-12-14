@@ -6,30 +6,17 @@ import {
 } from "@/components/ai-elements/message";
 
 // The markdown security story rests on Streamdown's DEFAULTS (hast-util-sanitize
-// for `src`/`href`, linkSafety on) plus our own `components` override in
-// components/ai-elements/message.tsx:48. streamdown is pinned exact (2.7.1) and
-// dependabot now ignores its minor and major bumps on purpose: a minor release
-// from this library is a security change even when semver says otherwise, and
-// the 2.8.x bump (it stops overriding clobberPrefix="", so hast-util-sanitize's
-// `user-content-` applies, plus logical CSS properties) is a
-// deliberate ticket with a render pass, not a drive-by.
+// for `src`/`href`, linkSafety on) plus our own `img` override. The override now
+// does more than sanitise: a model-written image must never issue a network
+// request on render. It renders a clearly labelled link instead, and the CSP's
+// `img-src 'self'` blocks a remote <img> if a future renderer regresses.
 //
-// These tests pin the OUTCOME, not the library's internals: a reply that writes a
-// javascript:/data: image or link must produce no <img>, no anchor with that
-// href, and nothing that executes. If a bump flips a default, this goes red.
-//
-// Every document pairs the hostile value with a safe https image on purpose: the
-// safe image is the render barrier, so "no <img> for the hostile one" cannot pass
-// just because nothing rendered yet.
+// These tests pin the OUTCOME, not the library's internals: a reply that writes
+// a javascript:/data: image or link must produce no <img>, no anchor with that
+// href, and nothing that executes.
 
-// vitest.config.ts does not set `globals: true`, so @testing-library/react
-// never registers its automatic cleanup (it only self-installs when a global
-// afterEach exists). Every rendered tree would otherwise stay attached to
-// document.body for the rest of this file.
 afterEach(() => cleanup());
 
-// These pin the security outcome of the real renderer, so wait for the lazy
-// Markdown chunk once instead of making every case race the first download.
 beforeAll(async () => {
   await preloadMarkdownRenderer();
 });
@@ -54,44 +41,74 @@ function scriptBearingAttributes(container: HTMLElement): string[] {
   return hits;
 }
 
-async function renderWithBarrier(markdown: string) {
+async function renderPlaceholder(markdown: string) {
   const view = render(<MessageResponse>{markdown}</MessageResponse>);
   await waitFor(() =>
-    expect(view.container.querySelector(`img[src="${GOOD}"]`)).not.toBeNull(),
+    expect(view.container.querySelector('[data-testid="markdown-image-placeholder"]')).not.toBeNull(),
   );
   return view;
 }
 
-describe("markdown images", () => {
-  it("renders an https image with lazy loading and no referrer", async () => {
-    const { container } = await renderWithBarrier(GOOD_IMG);
+describe("model images never auto-fetch", () => {
+  it("renders a labelled link, not an <img src=https://…>", async () => {
+    const { container } = await renderPlaceholder(GOOD_IMG);
 
-    const img = container.querySelector(`img[src="${GOOD}"]`);
-    expect(img?.getAttribute("loading")).toBe("lazy");
-    expect(img?.getAttribute("decoding")).toBe("async");
-    expect(img?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(container.querySelector("img")).toBeNull();
+    const placeholder = container.querySelector(
+      '[data-testid="markdown-image-placeholder"]',
+    );
+    expect(placeholder?.tagName).toBe("A");
+    expect(placeholder?.getAttribute("href")).toBe(GOOD);
+    expect(placeholder?.getAttribute("target")).toBe("_blank");
+    expect(placeholder?.getAttribute("rel")).toContain("noopener");
+    expect(placeholder?.getAttribute("rel")).toContain("noreferrer");
+    expect(placeholder?.textContent).toContain("ok");
+    expect(placeholder?.textContent).toMatch(/open image/i);
   });
 
-  it("drops a javascript: image while the safe one still renders", async () => {
-    const { container } = await renderWithBarrier(`${GOOD_IMG}\n\n${BAD_IMG}`);
+  it("keeps the real URL on the clickable link only", async () => {
+    const { container } = await renderPlaceholder(GOOD_IMG);
+    const placeholder = container.querySelector(
+      '[data-testid="markdown-image-placeholder"]',
+    )!;
 
-    expect(container.querySelectorAll("img")).toHaveLength(1);
-    expect(scriptBearingAttributes(container)).toEqual([]);
+    // A request exists only as an href the reader can activate. Nothing in the
+    // rendered tree has a src/srcset that a browser would fetch on its own.
+    expect(placeholder.getAttribute("href")).toBe(GOOD);
+    for (const el of Array.from(container.querySelectorAll("*"))) {
+      expect(el.getAttribute("src")).toBeNull();
+      expect(el.getAttribute("srcset")).toBeNull();
+    }
   });
 
-  it("drops a data: image while the safe one still renders", async () => {
-    const { container } = await renderWithBarrier(`${GOOD_IMG}\n\n${DATA_IMG}`);
+  it("drops a javascript: image while the safe link still renders", async () => {
+    const { container } = await renderPlaceholder(`${GOOD_IMG}\n\n${BAD_IMG}`);
 
-    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(container.querySelectorAll("img")).toHaveLength(0);
     expect(scriptBearingAttributes(container)).toEqual([]);
-    expect(container.querySelector(`img:not([src="${GOOD}"])`)).toBeNull();
+    expect(
+      container.querySelectorAll('[data-testid="markdown-image-placeholder"]'),
+    ).toHaveLength(1);
+  });
+
+  it("drops a data: image while the safe link still renders", async () => {
+    const { container } = await renderPlaceholder(`${GOOD_IMG}\n\n${DATA_IMG}`);
+
+    expect(container.querySelectorAll("img")).toHaveLength(0);
+    expect(scriptBearingAttributes(container)).toEqual([]);
+    expect(
+      container.querySelectorAll('[data-testid="markdown-image-placeholder"]'),
+    ).toHaveLength(1);
   });
 });
 
 describe("markdown links", () => {
   it("never emits an anchor carrying a javascript: href", async () => {
-    const { container } = await renderWithBarrier(`${GOOD_IMG}\n\n${BAD_LINK}`);
+    const { container } = render(<MessageResponse>{BAD_LINK}</MessageResponse>);
 
+    await waitFor(() =>
+      expect(container.textContent).toContain("click"),
+    );
     expect(container.querySelectorAll('a[href^="javascript:"]')).toHaveLength(0);
     expect(scriptBearingAttributes(container)).toEqual([]);
   });
@@ -99,19 +116,18 @@ describe("markdown links", () => {
 
 describe("link safety", () => {
   it("renders an https link as a confirm button, never a live anchor", async () => {
-    // The canary for `linkSafety: { enabled: true }`. Nothing else here covers
-    // it: with the default off, sanitize still strips a javascript: scheme at
-    // the HAST layer, so the hostile-link case above passes either way and the
-    // barrier image renders regardless. This is the only assertion that goes
-    // red if a minor bump turns linkSafety off, which would make every reply
-    // link navigate on a single tap.
-    const { container } = await renderWithBarrier(`${GOOD_IMG}\n\n[ok](${GOOD_LINK})`);
+    const { container } = render(
+      <MessageResponse>{`[ok](${GOOD_LINK})`}</MessageResponse>,
+    );
+    await waitFor(() =>
+      expect(
+        container.querySelector('button[data-streamdown="link"]'),
+      ).not.toBeNull(),
+    );
 
     const buttons = container.querySelectorAll('button[data-streamdown="link"]');
     expect(buttons).toHaveLength(1);
     expect(buttons[0].textContent).toContain("ok");
-    // linkSafety off renders `<a href>` instead: the failure this test exists
-    // to catch.
     expect(container.querySelector(`a[href="${GOOD_LINK}"]`)).toBeNull();
     expect(container.querySelectorAll("a")).toHaveLength(0);
   });
@@ -121,14 +137,15 @@ describe("the override cannot be dropped by a caller", () => {
   it("a caller-supplied img component is overridden, not merged", async () => {
     const Caller = () => <span>caller-img-renderer</span>;
     const { container } = render(
-      // `components` is deliberately spread before our override in MessageResponse:
-      // a future caller must not be able to remove the hardening silently.
       <MessageResponse components={{ img: Caller }}>{GOOD_IMG}</MessageResponse>,
     );
     await waitFor(() =>
-      expect(container.querySelector(`img[src="${GOOD}"]`)).not.toBeNull(),
+      expect(
+        container.querySelector('[data-testid="markdown-image-placeholder"]'),
+      ).not.toBeNull(),
     );
 
     expect(container.textContent).not.toContain("caller-img-renderer");
+    expect(container.querySelector("img")).toBeNull();
   });
 });

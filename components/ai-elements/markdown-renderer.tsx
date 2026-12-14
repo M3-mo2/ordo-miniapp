@@ -8,7 +8,8 @@
 // `@streamdown/code`; `lib/markdown-code.ts` loads Shiki only once a message
 // actually contains a fenced code block.
 
-import { useEffect, useMemo, useState } from "react";
+import { Component, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import {
   Streamdown,
   type CodeHighlighterPlugin,
@@ -17,41 +18,105 @@ import {
 } from "streamdown";
 import { cn } from "cn";
 import { hasFencedCodeBlock, loadCodePlugin } from "@/lib/markdown-code";
+import { clampMarkdownNesting } from "@/lib/markdown-nesting";
 import { httpsUrl } from "@/lib/url";
 
 /**
- * Second layer for markdown images. Streamdown's own `img` renderer loads every
- * remote image the model writes (`![](https://…)`) on arrival — leaking the
- * reader's IP and timing to a host the reply chose — and its failed-download
- * fallback calls `window.open(url, "_blank")` with no features, handing that
- * page `window.opener` (reverse tabnabbing). This override keeps normal
- * images, pins them to absolute http(s), cuts the referrer, lazy-loads, and
- * shows a label for anything else. It also removes the download control.
- * hast-util-sanitize still runs first and is untouched.
+ * Model-supplied images never auto-fetch. An <img src="https://…"> beacon is
+ * an IP/User-Agent/timing leak and a per-user tracking pixel, so the reply
+ * renders a clearly labelled link instead; the browser only touches the host
+ * when the reader clicks it. `rel="noopener noreferrer nofollow"` keeps the new
+ * page out of `window.opener` and `referrerPolicy="no-referrer"` keeps the
+ * app's origin out of that first request. The CSP's `img-src 'self'` is the
+ * second layer if any future renderer forgets this.
+ *
+ * Non-http(s) values (javascript:, data:, blob:) stay inert text, as before.
  */
+function ModelImage({
+  src,
+  alt,
+  title,
+}: {
+  src?: unknown;
+  alt?: unknown;
+  title?: unknown;
+}) {
+  const href = httpsUrl(src);
+  const altText = typeof alt === "string" ? alt : "";
+  const titleText = typeof title === "string" ? title : undefined;
+  const label = altText.trim() || "Image";
+  if (!href) {
+    return (
+      <span className="text-sm text-muted-foreground">[{label} blocked]</span>
+    );
+  }
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer nofollow"
+      referrerPolicy="no-referrer"
+      title={titleText ?? href}
+      data-testid="markdown-image-placeholder"
+      className="inline-flex max-w-full items-center text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      [{label} — open image]
+    </a>
+  );
+}
+
 const SAFE_COMPONENTS: Components = {
-  img: ({ src, alt, title }) => {
-    const href = httpsUrl(src);
-    const label = (alt ?? "").trim() || "Image";
-    if (!href) {
+  img: ({ src, alt, title }) => (
+    <ModelImage src={src} alt={alt} title={title} />
+  ),
+};
+
+/**
+ * A parser throw must never blank the thread or start a reconnect loop. The
+ * fallback is the same reply as escaped plain text (React text nodes are not
+ * parsed as HTML), and because it reads the current `fallbackText`, a reply
+ * that is still streaming keeps updating instead of freezing on one frame.
+ * The boundary is per rendered block, so the rest of the conversation is
+ * untouched.
+ */
+class MarkdownErrorBoundary extends Component<
+  {
+    children: ReactNode;
+    fallbackText: string;
+    className?: string;
+    dir?: string;
+  },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown): void {
+    console.error("Markdown renderer failed; showing escaped plain text.", error);
+  }
+
+  render(): ReactNode {
+    if (this.state.failed) {
       return (
-        <span className="text-sm text-muted-foreground">[{label} blocked]</span>
+        <div
+          dir={this.props.dir}
+          data-markdown-fallback=""
+          data-testid="markdown-error-fallback"
+          className={cn(
+            "size-full whitespace-pre-wrap break-words text-base leading-relaxed [unicode-bidi:plaintext]",
+            this.props.className,
+          )}
+        >
+          {this.props.fallbackText}
+        </div>
       );
     }
-    return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={href}
-        alt={alt ?? ""}
-        title={title}
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="no-referrer"
-        className="max-w-full rounded-lg"
-      />
-    );
-  },
-};
+    return this.props.children;
+  }
+}
 
 /**
  * The `[light, dark]` Shiki themes. The app is always dark, so the second entry
@@ -73,9 +138,17 @@ export type MarkdownRendererProps = Omit<StreamdownProps, "children"> & {
 export function MarkdownRenderer({
   children,
   className,
+  dir,
   ...props
 }: MarkdownRendererProps) {
-  const needsCode = useMemo(() => hasFencedCodeBlock(children), [children]);
+  const safeMarkdown = useMemo(
+    () => clampMarkdownNesting(children),
+    [children],
+  );
+  const needsCode = useMemo(
+    () => hasFencedCodeBlock(safeMarkdown),
+    [safeMarkdown],
+  );
   const [codePlugin, setCodePlugin] = useState<CodeHighlighterPlugin | null>(
     null,
   );
@@ -98,17 +171,24 @@ export function MarkdownRenderer({
   const plugins = codePlugin ? { code: codePlugin } : undefined;
 
   return (
-    <Streamdown
-      className={cn(
-        "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
-        className,
-      )}
-      plugins={plugins}
-      shikiTheme={[CODE_THEMES[0], CODE_THEMES[1]]}
-      {...props}
-      components={SAFE_COMPONENTS}
+    <MarkdownErrorBoundary
+      fallbackText={safeMarkdown}
+      className={className}
+      dir={dir}
     >
-      {children}
-    </Streamdown>
+      <Streamdown
+        className={cn(
+          "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+          className,
+        )}
+        plugins={plugins}
+        shikiTheme={[CODE_THEMES[0], CODE_THEMES[1]]}
+        {...props}
+        dir={dir}
+        components={SAFE_COMPONENTS}
+      >
+        {safeMarkdown}
+      </Streamdown>
+    </MarkdownErrorBoundary>
   );
 }

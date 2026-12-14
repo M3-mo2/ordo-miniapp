@@ -55,6 +55,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vendored third-party SDK (exact upstream bytes; SRI pins it).
+    "public/telegram-web-app.js",
   ]),
   {
     // Boundary 1 — the order is not re-implemented in a handler.

@@ -45,6 +45,34 @@ describe("message attachments", () => {
     expect(assistant).toContainElement(chips[1]);
   });
 
+
+  it("strips bidi controls from a user-bubble attachment name", () => {
+    const messages: ChatMessage[] = [
+      {
+        role: "user",
+        content: "",
+        attachments: [{ filename: "\u202Egpj.exe" }],
+      },
+    ];
+
+    render(
+      <ChatThread
+        messages={messages}
+        conversationId="c_9f2a1b"
+        streaming={false}
+      />,
+    );
+
+    const chip = screen.getByTestId("message-attachment");
+    expect(chip).toHaveTextContent("gpj.exe");
+    expect(chip.textContent).not.toContain("\u202E");
+    expect(chip).toHaveAttribute("download", "gpj.exe");
+    expect(chip.getAttribute("aria-label")).toBe("Download gpj.exe");
+    expect(chip.getAttribute("href")).toBe(
+      "/api/conversations/c_9f2a1b/files/%E2%80%AEgpj.exe",
+    );
+  });
+
   it("renders no chips for a message without attachments", () => {
     render(
       <ChatThread
