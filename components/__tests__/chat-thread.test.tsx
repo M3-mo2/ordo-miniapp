@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChatThread } from "@/components/chat-thread";
 import { preloadMarkdownRenderer } from "@/components/ai-elements/message";
@@ -643,5 +643,100 @@ describe("Composer", () => {
 
     expect(screen.getByRole("textbox")).toBeDisabled();
     expect(screen.getByRole("button", { name: /send/i })).toBeDisabled();
+  });
+});
+
+describe("audit: live-region and large-reply truth", () => {
+  it("turns the thread's live region off while streaming and announces once", () => {
+    const { rerender } = renderThread({
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "Streaming answer" },
+      ],
+      streaming: true,
+    });
+
+    const thread = screen.getByTestId("chat-thread");
+    // `role=log` is an implicit polite region; left on, every token re-announces
+    // the whole answer. While the turn is live it is off.
+    expect(thread).toHaveAttribute("aria-live", "off");
+    expect(thread).toHaveAttribute("aria-busy", "true");
+
+    rerender(
+      <ChatThread
+        messages={[
+          { role: "user", content: "hi" },
+          { role: "assistant", content: "Streaming answer" },
+        ]}
+        streaming={false}
+      />,
+    );
+
+    expect(screen.getByTestId("chat-thread")).toHaveAttribute("aria-live", "polite");
+    expect(screen.getByTestId("chat-thread")).toHaveAttribute("aria-busy", "false");
+    // One dedicated status node carries the finished reply, once.
+    const status = screen.getByTestId("reply-announcement");
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).toHaveTextContent("Streaming answer");
+  });
+
+  it("renders a file-only user turn with its filename, not an empty bubble", () => {
+    renderThread({
+      messages: [
+        {
+          role: "user",
+          content: "",
+          attachments: [{ filename: "notes for review.txt" }],
+        },
+      ],
+    });
+
+    expect(screen.getByTestId("message-user")).toHaveTextContent(
+      "notes for review.txt",
+    );
+  });
+
+  it("caps a huge reply behind an explicit show-full control", async () => {
+    const user = userEvent.setup();
+    const head = "A".repeat(256_000);
+    const tail = "END-OF-HUGE-REPORT";
+    renderThread({
+      messages: [{ role: "assistant", content: `${head}${tail}` }],
+    });
+
+    const answer = screen.getByTestId("message-assistant");
+    expect(screen.getByTestId("show-full-answer")).toBeInTheDocument();
+    expect(answer.textContent).not.toContain(tail);
+
+    await user.click(screen.getByTestId("show-full-answer"));
+    await waitFor(() => expect(answer.textContent).toContain(tail));
+  });
+});
+
+describe("audit: a double-tap on Send does not stop the answer", () => {
+  it("ignores a Stop tap inside the send window, then accepts a real one", async () => {
+    const user = userEvent.setup();
+    const onSend = vi.fn();
+    const onStop = vi.fn();
+    const clock = vi.spyOn(Date, "now");
+
+    const { rerender } = render(<Composer onSend={onSend} onStop={onStop} />);
+    clock.mockReturnValue(1_000);
+    await user.type(screen.getByLabelText("Message"), "hello");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // The shell re-renders with Stop in the same 32 px hit target; the tail of
+    // the double-tap lands on it 150 ms later.
+    rerender(<Composer onSend={onSend} onStop={onStop} streaming />);
+    clock.mockReturnValue(1_150);
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    expect(onStop).not.toHaveBeenCalled();
+
+    // A deliberate stop after the window still works.
+    clock.mockReturnValue(2_000);
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    clock.mockRestore();
   });
 });

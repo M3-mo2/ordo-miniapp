@@ -31,6 +31,8 @@ export interface ToolTimelineProps {
   onOpenChange: (open: boolean) => void;
   restingLabel: string;
   activeLabel: string;
+  /** The trigger's accessible name (the visible label crossfades). */
+  ariaLabel?: string;
   stats: TimelineStat[];
   className?: string;
 }
@@ -43,6 +45,7 @@ export function ToolTimeline({
   onOpenChange,
   restingLabel,
   activeLabel,
+  ariaLabel,
   stats,
   className,
 }: ToolTimelineProps) {
@@ -54,7 +57,9 @@ export function ToolTimeline({
       onOpenChange={onOpenChange}
       className={cn("w-full max-w-sm", className)}
     >
-      <CollapsibleTrigger className="group/trigger text-muted-foreground hover:text-foreground/90 flex items-center gap-1.5 rounded-md py-1 text-[13.5px] transition-colors outline-none">
+      <CollapsibleTrigger
+        aria-label={ariaLabel}
+        className="group/trigger text-muted-foreground hover:text-foreground/90 flex items-center gap-1.5 rounded-md py-1 text-[13.5px] transition-colors outline-none">
         <ChevronRightIcon className="size-3.5 shrink-0 opacity-60 transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] group-data-[state=open]/trigger:rotate-90 motion-reduce:transition-none" />
         <SwapLabel
           active={streaming ? 0 : 1}

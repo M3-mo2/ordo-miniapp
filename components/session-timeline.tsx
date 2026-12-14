@@ -55,6 +55,9 @@ export function SessionTimeline({
       onOpenChange={setOpen}
       restingLabel={restingLabel}
       activeLabel="Working"
+      // The trigger crossfades two labels; name it explicitly so a settled run
+      // is never announced as "Working" (present tense for finished work).
+      ariaLabel={streaming ? `Working, ${restingLabel}` : restingLabel}
       stats={stats}
       className={className}
     />

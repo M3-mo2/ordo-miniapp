@@ -21,6 +21,7 @@
 // never reach the backdrop. `role="dialog"` + `aria-modal="true"` name the
 // sheet for screen readers.
 
+import { useEffect, useRef, useState } from "react";
 import { MessageSquarePlus, Plus, X } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -113,24 +114,85 @@ export function groupByAge(
  * by age. Each row shows the title and a relative time from `updated_at`; the
  * current conversation is marked with `aria-current="true"`.
  */
-export function Sidebar({
+export function Sidebar(props: SidebarProps) {
+  // Unmount when closed (see the overlay-pattern note in the file header), so a
+  // closed sheet cannot hold focus or timers. The panel is a separate component
+  // because the hooks below may not run conditionally.
+  if (!props.open) return null;
+  return <SidebarPanel {...props} open />;
+}
+
+function SidebarPanel({
   conversations,
   currentId,
   onSelect,
   onNew,
-  open,
   onClose,
   className,
 }: SidebarProps) {
-  // Unmount when closed (see the overlay-pattern note in the file header).
-  if (!open) return null;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  // A visible relative clock, so an open sheet does not keep claiming
+  // "just now" for minutes (the sheet stays mounted while the user reads).
+  const [now, setNow] = useState(() => Date.now());
+  // The parent passes an inline `onClose`; keep the latest in a ref so the
+  // focus/keys effect mounts once (re-running it would re-focus the panel and
+  // restore focus on every parent render).
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Modal semantics: move focus in, keep Tab inside, close on Escape, and put
+  // focus back on the control that opened the sheet.
+  useEffect(() => {
+    openerRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const panel = panelRef.current;
+    panel?.focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusables = panel?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      if (!focusables || focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || active === panel)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      openerRef.current?.focus?.();
+    };
+  }, []);
 
   // Newest-first: the server already sorts by `updated_at`, but sorting here
   // makes the component independent of that guarantee.
   const ordered = [...conversations].sort(
     (a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at),
   );
-  const groups = groupByAge(ordered);
+  const groups = groupByAge(ordered, now);
 
   function handleSelect(id: string) {
     onSelect(id);
@@ -159,9 +221,11 @@ export function Sidebar({
 
       {/* The panel itself: stops clicks from falling through to the backdrop. */}
       <div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label="Conversations"
+        tabIndex={-1}
         className="safe-top safe-bottom safe-inline relative flex h-full w-80 max-w-[85%] flex-col overflow-hidden border-r border-white/10 bg-[#070707]/[0.98] shadow-[8px_0_40px_-12px_rgba(0,0,0,0.9)] backdrop-blur-xl animate-in slide-in-from-left duration-300"
         onClick={(event) => event.stopPropagation()}
       >
@@ -264,7 +328,7 @@ export function Sidebar({
                             {conversation.title}
                           </span>
                           <span className="shrink-0 text-[11px] tabular-nums text-white/50">
-                            {formatRelativeTime(conversation.updated_at)}
+                            {formatRelativeTime(conversation.updated_at, now)}
                           </span>
                         </button>
                       </li>

@@ -64,15 +64,17 @@ export function ErrorScreen({
 
       <div className="flex flex-col gap-1.5">
         <h1
+          lang="ar"
           dir="rtl"
           className="text-xl font-semibold tracking-tight text-foreground"
         >
           حدث خطأ
         </h1>
-        <p dir="ltr" className="text-sm font-medium text-foreground/90">
+        <p lang="en" dir="ltr" className="text-sm font-medium text-foreground/90">
           Something went wrong
         </p>
         <p
+          lang="ar"
           dir="rtl"
           className="mx-auto max-w-xs text-sm text-muted-foreground"
         >
@@ -80,6 +82,7 @@ export function ErrorScreen({
           من تيليجرام.
         </p>
         <p
+          lang="en"
           dir="ltr"
           className="mx-auto max-w-xs text-xs text-muted-foreground"
         >
@@ -97,7 +100,7 @@ export function ErrorScreen({
         >
           <RotateCcw aria-hidden="true" />
           <span className="flex flex-col items-center leading-tight">
-            <span dir="rtl">إعادة المحاولة</span>
+            <span lang="ar" dir="rtl">إعادة المحاولة</span>
             <span
               dir="ltr"
               className="text-[0.7rem] font-normal opacity-80"
@@ -115,7 +118,7 @@ export function ErrorScreen({
         >
           <Send aria-hidden="true" />
           <span className="flex flex-col items-center leading-tight">
-            <span dir="rtl">إعادة التحميل من تيليجرام</span>
+            <span lang="ar" dir="rtl">إعادة التحميل من تيليجرام</span>
             <span
               dir="ltr"
               className="text-[0.7rem] font-normal opacity-80"
@@ -131,7 +134,7 @@ export function ErrorScreen({
           data-testid="error-digest"
           className="max-w-full text-xs break-all text-muted-foreground"
         >
-          <span dir="rtl">رمز الخطأ</span>{" "}
+          <span lang="ar" dir="rtl">رمز الخطأ</span>{" "}
           <span dir="ltr" className="font-mono">
             {digest}
           </span>
@@ -142,7 +145,7 @@ export function ErrorScreen({
         data-testid="error-conversation-note"
         className="flex max-w-xs flex-col gap-0.5 text-xs text-muted-foreground"
       >
-        <span dir="rtl">محادثتك لم تُفقد — يمكنك العودة إليها.</span>
+        <span lang="ar" dir="rtl">محادثتك لم تُفقد — يمكنك العودة إليها.</span>
         <span dir="ltr">Your conversation is not lost.</span>
       </p>
     </main>

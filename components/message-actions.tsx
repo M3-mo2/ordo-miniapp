@@ -56,8 +56,11 @@ export function MessageActions({
       data-visible={revealed ? "true" : "false"}
       className={cn(
         "absolute top-0 z-10 flex -translate-y-[calc(100%+6px)] items-center gap-0.5 rounded-full border border-border bg-popover p-0.5 shadow-lg transition-opacity duration-150",
-        "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
-        revealed && "opacity-100",
+        // Hidden means untouchable: `opacity-0` alone still hit-tests, so a
+        // touch landing in the 6 px gap above a bubble silently copied it.
+        // The toolbar only takes pointers where it is actually shown.
+        "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100",
+        revealed && "pointer-events-auto opacity-100",
         className,
       )}
     >
