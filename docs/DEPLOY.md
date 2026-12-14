@@ -29,6 +29,11 @@ Environment variables for `miniapp` (set in the Zerops UI, not in the repo):
 - `ORDO_API_KEY` — the service key Ordo expects in `X-Api-Key`
 - `APP_ORIGIN` — **the URL users will see**. Start with the Zerops URL, then switch
   it to the Worker URL in step 3. `/api/ready` returns 503 until this is set.
+  The cross-site guard **fails closed** without it: an `Origin` is accepted only
+  when `Sec-Fetch-Site` is `same-origin`/`none` *and* the origin matches the host
+  Next.js resolved, so `Host`/`X-Forwarded-Host` spoofing cannot open it — and a
+  tunnel deploy without the pin will refuse real same-origin POSTs. The process
+  logs one warning when it first sees a mutating request without the pin.
 - `NEXT_PUBLIC_BOT_URL` — `https://t.me/<test bot>`
 
 Verify the origin before involving Cloudflare:

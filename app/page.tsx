@@ -213,7 +213,9 @@ function ChatShell({ state, refresh }: ChatShellProps) {
           // over instead of leaving a live composer over an empty thread:
           //   - `banned`       -> the blocked screen. No refresh(): /api/me
           //                       would answer 200 and put the composer back.
-          //   - `bad_session`  -> one re-exchange (§3).
+          //   - `bad_session`  -> one re-exchange (§3). `invalid_session` is
+          //                       the same recovery: the cookie is not even a
+          //                       token's shape, so it must be replaced.
           //   - `not_found`    -> the id is stale; drop it, refresh the list
           //                       (§8(b)).
           // Before N10 the last two left a silent empty thread behind a live
@@ -223,7 +225,11 @@ function ChatShell({ state, refresh }: ChatShellProps) {
             const body = (await res.json()) as { code?: unknown };
             const refusal = typeof body?.code === "string" ? body.code : null;
             if (isBlockedCode(refusal)) fail("banned");
-            else if (refusal === "bad_session" || refusal === "not_found")
+            else if (
+              refusal === "bad_session" ||
+              refusal === "invalid_session" ||
+              refusal === "not_found"
+            )
               fail(refusal);
           } catch {
             // No envelope: nothing terminal to escalate.
@@ -281,7 +287,11 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         if (err instanceof UploadError) {
           if (isBlockedCode(err.code)) {
             fail("banned");
-          } else if (err.code === "bad_session" || err.code === "not_found") {
+          } else if (
+            err.code === "bad_session" ||
+            err.code === "invalid_session" ||
+            err.code === "not_found"
+          ) {
             // N10: §6 lists both among the upload route's errors. Route them to
             // the shell's recovery instead of leaving only a "try again" toast
             // that cannot succeed against a dead cookie or a dropped id.
@@ -484,7 +494,8 @@ function ChatShell({ state, refresh }: ChatShellProps) {
     if (
       error === "no_balance" ||
       error === "not_subscribed" ||
-      error === "bad_session"
+      error === "bad_session" ||
+      error === "invalid_session"
     ) {
       if (refreshedErrorRef.current === error) return;
       refreshedErrorRef.current = error;
@@ -591,6 +602,7 @@ function ChatShell({ state, refresh }: ChatShellProps) {
       chat.error !== "no_balance" &&
       chat.error !== "not_subscribed" &&
       chat.error !== "bad_session" &&
+      chat.error !== "invalid_session" &&
       chat.error !== "not_found" ? (
         <div
           // Stopping is a user action, not a failure: `alert` interrupts

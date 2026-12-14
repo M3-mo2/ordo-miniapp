@@ -20,6 +20,7 @@
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { NextRequest } from "next/server";
+import { normalizeSafeName } from "@/lib/filename";
 
 /** How long a minted download URL stays valid. */
 const TOKEN_TTL_SECONDS = 300;
@@ -45,12 +46,10 @@ export function isSafeDownloadFilename(
   raw: string | undefined,
 ): raw is string {
   if (typeof raw !== "string" || raw.length === 0) return false;
-  if (raw === "." || raw.includes("..")) return false;
-  if (raw.includes("/") || raw.includes("\\")) return false;
-  for (const character of raw) {
-    const code = character.codePointAt(0) ?? 0;
-    if (code === 0 || code === 0x7f || code < 0x20) return false;
-  }
+  // One rule with the upload path (`lib/filename.ts`): NFC, no trailing dot or
+  // space, no bidi controls, no separators, no control bytes, bounded length.
+  // A download name that could not have been uploaded is not served either.
+  if (normalizeSafeName(raw) === null) return false;
   return decodeOnce(raw) === raw;
 }
 

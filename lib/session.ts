@@ -81,10 +81,21 @@ export function readSessionUser(req: NextRequest): string | null {
  * Reads the session token from an incoming request, or `null` when the cookie
  * is absent. Callers treat `null` as "no session" (Task 5 answers
  * `401 { code: "bad_session" }` without calling Ordo).
+ *
+ * Presence is not validity: an empty or garbage value is returned as-is, and
+ * `isWellFormedSessionToken` is the local shape check the pipeline applies
+ * before it reads a body or builds an upstream header (findings 5 and 6).
  */
 export function readSession(req: NextRequest): string | null {
   return req.cookies.get(SESSION_COOKIE)?.value ?? null;
 }
+
+/** Longest token this app will consider: real ones are well under 1 KB. */
+export {
+  MAX_SESSION_TOKEN_CHARS,
+  isHeaderSafeSessionToken,
+  isWellFormedSessionToken,
+} from "@/lib/session-token";
 
 /**
  * Expires the session cookie (used when Ordo rejects a session exchange).

@@ -23,9 +23,10 @@
 //     whatever the client sent — review measured one unauthenticated POST at
 //     256 MB pushing RSS 253 → 531 MB, and two concurrent 64 MB bodies killing
 //     the process under this container's 1 GiB cap. One request can also
-//     contribute at most 20 lines and 2 KB of log output; because nothing here
-//     is rate-limited per client, that output cap is what bounds disk (a 16 KB
-//     body used to write ~16 KB of log, ~13 GB/day at 10 req/s).
+//     contribute at most 20 lines and 2 KB of log output; the per-client budget
+//     below is keyed on the identity the edge reports, so rotating
+//     `X-Forwarded-For` does not multiply it, and only a body that parses
+//     spends it (findings 7 and 8).
 //   - **Never an error the browser cares about.** Malformed or unrecognised
 //     bodies answer 204 like a good one: a reporter that is refused may retry,
 //     and a retry loop driven by our own error is worse than a dropped report.
@@ -36,10 +37,13 @@
 //
 // Residual, stated plainly: an attacker who POSTs directly from a script that
 // omits `Sec-Fetch-Site` can still write bounded, redacted, prefixed lines, and
-// the lines are now shaped so they cannot be mistaken for several. There is no
-// rate-limit store in this deployment (one Railway replica, no Redis), so the
-// cap is per request, not per client: 2 KB of log per request, 10 req/s ≈
-// 17 MB/day. That is acceptable for a log line; it would not be for anything
+// the lines are now shaped so they cannot be mistaken for several. The budget
+// is in-process (one Railway replica, no Redis) and keyed on the trusted edge
+// identity: a caller the edge cannot attribute shares the single `"unknown"`
+// bucket, so rotating headers buys nothing, but a genuinely distributed caller
+// still has one budget per address. At 30 accepted reports/minute that is
+// ~60 KB of log per minute per client, and the global 240/minute is the hard
+// ceiling. That is acceptable for a log line; it would not be for anything
 // that changes state.
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -51,6 +55,7 @@ import {
   parseCspReports,
 } from "@/lib/csp";
 import { mediaType } from "@/lib/route-helpers";
+import { clientIdentity } from "@/lib/request-limits";
 
 /** The two wire formats a CSP reporter can send (see lib/csp.ts). */
 const REPORT_MEDIA_TYPES = new Set([
@@ -72,19 +77,13 @@ function empty(status: number): NextResponse {
 }
 
 /**
- * The client IP for the per-IP budget. Behind the tunnel the first
- * `X-Forwarded-For` hop is the browser; direct callers fall back to
- * `X-Real-IP`, then a shared bucket. A forged header can only move a client
- * between buckets, which the global budget still bounds.
+ * The budget is keyed on `clientIdentity` (below), **not** on the first
+ * `X-Forwarded-For` hop: that is a value the caller types, and rotating it used
+ * to give every request a fresh bucket (finding 8). `clientIdentity` reads only
+ * the header the edge overwrites (Cloudflare's `CF-Connecting-IP` by default)
+ * and collapses everything it cannot attribute into one shared bucket, so a
+ * rotating header cannot multiply the allowance.
  */
-function clientIp(req: NextRequest): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded !== null) {
-    const first = forwarded.split(",")[0]?.trim() ?? "";
-    if (first.length > 0) return first;
-  }
-  return req.headers.get("x-real-ip")?.trim() ?? "unknown";
-}
 
 /** Why a read stopped: too large to accept, or broken mid-body. */
 type BoundedRead = { ok: true; text: string } | { ok: false; reason: "too-large" | "unreadable" };
@@ -148,12 +147,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return empty(413);
   }
 
-  // A plain HTTP client can ignore every per-request cap by simply sending more
-  // requests. The windowed budget is checked before the body is read, and an
-  // over-budget report is answered 204 (not an error) so a browser reporter
-  // stops rather than retrying forever.
-  if (!allowCspReport(clientIp(req))) return empty(204);
-
   // One body in this deployment must never be allowed to exceed the declared
   // cap by simply not declaring one.
   const body = await readBounded(req, MAX_CSP_REPORT_BYTES);
@@ -166,6 +159,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   } catch {
     return empty(204);
   }
+
+  // The windowed budget is spent only by a report that parsed. It used to run
+  // before the parse, so 240 unparseable 2-byte bodies consumed the whole
+  // global allowance and dropped every real violation in that minute
+  // (finding 8). An over-budget report still answers 204, not an error, so a
+  // browser reporter stops rather than retrying forever.
+  if (!allowCspReport(clientIdentity(req))) return empty(204);
 
   // Output is budgeted too: the caps above bound one body, not one client, and
   // this deployment has no rate limiter. Disk is the exposure, so the cap is on

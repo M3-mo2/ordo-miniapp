@@ -300,7 +300,8 @@ export function useBootstrap(): UseBootstrapResult {
         const results: Array<FetchResult<unknown>> = [me, gate];
 
         const deadSession = results.find(
-          (r) => !r.ok && r.code === "bad_session",
+          (r) =>
+            !r.ok && (r.code === "bad_session" || r.code === "invalid_session"),
         );
         if (deadSession && allowExchange && !reExchangedRef.current) {
           reExchangedRef.current = true;
