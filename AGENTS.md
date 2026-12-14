@@ -63,6 +63,27 @@ ERESOLVE refuses the combination. Do not bump it casually — it will break
 - Never commit a real `.env`. Use `.env.example` as the template; `.env*` is
   gitignored.
 
+### Client identity and the request limits
+
+- **`TRUSTED_CLIENT_IP_HEADER` has no default, on purpose.** It names the one
+  header the edge overwrites with the caller's address. Only set it when
+  something in front really rewrites that header; leave it unset when the app's
+  port is public (this deployment), because a header a client can set is not an
+  identity. Never add a code default back to `lib/request-limits.ts`.
+- With it unset, turn and upload budgets key on the **session token hash**, so
+  one session cannot spend another's, and `/api/session` is bounded by the
+  app-wide `ORDO_SESSION_GLOBAL_PER_MINUTE` ceiling. A spoofed
+  `CF-Connecting-IP`/`X-Forwarded-For` must be inert: if a test shows it can
+  create or drain a bucket, that is a bug, not an operator setting.
+- Every throttle scope also has an app-wide per-minute ceiling. Keep the
+  per-identity number below the app-wide one, or one caller can fill the ceiling.
+- Uploads are admitted before their body is read, so the body read has a
+  deadline (`ORDO_BODY_READ_TIMEOUT_MS`, 30 s). A held slot must always be
+  released — a refusal, a disconnect and a deadline are all release paths.
+- The session token grammar lives in `lib/session-token.ts` and is the *mint's*
+  grammar (2–4 segments, token68 alphabet, optional `=`). `/api/session` runs the
+  same validator before storing a token; do not add a second, tighter copy.
+
 ## Git
 
 - **Never run `git add -A`** (or `git add .`). Stage explicit pathspecs so

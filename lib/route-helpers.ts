@@ -541,10 +541,78 @@ type CappedBytes =
  * counts, and cancels at the cap, so the memory one request can claim is
  * bounded by `limit` however it declared itself.
  *
+ * It also cancels at a **deadline** (`BODY_READ_TIMEOUT_MS`, 30 s). A cap bounds
+ * bytes but not time, and admission is taken before the body: four chunked
+ * requests that send one byte and then nothing held every upload slot for as
+ * long as the attacker kept the sockets open (review F2). The deadline is
+ * absolute, not per chunk, so a one-byte-per-second trickle is cut like a
+ * stall. The slot and the buffer are released on every exit — refusal, abort,
+ * broken stream, deadline — because the reader is cancelled in `finally` and
+ * the pipeline releases the slot on the refusal path.
+ *
+ * Bytes are charged as they arrive: the running total is compared before the
+ * chunk is kept, so an oversize body is refused without ever materialising it.
+ *
  * `bytes: null` means there was no body at all, or the stream broke off; both
  * are forwarded as an empty body so Ordo answers with its documented refusal
  * rather than this side inventing one.
  */
+
+/** A body that has not finished arriving within this window is refused. */
+export const DEFAULT_BODY_READ_TIMEOUT_MS = 30_000;
+
+/** The configured read deadline, read at call time so a deploy can change it. */
+export function bodyReadTimeoutMs(): number {
+  const raw = process.env.ORDO_BODY_READ_TIMEOUT_MS;
+  if (raw === undefined) return DEFAULT_BODY_READ_TIMEOUT_MS;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : DEFAULT_BODY_READ_TIMEOUT_MS;
+}
+
+/**
+ * `408 { code: "bad_request" }` — the body did not arrive in time.
+ *
+ * The status is the fact (nothing was sent slowly enough to be a size problem);
+ * the code stays one the client already knows, so no browser branch is added.
+ * A refused body is never forwarded, so this is safe to show as a failed
+ * request the user can retry.
+ */
+function bodyTimedOut(): NextResponse {
+  return NextResponse.json(
+    { code: "bad_request" },
+    { status: 408, headers: NO_STORE },
+  );
+}
+
+const TIMED_OUT = Symbol("body-read-timeout");
+
+/**
+ * One `reader.read()` bounded by `ms`. Resolves `TIMED_OUT` instead of waiting.
+ *
+ * A late resolution is discarded rather than raised: the caller cancels the
+ * reader, and the rejection that follows is handled here.
+ */
+function readWithin(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  ms: number,
+): Promise<ReadableStreamReadResult<Uint8Array> | typeof TIMED_OUT> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(TIMED_OUT), ms);
+    reader.read().then(
+      (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function readBodyCapped(
   req: NextRequest,
   limit: number,
@@ -558,15 +626,23 @@ async function readBodyCapped(
 
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
+  const deadline = Date.now() + bodyReadTimeoutMs();
   let total = 0;
+  let finished = false;
   try {
-    let step = await reader.read();
-    while (!step.done) {
+    for (;;) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return { ok: false, response: bodyTimedOut() };
+
+      const step = await readWithin(reader, remaining);
+      if (step === TIMED_OUT) return { ok: false, response: bodyTimedOut() };
+      if (step.done) break;
+
       const chunk = step.value;
       if (chunk !== undefined) {
+        // Charged as it arrives, before it is kept.
         total += chunk.byteLength;
         if (total > limit) {
-          void reader.cancel().catch(() => {});
           return {
             ok: false,
             response: cap === "upload" ? fileTooLarge() : payloadTooLarge(),
@@ -574,10 +650,17 @@ async function readBodyCapped(
         }
         chunks.push(chunk);
       }
-      step = await reader.read();
     }
+    finished = true;
   } catch {
     return { ok: true, bytes: null };
+  } finally {
+    // Every refusing path (deadline, cap, a throw) can leave unread bytes on the
+    // wire. Cancelling here is what stops the transfer and lets the socket go —
+    // but it is **not** awaited: on a real request `cancel()` waits for the
+    // pending socket read to settle, which is exactly the stall being refused.
+    // (An awaited cancel here held the slot for as long as the client dripped.)
+    if (!finished) void reader.cancel().catch(() => undefined);
   }
 
   if (total === 0) return { ok: true, bytes: null };

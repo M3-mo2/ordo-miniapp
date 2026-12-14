@@ -224,6 +224,20 @@ export const POST = withPublicRoute(
       return errorResponse("error", 502);
     }
 
+    // F3: the token is about to become the cookie every other route reads, so
+    // it must pass the same shape check they apply. Upstream is the authority
+    // on the signature, not on what this app can transport: a token whose shape
+    // the rest of the app rejects would be stored here and answer
+    // `401 invalid_session` forever, while a re-exchange mints the identical
+    // value — a loop with no exit. Refuse to store it and say the exchange
+    // failed. The value itself is never logged.
+    if (typeof session.token !== "string" || !isWellFormedSessionToken(session.token)) {
+      console.error(
+        "POST /api/session: Ordo minted a token this app cannot store (shape rejected)",
+      );
+      return NextResponse.json({ code: "error" }, { status: 502, headers: NO_STORE });
+    }
+
     const res = NextResponse.json({ user: session.user }, { headers: NO_STORE });
     setSessionCookie(res, session.token);
     const newUserId = normalizeUserId(

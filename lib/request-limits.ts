@@ -14,31 +14,37 @@
 //
 // ## Which identity is trusted
 //
-// A client-supplied header is only an identity if the edge overwrites it.
-// This app is published through a Cloudflare tunnel (docs/miniapp-api.md §1),
-// and Cloudflare **sets** `CF-Connecting-IP` on every request it forwards, so
-// that is the default and the one this deployment trusts. `TRUSTED_CLIENT_IP_HEADER`
-// overrides it for a different edge (e.g. `x-real-ip` behind nginx).
+// A forwarded address is only an identity when the operator names the header
+// the edge overwrites: `TRUSTED_CLIENT_IP_HEADER`. There is **no default**.
+// This deployment publishes port 3000 directly (`zerops.yaml`, `httpSupport`),
+// so nothing overwrites `CF-Connecting-IP` on the way in; trusting it by
+// default made one bucket named `"unknown"` the whole app's budget and let any
+// caller spend a named victim's. A header a client can set per request must
+// never create a bucket, and must never drain one that belongs to someone else.
 //
-// Anything else fails closed: a missing, malformed or non-IP value becomes the
-// single shared bucket `"unknown"`, so callers it cannot tell apart share one
-// budget instead of each getting a fresh one. `X-Forwarded-For` is **never**
-// trusted by default — its leftmost hop is whatever the client typed, and its
-// rightmost is only as good as the proxy that appended it.
+// With the variable unset:
+//   - turn and upload budgets key on the **hash of the session token**, which
+//     the client cannot choose per request (Ordo mints it, and the cookie is
+//     httpOnly); two sessions therefore never share a budget, and a spoofed
+//     `CF-Connecting-IP` / `X-Forwarded-For` is simply not read;
+//   - `POST /api/session` runs before a session exists, so it is bounded by one
+//     app-wide ceiling instead (see "The numbers": 600/min, not the 12/min the
+//     shared bucket allowed).
 //
-// ## The numbers
+// With the variable set (behind the Cloudflare Worker, `x-real-ip` behind
+// nginx): only that header is read, and only a value that is a bare IP is used.
+// An absent or malformed value is the anonymous identity — one shared bucket —
+// never a fresh one. Even then every scope has an app-wide ceiling, so a run of
+// distinct addresses cannot take the process past a documented rate.
 //
-// Token bucket, per identity and per route class:
-//   - `/api/session`: capacity 6, refill 0.2/s (12/min sustained). A launch is
-//     one exchange; a client that needs more than six in a burst is looping.
-//   - turn POSTs: capacity 6, refill 0.5/s (30/min sustained). A human sends
-//     a handful a minute, and the client already serialises one turn per
-//     session; the burst is sized so a rapid sequence of short turns does not
-//     hit the budget.
+// `X-Forwarded-For` is never trusted unless the operator names it, and then
+// only as a single address: the header's leftmost hop is whatever the client
+// typed, and a comma-separated list is not an IP, so it collapses to anonymous.
 //
-// Upload admission:
-//   - at most 2 concurrent uploads per identity (a browser uploads one file at
-//     a time; 2 tolerates a picker that races itself),
+// Upload admission (the other half of what bounds a made-up cookie):
+//   - at most 2 concurrent uploads per identity — the identity is the session,
+//     so this is one session's own concurrency and cannot be spent by anyone
+//     else (the per-session proxy slot caps it at 1 in practice),
 //   - at most 4 concurrent uploads process-wide (`ORDO_MAX_CONCURRENT_UPLOADS`),
 //     well under the 64-slot global cap and the 1 GiB container: measured peak
 //     is ~150 MB for a 19 MB upload, so 4 × 150 MB + the ~90 MB baseline stays
@@ -47,40 +53,134 @@
 // A refused request never consumes a token or a slot.
 
 import type { NextRequest } from "next/server";
+import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 
-/** The header this deployment trusts; Cloudflare overwrites it at the edge. */
-export const DEFAULT_CLIENT_IP_HEADER = "cf-connecting-ip";
-
-/** Bucket used when the trusted header is absent or not an IP address. */
-export const UNKNOWN_IDENTITY = "unknown";
-
 /**
- * The client identity for rate keys: an IP from the trusted edge header, or the
- * shared `"unknown"` bucket. Read at call time so a deploy can change it.
+ * The bucket for a caller this deployment cannot tell apart (no trusted edge
+ * header and no session). It deliberately skips the per-identity budget: the
+ * whole app-wide ceiling is its budget, so anonymous traffic cannot be reduced
+ * to a handful of requests again.
  */
-export function clientIdentity(req: NextRequest): string {
-  const configured = process.env.TRUSTED_CLIENT_IP_HEADER?.trim();
-  const header = configured === undefined || configured === ""
-    ? DEFAULT_CLIENT_IP_HEADER
-    : configured.toLowerCase();
-  if (header === "") return UNKNOWN_IDENTITY;
+export const ANONYMOUS_IDENTITY = "anonymous";
 
-  const value = req.headers.get(header)?.trim() ?? "";
-  return isIP(value) !== 0 ? value.toLowerCase() : UNKNOWN_IDENTITY;
+/** The configured trusted edge header, lowercased, or `null` when unset. */
+export function trustedClientIpHeader(): string | null {
+  const configured = process.env.TRUSTED_CLIENT_IP_HEADER?.trim().toLowerCase() ?? "";
+  return configured === "" ? null : configured;
 }
 
-/** The route classes with a per-identity budget, and their bucket sizes. */
+/**
+ * The address from the trusted edge header, or `null` when the header is not
+ * configured, absent, or not a bare IP. Read at call time so a deploy can
+ * change it without a code change.
+ */
+export function trustedClientIp(req: NextRequest): string | null {
+  const header = trustedClientIpHeader();
+  if (header === null) return null;
+  const value = req.headers.get(header)?.trim() ?? "";
+  return isIP(value) !== 0 ? value.toLowerCase() : null;
+}
+
+/**
+ * The identity of the network hop: `ip:<addr>` behind a trusted edge header,
+ * otherwise the anonymous bucket. Used where no session exists yet
+ * (`POST /api/session`, the CSP report sink).
+ */
+export function networkIdentity(req: NextRequest): string {
+  const ip = trustedClientIp(req);
+  return ip === null ? ANONYMOUS_IDENTITY : `ip:${ip}`;
+}
+
+/**
+ * The identity of a session: a truncated SHA-256 of the token. The token never
+ * appears in a key or a log line, and the client cannot pick one per request,
+ * so a caller can neither mint buckets nor name another caller's.
+ */
+export function sessionIdentity(session: string): string {
+  if (session.length === 0) return ANONYMOUS_IDENTITY;
+  const digest = createHash("sha256").update(session).digest("hex");
+  return `session:${digest.slice(0, 32)}`;
+}
+
+/** The route classes with a budget, and which identity each one uses. */
 export type ThrottleScope = "session" | "turn";
+
+/**
+ * The identity a throttle scope keys on.
+ *
+ * A turn is always authenticated, so it keys on the session: a trusted IP
+ * header never lets one caller spend another session's budget (and two sessions
+ * behind one NAT keep separate budgets). The anonymous exchange has no session
+ * to key on, so it uses the network hop.
+ */
+export function throttleIdentity(
+  scope: ThrottleScope,
+  req: NextRequest,
+  session: string,
+): string {
+  return scope === "turn" ? sessionIdentity(session) : networkIdentity(req);
+}
 
 type ThrottleConfig = { capacity: number; refillPerSecond: number };
 
+/**
+ * Per-identity buckets.
+ *
+ *   - `/api/session`: 6 burst, 12/min sustained. A launch is one exchange; a
+ *     client that needs more than six in a burst is looping.
+ *   - turn POSTs: 12 burst, 30/min sustained. The client serialises one turn
+ *     per session, and eight turns in a row is a normal "ask, correct, ask
+ *     again" exchange — it must not be refused (the reviewed build refused the
+ *     seventh because every caller shared one bucket).
+ */
 const THROTTLE: Record<ThrottleScope, ThrottleConfig> = {
   session: { capacity: 6, refillPerSecond: 0.2 },
-  turn: { capacity: 6, refillPerSecond: 0.5 },
+  turn: { capacity: 12, refillPerSecond: 0.5 },
 };
 
-type Bucket = { tokens: number; updatedAt: number };
+/**
+ * App-wide ceilings, in tokens per minute over **all** identities.
+ *
+ * They are the second dimension the per-identity bucket cannot provide: a
+ * caller that rotates real addresses (behind a trusted edge) would otherwise
+ * multiply the allowance. Both are far above what the app does normally, so
+ * they bound a flood without touching working traffic.
+ *
+ * `session` is also the entire budget for anonymous session exchanges when no
+ * trusted header is configured — 600/min app-wide instead of the 12/min the
+ * single `"unknown"` bucket used to allow.
+ */
+export const DEFAULT_GLOBAL_PER_MINUTE: Record<ThrottleScope, number> = {
+  session: 600,
+  turn: 1200,
+};
+
+const GLOBAL_ENV: Record<ThrottleScope, string> = {
+  session: "ORDO_SESSION_GLOBAL_PER_MINUTE",
+  turn: "ORDO_TURN_GLOBAL_PER_MINUTE",
+};
+
+function globalPerMinute(scope: ThrottleScope): number {
+  const raw = process.env[GLOBAL_ENV[scope]];
+  if (raw === undefined) return DEFAULT_GLOBAL_PER_MINUTE[scope];
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 1
+    ? Math.floor(value)
+    : DEFAULT_GLOBAL_PER_MINUTE[scope];
+}
+
+/** Burst allowance for an app-wide ceiling: a tenth of a minute's tokens. */
+function globalBurst(perMinute: number): number {
+  return Math.max(1, Math.ceil(perMinute / 10));
+}
+
+type Bucket = {
+  tokens: number;
+  updatedAt: number;
+  capacity: number;
+  refillPerSecond: number;
+};
 
 const buckets = new Map<string, Bucket>();
 
@@ -88,18 +188,52 @@ const buckets = new Map<string, Bucket>();
 function pruneBuckets(now: number): void {
   if (buckets.size < 4096) return;
   for (const [key, bucket] of buckets) {
-    const config = THROTTLE[key.startsWith("turn:") ? "turn" : "session"];
     const refilled = Math.min(
-      config.capacity,
-      bucket.tokens + ((now - bucket.updatedAt) / 1000) * config.refillPerSecond,
+      bucket.capacity,
+      bucket.tokens + ((now - bucket.updatedAt) / 1000) * bucket.refillPerSecond,
     );
-    if (refilled >= config.capacity) buckets.delete(key);
+    if (refilled >= bucket.capacity) buckets.delete(key);
   }
+}
+
+/** The bucket's balance at `now`, without writing anything. */
+function balance(key: string, config: ThrottleConfig, now: number): number {
+  const bucket = buckets.get(key);
+  if (
+    bucket === undefined ||
+    bucket.capacity !== config.capacity ||
+    bucket.refillPerSecond !== config.refillPerSecond
+  ) {
+    // A new bucket, or one whose configured rate changed: start full.
+    return config.capacity;
+  }
+  return Math.min(
+    config.capacity,
+    bucket.tokens + ((now - bucket.updatedAt) / 1000) * config.refillPerSecond,
+  );
+}
+
+function commit(key: string, tokens: number, config: ThrottleConfig, now: number): void {
+  buckets.set(key, {
+    tokens,
+    updatedAt: now,
+    capacity: config.capacity,
+    refillPerSecond: config.refillPerSecond,
+  });
+}
+
+/** Seconds until `config` has one token, given `tokens` now. */
+function waitFor(config: ThrottleConfig, tokens: number): number {
+  return Math.max(1, Math.ceil((1 - tokens) / config.refillPerSecond));
 }
 
 /**
  * Takes one token for `identity` in `scope`, or reports how long until one is
  * available. A refusal does not consume anything.
+ *
+ * The anonymous identity has no per-identity bucket (it would be the same
+ * bucket as the app-wide one), so only the app-wide ceiling applies to it.
+ * Every other identity must satisfy both dimensions before either is charged.
  */
 export function takeThrottleToken(
   scope: ThrottleScope,
@@ -108,22 +242,41 @@ export function takeThrottleToken(
 ): { ok: true } | { ok: false; retryAfterSeconds: number } {
   pruneBuckets(now);
   const config = THROTTLE[scope];
-  const key = `${scope}:${identity}`;
-  const bucket = buckets.get(key) ?? { tokens: config.capacity, updatedAt: now };
-  const refilled = Math.min(
-    config.capacity,
-    bucket.tokens + ((now - bucket.updatedAt) / 1000) * config.refillPerSecond,
-  );
+  const perMinute = globalPerMinute(scope);
+  const globalConfig: ThrottleConfig = {
+    capacity: globalBurst(perMinute),
+    refillPerSecond: perMinute / 60,
+  };
+  const globalKey = `${scope}:*`;
+  const globalTokens = balance(globalKey, globalConfig, now);
 
-  if (refilled < 1) {
-    // Keep the refilled balance so a caller that keeps retrying still waits the
-    // full interval instead of resetting the bucket's clock each time.
-    buckets.set(key, { tokens: refilled, updatedAt: now });
-    const seconds = Math.ceil((1 - refilled) / config.refillPerSecond);
-    return { ok: false, retryAfterSeconds: Math.max(1, seconds) };
+  if (identity === ANONYMOUS_IDENTITY) {
+    if (globalTokens < 1) {
+      // Keep the refilled balance so a caller that keeps retrying still waits
+      // the full interval instead of resetting the bucket's clock each time.
+      commit(globalKey, globalTokens, globalConfig, now);
+      return { ok: false, retryAfterSeconds: waitFor(globalConfig, globalTokens) };
+    }
+    commit(globalKey, globalTokens - 1, globalConfig, now);
+    return { ok: true };
   }
 
-  buckets.set(key, { tokens: refilled - 1, updatedAt: now });
+  const key = `${scope}:${identity}`;
+  const tokens = balance(key, config, now);
+  if (tokens < 1) {
+    commit(key, tokens, config, now);
+    return {
+      ok: false,
+      retryAfterSeconds: Math.max(waitFor(config, tokens), waitFor(globalConfig, globalTokens)),
+    };
+  }
+  if (globalTokens < 1) {
+    commit(globalKey, globalTokens, globalConfig, now);
+    return { ok: false, retryAfterSeconds: waitFor(globalConfig, globalTokens) };
+  }
+
+  commit(key, tokens - 1, config, now);
+  commit(globalKey, globalTokens - 1, globalConfig, now);
   return { ok: true };
 }
 
@@ -179,6 +332,11 @@ export function acquireUploadSlot(identity: string): (() => void) | null {
     if (current <= 0) uploadState.byIdentity.delete(identity);
     else uploadState.byIdentity.set(identity, current);
   };
+}
+
+/** Uploads holding a slot process-wide; a diagnostic, never a limit. */
+export function inFlightUploads(): number {
+  return uploadState.total;
 }
 
 /** Clears every bucket and upload slot between tests. */

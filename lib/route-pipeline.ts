@@ -75,8 +75,9 @@ import { isWellFormedSessionToken, readSession } from "@/lib/session";
 import { encodeCid } from "@/lib/cid";
 import {
   acquireUploadSlot,
-  clientIdentity,
+  sessionIdentity,
   takeThrottleToken,
+  throttleIdentity,
   type ThrottleScope,
 } from "@/lib/request-limits";
 
@@ -306,8 +307,14 @@ async function admit<
   // read. `/api/session` used to share the global 64-slot semaphore with every
   // authenticated route, so 64 anonymous requests made the whole app `429 busy`
   // (finding 4). A throttled request is refused here, holding nothing.
+  //
+  // The identity is the session's hash for a turn and the network hop (only when
+  // `TRUSTED_CLIENT_IP_HEADER` names the header the edge overwrites) for the
+  // anonymous exchange; see `throttleIdentity`. A header the client can set is
+  // never a bucket of its own here.
   if (options.throttle !== undefined) {
-    const admission = takeThrottleToken(options.throttle, clientIdentity(req));
+    const identity = throttleIdentity(options.throttle, req, session);
+    const admission = takeThrottleToken(options.throttle, identity);
     if (!admission.ok) {
       return { ok: false, response: rateLimited(admission.retryAfterSeconds) };
     }
@@ -316,9 +323,10 @@ async function admit<
   // 4 — upload admission, still before the body. Two dimensions bound the bytes
   // an unauthenticated caller can make us buffer: 2 in flight per identity and
   // 4 process-wide (finding 2). The slot is released with the proxy slot, on
-  // every exit path.
+  // every exit path, and the identity is the session's hash — a made-up cookie
+  // buys its own bucket, never another session's.
   const uploadRelease =
-    options.limit === "upload" ? acquireUploadSlot(clientIdentity(req)) : null;
+    options.limit === "upload" ? acquireUploadSlot(sessionIdentity(session)) : null;
   if (options.limit === "upload" && uploadRelease === null) {
     return { ok: false, response: tooManyUploads() };
   }

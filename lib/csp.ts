@@ -63,53 +63,99 @@ export const MAX_LOG_BYTES_PER_REQUEST = 2 * 1024;
 
 /**
  * Rate budget for the public sink. The per-request caps bound one body; a plain
- * HTTP client can still send that body as fast as it likes. This is a small
- * fixed-window budget, per client IP and globally, kept in process because this
- * deployment is one replica. Over-budget reports are accepted and dropped
- * silently (204), so a browser reporter never retries in a loop.
+ * HTTP client can still send that body as fast as it likes.
+ *
+ * Two dimensions, and the comment below now describes both:
+ *   - per identity (`CSP_REPORT_PER_IP_LIMIT`), so one client cannot spend
+ *     anyone else's allowance;
+ *   - app-wide (`CSP_REPORT_GLOBAL_LIMIT`), as the hard ceiling on log volume.
+ *
+ * The app-wide number must be high enough that normal traffic never reaches it:
+ * 240/min was not — eight identities at 30 each filled it, so one client could
+ * silence the channel whose only purpose is to be evidence (review F4). It is
+ * deliberately far above what the app produces: a real violation is a handful
+ * per page load, and only a regression across everyone produces dozens a minute.
+ *
+ * A report from an identity the deployment cannot attribute (no trusted edge
+ * header — the default, see `lib/request-limits.ts`) skips the per-identity
+ * dimension and draws only from the app-wide ceiling, because the two would be
+ * the same bucket. So a caller rotating `CF-Connecting-IP` on a public port
+ * buys nothing: the header is not read at all.
+ *
+ * Over-budget reports are accepted and dropped silently (204), so a browser
+ * reporter never retries in a loop.
  */
 export const CSP_REPORT_WINDOW_MS = 60_000;
 export const CSP_REPORT_PER_IP_LIMIT = 30;
-export const CSP_REPORT_GLOBAL_LIMIT = 240;
+export const CSP_REPORT_GLOBAL_LIMIT = 600;
+
+/** The configured app-wide ceiling, read at call time so a deploy can change it. */
+export function cspReportGlobalLimit(): number {
+  const raw = process.env.ORDO_CSP_REPORT_GLOBAL_PER_MINUTE;
+  if (raw === undefined) return CSP_REPORT_GLOBAL_LIMIT;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 1
+    ? Math.floor(value)
+    : CSP_REPORT_GLOBAL_LIMIT;
+}
 
 type ReportWindow = {
   startedAt: number;
-  perIp: Map<string, number>;
+  /** The ceiling this window was opened with; a change starts a fresh window. */
+  limit: number;
+  perIdentity: Map<string, number>;
   total: number;
 };
 
 let reportWindow: ReportWindow = {
   startedAt: Date.now(),
-  perIp: new Map(),
+  limit: CSP_REPORT_GLOBAL_LIMIT,
+  perIdentity: new Map(),
   total: 0,
 };
 
 function rollWindow(now: number): void {
-  if (now < reportWindow.startedAt || now - reportWindow.startedAt >= CSP_REPORT_WINDOW_MS) {
-    reportWindow = { startedAt: now, perIp: new Map(), total: 0 };
+  const limit = cspReportGlobalLimit();
+  if (
+    now < reportWindow.startedAt ||
+    now - reportWindow.startedAt >= CSP_REPORT_WINDOW_MS ||
+    reportWindow.limit !== limit
+  ) {
+    reportWindow = { startedAt: now, limit, perIdentity: new Map(), total: 0 };
   }
 }
 
 /**
  * True when this report may be logged; false means it is dropped silently.
  *
- * A refused report does not consume budget, so one noisy client cannot starve
- * every other IP by filling the global counter alone.
+ * `identity` is the trusted edge address, or `null` when the deployment cannot
+ * attribute the caller (no trusted header configured). `null` skips the
+ * per-identity budget: it would be a single shared bucket, so the app-wide
+ * ceiling is its budget.
+ *
+ * A refused report does not consume budget, so a client that has spent its own
+ * allowance cannot starve anyone else — and the app-wide ceiling sits far above
+ * the per-identity one, so filling it takes traffic that is not normal.
  */
-export function allowCspReport(ip: string, now: number = Date.now()): boolean {
+export function allowCspReport(identity: string | null, now: number = Date.now()): boolean {
   rollWindow(now);
-  const key = ip.length > 0 ? ip : "unknown";
-  const used = reportWindow.perIp.get(key) ?? 0;
-  if (used >= CSP_REPORT_PER_IP_LIMIT) return false;
-  if (reportWindow.total >= CSP_REPORT_GLOBAL_LIMIT) return false;
-  reportWindow.perIp.set(key, used + 1);
+  const key = identity !== null && identity.length > 0 ? identity : null;
+  const used = key === null ? 0 : (reportWindow.perIdentity.get(key) ?? 0);
+  if (key !== null && used >= CSP_REPORT_PER_IP_LIMIT) return false;
+  if (reportWindow.total >= reportWindow.limit) return false;
+  if (key !== null) reportWindow.perIdentity.set(key, used + 1);
   reportWindow.total += 1;
   return true;
 }
 
 /** Clears the window between tests. */
 export function resetCspReportBudget(): void {
-  reportWindow = { startedAt: Date.now(), perIp: new Map(), total: 0 };
+  reportWindow = {
+    startedAt: Date.now(),
+    limit: cspReportGlobalLimit(),
+    perIdentity: new Map(),
+    total: 0,
+  };
 }
 
 /** Longer than any real URL we would need to recognise; keeps log lines sane. */
