@@ -62,6 +62,28 @@ describe("AttachmentList", () => {
     expect(row).toHaveTextContent("12 KB · 3 files");
   });
 
+
+  it("strips bidi controls from the name and download attribute", () => {
+    const spoofed: Attachment = {
+      filename: "\u202Egpj.exe",
+      size: 10,
+      zipped: false,
+      count: 1,
+    };
+    render(<AttachmentList cid="c1" attachments={[spoofed]} />);
+
+    const link = screen.getByTestId("attachment-link");
+    expect(link).toHaveTextContent("gpj.exe");
+    expect(link.textContent).not.toContain("\u202E");
+    expect(link).toHaveAttribute("download", "gpj.exe");
+    expect(link).toHaveAttribute("title", "gpj.exe");
+    // The route still addresses the server's real (encoded) name.
+    expect(link.getAttribute("href")).toBe(
+      "/api/conversations/c1/files/%E2%80%AEgpj.exe",
+    );
+    expect(screen.getByRole("button", { name: "Download gpj.exe" })).toBeInTheDocument();
+  });
+
   it("downloads the tapped file through the proxy with the cid", async () => {
     const user = userEvent.setup();
     render(<AttachmentList cid="c_9" attachments={[FILE]} />);

@@ -51,6 +51,7 @@ import {
 import { MessageResponse } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
 import { useAnimatedHeight } from "@/hooks/use-animated-height";
+import { sanitizeFileName } from "@/lib/safe-filename";
 import { cn } from "@/lib/utils";
 import {
   countLines,
@@ -242,6 +243,7 @@ export function ToolFileCard({
   const cardAction = display?.action ?? action;
   const Icon = cardAction ? ACTION_ICON[cardAction] : WRITE_ICON;
   const name = display?.filename ?? filename ?? null;
+  const displayName = name === null ? null : sanitizeFileName(name);
   // The live placeholder, shown only while active and not yet named.
   const liveLabel = cardAction === "read" ? "Reading…" : "Writing…";
   const isEdit = cardAction === "edit";
@@ -461,7 +463,7 @@ export function ToolFileCard({
               dir="ltr"
               className="truncate font-mono text-[13px] text-foreground"
             >
-              {name ?? "File tool"}
+              {displayName ?? "File tool"}
             </span>
             <span
               data-testid="tool-file-error"
@@ -533,7 +535,7 @@ export function ToolFileCard({
                       : "tool-file-name-done text-foreground",
                   )}
                 >
-                  {name}
+                  {displayName}
                 </span>
               </Crossfade>
             </span>
@@ -603,7 +605,7 @@ export function ToolFileCard({
                       : "tool-file-name-done text-foreground",
                   )}
                 >
-                  {name}
+                  {displayName}
                 </span>
               </Crossfade>
             </span>
@@ -709,7 +711,7 @@ export function ToolFileCard({
             href={downloadHref}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label={`Open ${name}`}
+            aria-label={`Open ${displayName}`}
             className={FILE_LINK_CLASS}
           >
             <ExternalLink className="size-3.5" aria-hidden="true" />

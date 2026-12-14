@@ -2,6 +2,7 @@
 
 import { Download, FileText } from "lucide-react";
 import { cn } from "cn";
+import { sanitizeFileName } from "@/lib/safe-filename";
 import type { ChatAttachment } from "@/lib/types";
 
 type MessageAttachmentsProps = {
@@ -31,14 +32,15 @@ export function MessageAttachments({
       className={cn("flex w-full min-w-0 max-w-full flex-wrap gap-1.5", className)}
     >
       {attachments.map((attachment, index) => {
+        const displayName = sanitizeFileName(attachment.filename);
         const children = (
           <>
             <FileText className="size-3.5 shrink-0" aria-hidden="true" />
             <span
               className="min-w-0 max-w-[16rem] truncate font-mono text-[11px]"
-              title={attachment.filename}
+              title={displayName}
             >
-              {attachment.filename}
+              {displayName}
             </span>
             <Download className="size-3.5 shrink-0" aria-hidden="true" />
           </>
@@ -49,8 +51,8 @@ export function MessageAttachments({
             key={`${attachment.filename}-${index}`}
             data-testid="message-attachment"
             href={fileHref(cid, attachment.filename)}
-            download={attachment.filename}
-            aria-label={`Download ${attachment.filename}`}
+            download={displayName}
+            aria-label={`Download ${displayName}`}
             className={chipClass}
           >
             {children}

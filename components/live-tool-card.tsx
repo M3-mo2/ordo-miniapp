@@ -42,6 +42,7 @@ import {
   type LiveTool,
   type LiveToolAction,
 } from "@/lib/live-tools";
+import { sanitizeFileName } from "@/lib/safe-filename";
 import { languageFromFilename } from "@/lib/tool-display";
 
 /** The glyph shown beside each generic live tool's present-tense verb. */
@@ -153,7 +154,9 @@ export function LiveToolCard({ tools, activeTool, className }: LiveToolCardProps
                   dir="ltr"
                   className="min-w-0 truncate font-mono text-[12px]"
                 >
-                  {tool.filename ?? liveVerb(tool.name)}
+                  {tool.filename === null || tool.filename === undefined
+                    ? liveVerb(tool.name)
+                    : sanitizeFileName(tool.filename)}
                 </span>
                 <span className="bg-foreground/[0.06] text-foreground/60 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] uppercase tracking-wide">
                   queued
@@ -186,7 +189,7 @@ export function LiveToolCard({ tools, activeTool, className }: LiveToolCardProps
             <span className="shimmer motion-reduce:animate-none">{liveVerb(tool.name)}</span>
             {tool.filename ? (
               <span className="bg-foreground/[0.06] text-foreground/70 rounded-md px-1.5 py-0.5 font-mono text-[11px]">
-                {tool.filename}
+                {sanitizeFileName(tool.filename)}
               </span>
             ) : (
               <Sparkles className="size-3 shrink-0 opacity-60" aria-hidden="true" />

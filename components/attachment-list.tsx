@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/item";
 import { attachmentSubtitle } from "@/lib/attachments";
 import { DownloadError, downloadAttachment } from "@/lib/download";
+import { sanitizeFileName } from "@/lib/safe-filename";
 import type { Attachment } from "@/lib/types";
 
 type AttachmentListProps = {
@@ -104,61 +105,64 @@ export function AttachmentList({
       className={className ? `w-full min-w-0 ${className}` : "w-full min-w-0"}
     >
       <ItemGroup aria-label="Files from this answer">
-        {rows.map((file, index) => (
-          // ItemGroup is role="list"; each row declares itself a listitem.
-          <Item
-            key={`${file.filename}-${index}`}
-            role="listitem"
-            data-testid="attachment-row"
-            variant="outline"
-            size="sm"
-          >
-            <ItemMedia>
-              {/* The visible name already ends in the extension, so the icon is
-                  decorative (matching the ReUI example). */}
-              <FileText className="size-4 text-muted-foreground" aria-hidden="true" />
-            </ItemMedia>
-            <ItemContent className="min-w-0">
-              <ItemTitle className="max-w-full">
-                <a
-                  data-testid="attachment-link"
-                  href={fileHref(cid, file.filename)}
-                  download={file.filename}
-                  title={file.filename}
-                  className="block max-w-full truncate underline-offset-2 hover:underline"
-                  dir="auto"
+        {rows.map((file, index) => {
+          const displayName = sanitizeFileName(file.filename);
+          return (
+            // ItemGroup is role="list"; each row declares itself a listitem.
+            <Item
+              key={`${file.filename}-${index}`}
+              role="listitem"
+              data-testid="attachment-row"
+              variant="outline"
+              size="sm"
+            >
+              <ItemMedia>
+                {/* The visible name already ends in the extension, so the icon is
+                    decorative (matching the ReUI example). */}
+                <FileText className="size-4 text-muted-foreground" aria-hidden="true" />
+              </ItemMedia>
+              <ItemContent className="min-w-0">
+                <ItemTitle className="max-w-full">
+                  <a
+                    data-testid="attachment-link"
+                    href={fileHref(cid, file.filename)}
+                    download={displayName}
+                    title={displayName}
+                    className="block max-w-full truncate underline-offset-2 hover:underline"
+                    dir="auto"
+                  >
+                    {displayName}
+                  </a>
+                </ItemTitle>
+                <ItemDescription>
+                  {file.size === undefined
+                    ? "File"
+                    : attachmentSubtitle(
+                        file.size,
+                        file.zipped ?? false,
+                        file.count ?? 1,
+                      )}
+                </ItemDescription>
+              </ItemContent>
+              <ItemActions>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Download ${displayName}`}
+                  disabled={busy !== null}
+                  onClick={() => void handleDownload(file.filename)}
                 >
-                  {file.filename}
-                </a>
-              </ItemTitle>
-              <ItemDescription>
-                {file.size === undefined
-                  ? "File"
-                  : attachmentSubtitle(
-                      file.size,
-                      file.zipped ?? false,
-                      file.count ?? 1,
-                    )}
-              </ItemDescription>
-            </ItemContent>
-            <ItemActions>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`Download ${file.filename}`}
-                disabled={busy !== null}
-                onClick={() => void handleDownload(file.filename)}
-              >
-                {busy === file.filename ? (
-                  <Loader2 className="animate-spin" aria-hidden="true" />
-                ) : (
-                  <Download aria-hidden="true" />
-                )}
-              </Button>
-            </ItemActions>
-          </Item>
-        ))}
+                  {busy === file.filename ? (
+                    <Loader2 className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Download aria-hidden="true" />
+                  )}
+                </Button>
+              </ItemActions>
+            </Item>
+          );
+        })}
       </ItemGroup>
       {failed ? (
         <p
