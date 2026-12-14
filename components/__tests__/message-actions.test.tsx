@@ -41,6 +41,20 @@ describe("MessageActions", () => {
     );
   });
 
+  it("does not take pointers while it is invisible", () => {
+    // `opacity-0` still hit-tests: a tap in the 6 px gap above a bubble used to
+    // land on an invisible Copy button and silently copy the message.
+    const { rerender } = render(<MessageActions text="hi" />);
+    expect(screen.getByTestId("message-actions").className).toContain(
+      "pointer-events-none",
+    );
+
+    rerender(<MessageActions text="hi" revealed />);
+    expect(screen.getByTestId("message-actions").className).toContain(
+      "pointer-events-auto",
+    );
+  });
+
   it("reflects the revealed prop for long-press", () => {
     const { rerender } = render(<MessageActions text="hi" />);
     expect(screen.getByTestId("message-actions")).toHaveAttribute(

@@ -40,6 +40,19 @@ describe("detectTextDirection", () => {
     expect(detectTextDirection("مرحبا hello")).toBe("rtl");
   });
 
+  it("does not treat Arabic-Indic digits or Arabic punctuation as strong RTL", () => {
+    // U+0660–0669 were inside the matched block, so a reply opening with a
+    // number in Arabic-Indic digits anchored the whole bubble RTL.
+    expect(detectTextDirection("٢٠٢٤ was a year")).toBe("ltr");
+    expect(detectTextDirection("٢٠٢٤ كان عاماً")).toBe("rtl");
+    // U+060C / 061B / 061F / 0640 / 06DD are neutral too.
+    expect(detectTextDirection("، hello")).toBe("ltr");
+    expect(detectTextDirection("؟ hello")).toBe("ltr");
+    expect(detectTextDirection("ـــ hello")).toBe("ltr");
+    // A real Arabic letter still resolves RTL.
+    expect(detectTextDirection("مرحبا 2024")).toBe("rtl");
+  });
+
   it("defaults to ltr for empty or neutral-only content", () => {
     expect(detectTextDirection("")).toBe("ltr");
     expect(detectTextDirection("   ")).toBe("ltr");

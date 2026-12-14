@@ -24,6 +24,7 @@ export type TurnErrorCopy = {
  * fallback for an unknown one, so it is included here rather than kept aside.
  */
 export const TURN_ERROR_CODES = [
+  "busy",
   "llm_timeout",
   "llm_unavailable",
   "llm_rate_limited",
@@ -37,6 +38,14 @@ export const TURN_ERROR_CODES = [
 export type TurnErrorCode = (typeof TURN_ERROR_CODES)[number];
 
 const TURN_ERROR_COPY: Record<TurnErrorCode, TurnErrorCopy> = {
+  busy: {
+    // §3 `busy`: a transient, expected state — another turn is still running.
+    // A retry can help, but only after that turn finishes, so a hammered
+    // "Try again" is a second 409; the page briefly disables the button.
+    title: "A reply is already in progress",
+    body: "Ordo is still answering the previous message. Try again when it finishes.",
+    retryable: true,
+  },
   llm_timeout: {
     title: "The model took too long",
     body: "It stopped before finishing. Your message is still here \u2014 try again.",

@@ -18,7 +18,7 @@
 
 import { Download, Loader2 } from "lucide-react";
 import { useState } from "react";
-import { FileType, getFileType } from "@/components/reui/file-type";
+import { FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Item,
@@ -116,12 +116,7 @@ export function AttachmentList({
             <ItemMedia>
               {/* The visible name already ends in the extension, so the icon is
                   decorative (matching the ReUI example). */}
-              <FileType
-                type={getFileType(file.filename)}
-                variant="light"
-                size="sm"
-                aria-hidden="true"
-              />
+              <FileText className="size-4 text-muted-foreground" aria-hidden="true" />
             </ItemMedia>
             <ItemContent className="min-w-0">
               <ItemTitle className="max-w-full">

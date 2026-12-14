@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Home from "@/app/page";
 import type { Conversation } from "@/lib/types";
@@ -107,7 +107,9 @@ describe("a failed turn", () => {
         "It stopped before finishing. Your message is still here \u2014 try again.",
       ),
     ).toBeVisible();
-    expect(screen.getByText("Half an ans")).toBeVisible();
+    expect(
+      within(screen.getByTestId("message-assistant")).getByText("Half an ans"),
+    ).toBeVisible();
 
     const retry = screen.getByTestId("turn-retry");
     expect(screen.getAllByTestId("message-user")).toHaveLength(1);
@@ -121,7 +123,11 @@ describe("a failed turn", () => {
     // The retry did not add a second user bubble, and cleared the failure once
     // the new turn succeeded.
     expect(screen.getAllByTestId("message-user")).toHaveLength(1);
-    expect(await screen.findByText("Second try finished.")).toBeInTheDocument();
+    expect(
+      await within(screen.getByTestId("message-assistant")).findByText(
+        "Second try finished.",
+      ),
+    ).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.queryByTestId("turn-retry")).not.toBeInTheDocument(),
     );
@@ -170,7 +176,9 @@ describe("a failed turn", () => {
     ).toBeVisible();
     expect(screen.getByTestId("turn-retry")).toBeInTheDocument();
     expect(screen.getAllByTestId("message-user")).toHaveLength(1);
-    expect(screen.getByText("Half an ans")).toBeVisible();
+    expect(
+      within(screen.getByTestId("message-assistant")).getByText("Half an ans"),
+    ).toBeVisible();
     // Never the generic copy for a closed stream.
     expect(screen.queryByText("Something went wrong")).not.toBeInTheDocument();
   });

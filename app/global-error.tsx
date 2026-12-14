@@ -19,7 +19,7 @@ export default function GlobalError({
   retry?: () => void;
 }) {
   return (
-    <html lang="en" className="dark h-full antialiased">
+    <html lang="en" dir="ltr" className="dark h-full antialiased">
       <body className="flex h-[100dvh] flex-col overflow-hidden bg-background text-foreground">
         <ErrorScreen error={error} reset={reset} retry={retry} />
       </body>

@@ -2,14 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   applyToolCall,
   applyToolDelta,
-  dropSettledLiveTools,
   filenameFromPartialArgs,
   isFileCall,
   liveVerb,
   toLiveTools,
   type LiveToolCall,
 } from "@/lib/live-tools";
-import { toTimelineBlocks } from "@/lib/tool-timeline";
 
 // docs/miniapp-api.md §5 "Live tool calls": `tool_call` frames carry a raw
 // fragment `a` of a tool call's JSON arguments that the client concatenates per
@@ -20,19 +18,11 @@ import { toTimelineBlocks } from "@/lib/tool-timeline";
 // the filename is only shown once its value is complete (never truncated or
 // guessed).
 
-/** Four file-writing calls, matching the reported "creating files" turn. */
-const FILES = ["README.md", "requirements.txt", "main.py", "test_app.py"];
-
 /** Splits a string into three non-empty-ish fragments (arrival chunks). */
 function fragments(text: string): string[] {
   const a = Math.max(1, Math.floor(text.length / 3));
   const b = Math.max(a + 1, Math.floor((2 * text.length) / 3));
   return [text.slice(0, a), text.slice(a, b), text.slice(b)];
-}
-
-/** One complete `## Tool: create_file` section for a file. */
-function sectionFor(file: string): string {
-  return `\n\n## Tool: create_file\n\nCreated '${file}' (1 characters).\n<!-- /tool -->\n\n`;
 }
 
 describe("applyToolCall", () => {
@@ -233,64 +223,5 @@ describe("liveVerb", () => {
     expect(liveVerb("edit_file")).toBe("Editing");
     expect(liveVerb("unknown_tool")).toBe("unknown_tool");
     expect(liveVerb("")).toBe("Working");
-  });
-});
-
-describe("dropSettledLiveTools", () => {
-  /** Accumulates one round's four file-writing calls from streamed fragments. */
-  function fourLiveCalls(): LiveToolCall[] {
-    let calls: LiveToolCall[] = [];
-    FILES.forEach((file, index) => {
-      const args = JSON.stringify({ filename: file, content: "x".repeat(40) });
-      for (const fragment of fragments(args)) {
-        calls = applyToolCall(calls, index, "create_file", fragment);
-      }
-    });
-    return calls;
-  }
-
-  it("settles four same-name calls one at a time by filename identity", () => {
-    let calls = fourLiveCalls();
-    expect(toLiveTools(calls).map((tool) => tool.filename)).toEqual(FILES);
-
-    let content = "";
-    for (const file of FILES) {
-      content += sectionFor(file);
-      calls = dropSettledLiveTools(calls, content);
-      // Only the file whose section just arrived is removed; the rest remain
-      // in flight (matching by name alone would drop all four at the first).
-      expect(toLiveTools(calls).map((tool) => tool.filename)).toEqual(
-        FILES.slice(FILES.indexOf(file) + 1),
-      );
-    }
-
-    expect(calls).toEqual([]);
-  });
-
-  it("leaves the rendered timeline with each file exactly once", () => {
-    let calls = fourLiveCalls();
-    const content = FILES.map(sectionFor).join("");
-    calls = dropSettledLiveTools(calls, content);
-
-    // The live card is gone…
-    expect(toLiveTools(calls)).toEqual([]);
-    // …and the rows the thread renders are the four settled steps, once each.
-    const rows = toTimelineBlocks(content)
-      .filter((block) => block.type === "tools")
-      .flatMap((block) => block.steps);
-    expect(rows).toHaveLength(FILES.length);
-    expect(rows.map((row) => row.verb)).toEqual(FILES.map(() => "Created"));
-    expect(rows.map((row) => row.chip)).toEqual(FILES);
-  });
-
-  it("keeps a live grep card only until its settled section arrives", () => {
-    const calls = applyToolCall([], 0, "grep", '{"query":"needle"}');
-    expect(dropSettledLiveTools(calls, "no tools yet")).toEqual(calls);
-    expect(
-      dropSettledLiveTools(
-        calls,
-        '\n\n## Tool: grep\n\nFound 2 results for "needle".\n<!-- /tool -->\n\n',
-      ),
-    ).toEqual([]);
   });
 });

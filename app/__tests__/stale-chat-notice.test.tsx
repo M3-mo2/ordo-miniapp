@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Home from "@/app/page";
 import type { Conversation } from "@/lib/types";
@@ -147,7 +147,11 @@ describe("a send whose conversation vanished", { timeout: 15_000 }, () => {
 
     // It is not the generic error strip.
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(await screen.findByText("reopened answer")).toBeInTheDocument();
+    expect(
+      await within(screen.getByTestId("message-assistant")).findByText(
+        "reopened answer",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("shows the notice once for two not_found failures in a row", async () => {
@@ -221,7 +225,11 @@ describe("a send whose conversation vanished", { timeout: 15_000 }, () => {
     expect(screen.getAllByTestId("chat-reopened")).toHaveLength(1);
     expect(screen.getAllByTestId("message-user")).toHaveLength(1);
     expect(screen.getByTestId("message-user")).toHaveTextContent("twice");
-    expect(await screen.findByText("finally ok")).toBeInTheDocument();
+    expect(
+      await within(screen.getByTestId("message-assistant")).findByText(
+        "finally ok",
+      ),
+    ).toBeInTheDocument();
   });
 
   it.each(["llm_timeout", "error"])(

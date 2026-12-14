@@ -122,14 +122,38 @@ describe("ToolFileCard", () => {
 
   it("keeps a streaming body open while it writes", async () => {
     const user = userEvent.setup();
-    render(
+    const { container } = render(
       <ToolFileCard filename="main.py" code="x = 1\n" language="python" active />,
     );
 
-    const trigger = screen.getByRole("button", { expanded: true });
+    // A live card cannot be folded, so its header is not a disclosure at all:
+    // no button claiming `aria-expanded`, no chevron, nothing to press.
+    expect(screen.queryByRole("button", { expanded: true })).toBeNull();
+    expect(container.querySelector("[aria-expanded]")).toBeNull();
+    expect(screen.getByTestId("tool-file-card").querySelector("pre")).not.toBeNull();
+
+    // Clicking the header is inert — the body stays open.
+    const header = screen.getByTestId("tool-file-name").closest("div");
+    if (header) await user.click(header);
+    expect(screen.getByTestId("tool-file-card").querySelector("pre")).not.toBeNull();
+  });
+
+  it("wires the settled disclosure to the panel it controls", async () => {
+    const user = userEvent.setup();
+    render(<ToolFileCard display={create} code={create.content} language="python" />);
+
+    const trigger = screen.getByRole("button", { expanded: false });
+    const controls = trigger.getAttribute("aria-controls");
+    expect(controls).toBeTruthy();
+    const panel = document.getElementById(controls!);
+    expect(panel).not.toBeNull();
+    expect(panel).toHaveAttribute("aria-hidden", "true");
+    // A folded body is inert, so it cannot be tabbed into or hit-tested.
+    expect(panel).toHaveAttribute("inert");
+
     await user.click(trigger);
-    // A live card cannot be folded while the file is still being written.
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(panel).toHaveAttribute("aria-hidden", "false");
+    expect(panel).not.toHaveAttribute("inert");
   });
 
   it("renders the live body as a plain, non-scrolling pre (no Streamdown)", () => {
@@ -179,10 +203,13 @@ describe("ToolFileCard", () => {
     const { rerender } = render(
       <ToolFileCard filename="main.py" code="x = 1" language="python" active />,
     );
-    const trigger = screen.getByRole("button", { expanded: true });
+    expect(screen.queryByRole("button", { expanded: true })).toBeNull();
     expect(screen.getByTestId("tool-file-card").querySelector("pre")).not.toBeNull();
 
     rerender(<ToolFileCard display={create} code={create.content} language="python" />);
+    // Settled: the header is now the real disclosure, and still expanded during
+    // the 600 ms pause before the fold.
+    const trigger = screen.getByRole("button", { expanded: true });
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     const disclosure = screen
       .getByTestId("tool-file-card")

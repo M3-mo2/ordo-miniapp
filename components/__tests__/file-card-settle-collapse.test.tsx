@@ -50,10 +50,12 @@ function renderWritingThenSettle() {
   const view = render(
     <ToolFileCard filename="main.py" code={"x = 1\n"} language="python" active />,
   );
-  const trigger = screen.getByRole("button", { expanded: true });
   view.rerender(
     <ToolFileCard display={create} code={create.content} language="python" />,
   );
+  // The settled card is the first frame with a real disclosure (a live card's
+  // header is a plain row, so there is nothing to press).
+  const trigger = screen.getByRole("button", { expanded: true });
   return { ...view, trigger };
 }
 
@@ -188,12 +190,12 @@ describe("settled file card auto-collapse", () => {
       await act(async () => {
         await Promise.resolve();
       });
-      const trigger = screen.getByRole("button", { expanded: true });
-
       view.rerender(
         <ToolFileCard display={create} code={create.content} language="python" />,
       );
       advance(0);
+      // Settled and already folded: the disclosure exists, collapsed.
+      const trigger = screen.getByRole("button", { expanded: false });
 
       // No 600 ms wait: folded in the same tick, and no height transition.
       expect(trigger).toHaveAttribute("aria-expanded", "false");

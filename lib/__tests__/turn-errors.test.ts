@@ -12,6 +12,11 @@ const EXPECTED: Record<
   TurnErrorCode,
   { title: string; body: string; retryable: boolean }
 > = {
+  busy: {
+    title: "A reply is already in progress",
+    body: "Ordo is still answering the previous message. Try again when it finishes.",
+    retryable: true,
+  },
   llm_timeout: {
     title: "The model took too long",
     body: "It stopped before finishing. Your message is still here \u2014 try again.",
@@ -64,6 +69,7 @@ describe("turnErrorCopy", () => {
       (code) => turnErrorCopy(code).retryable,
     );
     expect(retryable).toEqual([
+      "busy",
       "llm_timeout",
       "llm_unavailable",
       "llm_rate_limited",

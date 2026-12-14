@@ -29,7 +29,7 @@
 
 import { useRef, useState, type ChangeEvent } from "react";
 import { Loader2, Paperclip, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import {
   PromptInput,
   PromptInputButton,
@@ -120,6 +120,12 @@ export function Composer({
   const [uploading, setUploading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // When the current send was dispatched. A double-tap is fast: the second tap
+  // lands on the Stop that replaced Send, and a stop 150 ms into the turn
+  // cancels the answer the user just asked for. The Stop target ignores taps
+  // inside this window; a deliberate stop after it still works.
+  const sendAtRef = useRef<number>(0);
+  const STOP_ARM_DELAY_MS = 400;
 
   const attachDisabled = disabled || uploading || !onUploadFile;
 
@@ -132,6 +138,7 @@ export function Composer({
     if (pending !== null) {
       // A pending document is sent even with empty text — the server
       // substitutes the standard instruction (§6 "Caption semantics").
+      sendAtRef.current = Date.now();
       onSend(trimmed, pending);
       setText("");
       setPending(null);
@@ -140,6 +147,7 @@ export function Composer({
     // Blank input with no file is never sent (§4 `empty_text` is a server
     // error; the client must not provoke it).
     if (trimmed.length === 0) return;
+    sendAtRef.current = Date.now();
     onSend(trimmed);
     setText("");
   }
@@ -268,6 +276,7 @@ export function Composer({
             aria-label="Attach a file"
             disabled={attachDisabled}
             onClick={() => inputRef.current?.click()}
+            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           >
             {uploading ? (
               <Loader2 className="animate-spin" aria-hidden="true" />
@@ -280,8 +289,14 @@ export function Composer({
         {streaming ? (
           <PromptInputButton
             aria-label="Stop"
-            className="size-9 rounded-full bg-amber-500 text-black hover:bg-amber-400"
-            onClick={onStop}
+            data-testid="composer-stop"
+            className="size-9 rounded-full bg-amber-500 text-black hover:bg-amber-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            onClick={() => {
+              // A tap that arrives within the arming window is the tail of the
+              // double-tap that sent the message, not a request to stop it.
+              if (Date.now() - sendAtRef.current < STOP_ARM_DELAY_MS) return;
+              onStop();
+            }}
           >
             <span
               className="block size-3 rounded-[3px] bg-current"
@@ -291,7 +306,7 @@ export function Composer({
         ) : (
           <PromptInputSubmit
             aria-label="Send"
-            className="rounded-full bg-amber-500 text-black hover:bg-amber-400"
+            className="rounded-full bg-amber-500 text-black hover:bg-amber-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             disabled={!canSend}
             status="ready"
           />

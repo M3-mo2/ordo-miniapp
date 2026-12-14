@@ -132,14 +132,16 @@ function UserMessage({ content }: { content: string }) {
       }}
       onPointerCancel={clearTimer}
     >
-      <MessageContent className="w-fit">
-        <span
-          dir="auto"
-          className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]"
-        >
-          {content}
-        </span>
-      </MessageContent>
+      {content.length > 0 ? (
+        <MessageContent className="w-fit">
+          <span
+            dir="auto"
+            className="whitespace-pre-wrap break-words [unicode-bidi:plaintext]"
+          >
+            {content}
+          </span>
+        </MessageContent>
+      ) : null}
       <MessageActions text={content} revealed={revealed} className="right-0" />
     </div>
   );
@@ -166,6 +168,14 @@ function UserMessage({ content }: { content: string }) {
  * (generic tools, and the earlier concurrent file tools) folds into one
  * `LiveToolCard` tail keyed `live:rest`.
  */
+/**
+ * The most of one reply that is laid out as Markdown at once. Past this the
+ * whole-reply parse/render is the thing that freezes the tab (a 4 MB answer
+ * OOMs the renderer), so the tail is held back behind an explicit control and
+ * the user can still ask for it.
+ */
+const REPLY_RENDER_LIMIT = 256_000;
+
 function AssistantReply({
   content,
   tools,
@@ -179,9 +189,14 @@ function AssistantReply({
   streaming: boolean;
   conversationId?: string | null;
 }) {
+  const [showFull, setShowFull] = useState(false);
+  const overLimit = content.length > REPLY_RENDER_LIMIT && !showFull;
+  const visibleContent = overLimit
+    ? content.slice(0, REPLY_RENDER_LIMIT)
+    : content;
   const blocks = useMemo(
-    () => toTimelineBlocks(content, tools, { streaming }),
-    [content, tools, streaming],
+    () => toTimelineBlocks(visibleContent, tools, { streaming }),
+    [visibleContent, tools, streaming],
   );
 
   // A live file tool whose settled section already rendered must never appear
@@ -218,6 +233,20 @@ function AssistantReply({
     if (block.type === "tools") lastToolsIndex = index;
   });
 
+  // Stable content-derived keys: a held-back tool section is released when its
+  // terminator lands, which shifts every later block index. Keying by index
+  // remounted (and re-highlighted) the neighbours; keying by the block's own
+  // identity does not.
+  const firstLineKey = (text: string) => {
+    const line = text.trimStart().split("\n", 1)[0] ?? "";
+    let hash = 5381;
+    for (let i = 0; i < line.length; i += 1) {
+      hash = ((hash * 33) ^ line.charCodeAt(i)) >>> 0;
+    }
+    return `p:${hash.toString(36)}`;
+  };
+  let toolRun = 0;
+
   // A flat, stably-keyed child list instead of nested wrappers. File cards are
   // keyed by their **ordinal among file cards** (`file:0`, `file:1`, …), not by
   // block index. The live card's key is its own file-card ordinal (settled file
@@ -240,7 +269,7 @@ function AssistantReply({
   blocks.forEach((block, index) => {
     if (block.type === "prose") {
       items.push({
-        key: `prose:${index}`,
+        key: firstLineKey(block.text),
         node: (
           <div data-testid="message-prose" className="w-full min-w-0">
             <MessageResponse dir="auto">{block.text}</MessageResponse>
@@ -289,7 +318,7 @@ function AssistantReply({
       });
       return;
     }
-    const key = `tools:${index}`;
+    const key = `tools:${toolRun++}`;
     items.push({
       key,
       node: (
@@ -367,6 +396,22 @@ function AssistantReply({
       {orderedItems.map((item) => (
         <Fragment key={item.key}>{item.node}</Fragment>
       ))}
+      {overLimit ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span>
+            This answer is long, so only the first{" "}
+            {Math.round(REPLY_RENDER_LIMIT / 1000)}k characters are shown.
+          </span>
+          <button
+            type="button"
+            data-testid="show-full-answer"
+            onClick={() => setShowFull(true)}
+            className="rounded-md border border-border px-2 py-0.5 font-medium text-foreground underline-offset-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Show full answer
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -426,6 +471,12 @@ const MessageRow = memo(function MessageRow({
         typeof attachment.zipped === "boolean" ||
         typeof attachment.count === "number",
     ) ?? false;
+  // Derived once per tool identity, not per token: the list re-encodes every
+  // created file to get its size, and this row re-renders on every delta.
+  const producedFiles = useMemo(
+    () => (isProducedFile ? producedFilesFromTools(message.tools) : []),
+    [isProducedFile, message.tools],
+  );
 
   return (
     <Message
@@ -466,7 +517,7 @@ const MessageRow = memo(function MessageRow({
         <AttachmentList
           cid={conversationId}
           attachments={message.attachments}
-          files={producedFilesFromTools(message.tools)}
+          files={producedFiles}
           className={isUser ? "mt-1 ml-auto" : "mt-1"}
         />
       ) : (
@@ -507,7 +558,17 @@ export function ChatThread({
   }, []);
 
   return (
-    <Conversation data-testid="chat-thread" className={className}>
+    <Conversation
+      data-testid="chat-thread"
+      className={className}
+      // `role="log"` is an implicit polite live region; left alone, every delta
+      // rewrites the live bubble and re-announces the answer from the top. Turn
+      // announcements off while a turn is in flight and let the one dedicated
+      // status node below announce the finished reply once.
+      aria-live={streaming || reconnecting ? "off" : "polite"}
+      aria-busy={streaming}
+      aria-relevant="additions"
+    >
       <ConversationContent className="gap-5 py-6">
         {messages.length === 0 && !streaming ? (
           <ConversationEmptyState
@@ -533,6 +594,18 @@ export function ChatThread({
           </p>
         ) : null}
 
+        {/* One announcement for the settled reply, outside the busy thread. */}
+        {!streaming && !reconnecting ? (
+          <p className="sr-only" role="status" data-testid="reply-announcement">
+            {(() => {
+              const last = messages.at(-1);
+              if (!last || last.role !== "assistant") return "";
+              const text = last.content.trim();
+              return text.length > 600 ? `${text.slice(0, 600)}…` : text;
+            })()}
+          </p>
+        ) : null}
+
         {reconnecting ? (
           <div
             role="status"
@@ -552,7 +625,7 @@ export function ChatThread({
           const isLast = index === messages.length - 1;
           return (
             <MessageRow
-              key={index}
+              key={`${conversationId ?? "none"}:${index}`}
               message={message}
               conversationId={conversationId}
               isLast={isLast}

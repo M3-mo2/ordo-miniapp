@@ -39,7 +39,15 @@ import {
   Maximize2,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
 import { useAnimatedHeight } from "@/hooks/use-animated-height";
@@ -212,6 +220,9 @@ export function ToolFileCard({
   // class: adding `animate-in` to an already-mounted element would replay the
   // slide. A card that takes over from a live card mounts with `entered={false}`.
   const [animateIn] = useState(entered);
+  // The disclosure panel's id, so `aria-expanded` on the header names the
+  // region it actually controls (an unverifiable "expanded" is worse than none).
+  const bodyId = useId();
   // A card mounted already settled (history) starts folded, at once and with
   // no transition; a live card starts open and folds only after it settles.
   const [open, setOpen] = useState(active);
@@ -239,7 +250,10 @@ export function ToolFileCard({
 
   // An edit is rendered as a diff in both phases: the streamed before/after
   // fields stay apart (never concatenated), `old` lines first, then `new`.
-  const liveDiff = isEdit ? editDiffText(liveOldString, liveNewString) : code;
+  const liveDiff = useMemo(
+    () => (isEdit ? editDiffText(liveOldString, liveNewString) : code),
+    [isEdit, liveOldString, liveNewString, code],
+  );
   const markdown =
     display?.action === "edit"
       ? toCodeFence(editDiffText(display.old_string, display.new_string), "diff")
@@ -253,21 +267,28 @@ export function ToolFileCard({
   // code's own count. An edit is counted per side (`−A +B`) so the header tells
   // the truth before the tool finishes. Never show `+0` while text is arriving:
   // the added half is shown only once a new line actually exists.
-  const createLines = display?.action === "create" ? display.lines : countLines(code);
-  const removedLines = countLines(
-    display?.action === "edit" ? display.old_string : liveOldString,
+  // Counts are memoised on their inputs: the live buffer grows with every
+  // fragment, but the settled halves never change, so a re-render that is not
+  // caused by new text must not rescan the file.
+  const createLines = useMemo(
+    () => (display?.action === "create" ? display.lines : countLines(code)),
+    [display, code],
   );
-  const addedLines = countLines(
-    display?.action === "edit" ? display.new_string : liveNewString,
-  );
+  const removedSource =
+    display?.action === "edit" ? display.old_string : liveOldString;
+  const addedSource =
+    display?.action === "edit" ? display.new_string : liveNewString;
+  const removedLines = useMemo(() => countLines(removedSource), [removedSource]);
+  const addedLines = useMemo(() => countLines(addedSource), [addedSource]);
   const showCreateCounter =
     !isEdit && hasBody && (display === undefined || display.action === "create") && createLines > 0;
   const showEditCounter = isEdit && hasBody && (removedLines > 0 || addedLines > 0);
-  // The removed half is only known once the before-text exists. The server
+  // The removed half is only shown when a line was actually removed. The server
   // streams `new_string` alone for an edit (`LIVE_FIELDS` in ordo/llm/tool_args),
-  // so `old_string` reaches the card with the settled `tool_call`. A `−0` before
-  // that would claim nothing was removed, so only the known side is shown.
-  const showRemovedHalf = display !== undefined || removedLines > 0;
+  // so `old_string` reaches the card with the settled `tool_call`; a settled
+  // pure insertion (empty `old_string`) has `removedLines === 0` and must read
+  // as `+N`, never as a red `−0`.
+  const showRemovedHalf = removedLines > 0;
 
   // The disclosure: open while writing, then folded by the settled auto-fold
   // (or by the header toggle). A live card cannot be folded mid-write.
@@ -312,14 +333,29 @@ export function ToolFileCard({
       setOpen(false);
     };
 
-    if (reducedMotionRef.current) {
+    // Never take the card out from under the reader: if focus is inside the
+    // panel when the pause ends, keep it open (and just swap to the full body).
+    const focusIsInside = () => {
+      const panel = containerRef.current;
+      const focused = document.activeElement;
+      return Boolean(panel && focused && panel.contains(focused));
+    };
+    const foldUnlessFocused = () => {
+      if (focusIsInside()) {
+        setSettledBody(true);
+        return;
+      }
       fold();
+    };
+
+    if (reducedMotionRef.current) {
+      foldUnlessFocused();
       return;
     }
 
     foldTimer.current = setTimeout(() => {
       foldTimer.current = null;
-      fold();
+      foldUnlessFocused();
     }, SETTLE_FOLD_DELAY_MS);
 
     return () => {
@@ -328,7 +364,7 @@ export function ToolFileCard({
         foldTimer.current = null;
       }
     };
-  }, [active, hasBody]);
+  }, [active, hasBody, containerRef]);
 
   const toggle = useCallback(() => {
     if (!expandable) return;
@@ -355,7 +391,7 @@ export function ToolFileCard({
   // writing, in a fixed max-height window (see the JSX). This bounds both the
   // DOM and the card height: the card grows smoothly while the window fills and
   // then stays flat, with the newest — not the oldest — lines in view.
-  const liveLines = liveDiff.split("\n");
+  const liveLines = liveBody ? liveDiff.split("\n") : [];
   const liveCode =
     liveLines.length > LIVE_TAIL_LINES
       ? liveLines.slice(-LIVE_TAIL_LINES).join("\n")
@@ -372,8 +408,13 @@ export function ToolFileCard({
       : code;
   // The relative download route the token flow already serves. It is a plain
   // `<a href>`: opening it never POSTs and never starts a second turn.
+  // A name containing a path separator cannot be served by the files route
+  // (`isSafeDownloadFilename` answers 404), so offering Open/download would
+  // navigate the Mini App to a JSON error. Hide the affordances instead.
+  const servableName =
+    Boolean(name) && !name!.includes("/") && !name!.includes("\\");
   const downloadHref =
-    !active && conversationId && name
+    !active && conversationId && name && servableName
       ? `/api/conversations/${encodeURIComponent(conversationId)}/files/${encodeURIComponent(name)}`
       : null;
 
@@ -465,12 +506,14 @@ export function ToolFileCard({
           aria-hidden="true"
         />
 
-        <button
-          type="button"
-          onClick={toggle}
-          aria-expanded={bodyVisible}
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
-        >
+        {expandable ? (
+          <button
+            type="button"
+            onClick={toggle}
+            aria-expanded={bodyVisible}
+            aria-controls={bodyId}
+            className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
+          >
           {/* The name and counter crossfade instead of snapping: the outgoing
               value fades out as the incoming one fades in, in the same cell. */}
           {name ? (
@@ -536,7 +579,78 @@ export function ToolFileCard({
               </Crossfade>
             </span>
           ) : null}
-        </button>
+          </button>
+        ) : (
+          // While the card is writing (or has nothing to show) the header is a
+          // plain row, not a disclosure: no `aria-expanded`, no dead control.
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 text-start">
+          {/* The name and counter crossfade instead of snapping: the outgoing
+              value fades out as the incoming one fades in, in the same cell. */}
+          {name ? (
+            <span data-testid="tool-file-name" dir="ltr" className="min-w-0 truncate">
+              <Crossfade
+                token={`${active ? "writing" : "done"}:${name}`}
+                className="max-w-full"
+              >
+                {/* While writing: the name shimmers (the "reloading" glow) and
+                    a warm caret blinks at its end. Once settled: a solid, clear
+                    white with a soft glow. */}
+                <span
+                  className={cn(
+                    "block truncate font-mono text-[13px]",
+                    active
+                      ? "tool-code-caret shimmer motion-reduce:animate-none text-foreground/60"
+                      : "tool-file-name-done text-foreground",
+                  )}
+                >
+                  {name}
+                </span>
+              </Crossfade>
+            </span>
+          ) : (
+            <span data-testid="tool-file-name" className="min-w-0 truncate">
+              <Crossfade token={`placeholder:${liveLabel}`} className="max-w-full">
+                <span className="shimmer motion-reduce:animate-none block truncate text-[13px] text-muted-foreground">
+                  {liveLabel}
+                </span>
+              </Crossfade>
+            </span>
+          )}
+          {/* The counter tells the truth while streaming: create_file shows
+              `+N` lines; an edit shows lines removed/added so far (`−A +B`),
+              never a premature `+0`. */}
+          {showCreateCounter ? (
+            <span
+              data-testid="tool-file-lines"
+              className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-emerald-400"
+            >
+              <Crossfade token={`create:${createLines}`}>
+                <span className="block">+{createLines}</span>
+              </Crossfade>
+            </span>
+          ) : null}
+          {showEditCounter ? (
+            <span
+              data-testid="tool-file-lines"
+              className="shrink-0 font-mono text-[11px] font-medium tabular-nums"
+            >
+              <Crossfade
+                token={`edit:${showRemovedHalf ? removedLines : "?"}:${addedLines}`}
+              >
+                <span className="block whitespace-nowrap">
+                  {showRemovedHalf ? (
+                    <span className="text-red-400">−{removedLines}</span>
+                  ) : null}
+                  {showRemovedHalf && addedLines > 0 ? " " : null}
+                  {addedLines > 0 ? (
+                    <span className="text-emerald-400">+{addedLines}</span>
+                  ) : null}
+                </span>
+              </Crossfade>
+            </span>
+          ) : null}
+          </div>
+        )}
 
         {/* The spec's settled row: name, counter, a check — and how long the
             write took. Stamped once, so it never ticks. */}
@@ -565,13 +679,15 @@ export function ToolFileCard({
             aria-hidden="true"
           />
         </span>
-        <ChevronRight
-          aria-hidden="true"
-          className={cn(
-            "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-[280ms] ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none",
-            bodyVisible && "rotate-90",
-          )}
-        />
+        {expandable ? (
+          <ChevronRight
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-[280ms] ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none",
+              bodyVisible && "rotate-90",
+            )}
+          />
+        ) : null}
         {hasBody ? (
           <Button
             type="button"
@@ -591,6 +707,8 @@ export function ToolFileCard({
         {downloadHref ? (
           <a
             href={downloadHref}
+            target="_blank"
+            rel="noopener noreferrer"
             aria-label={`Open ${name}`}
             className={FILE_LINK_CLASS}
           >
@@ -600,6 +718,8 @@ export function ToolFileCard({
         {downloadHref && display?.truncated ? (
           <a
             href={downloadHref}
+            target="_blank"
+            rel="noopener noreferrer"
             aria-label="Show full file"
             className={FILE_LINK_CLASS}
           >
@@ -614,8 +734,12 @@ export function ToolFileCard({
           clips and animates. */}
       <div
         ref={containerRef}
+        id={bodyId}
         data-animated-height=""
         aria-hidden={!bodyVisible}
+        // `inert` closes the clipped subtree to focus and pointers too, so a
+        // folded card can never be tabbed into or read.
+        inert={!bodyVisible}
         style={heightStyle}
       >
         <div ref={contentRef}>

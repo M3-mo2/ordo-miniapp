@@ -8,7 +8,7 @@ import { ChatThread } from "@/components/chat-thread";
 // card appears and shows its code WHILE the tool arguments are still streaming,
 // not only once the call completes.
 
-vi.mock("sonner", () => {
+vi.mock("@/lib/toast", () => {
   const toast = Object.assign(vi.fn(), {
     error: vi.fn(),
     success: vi.fn(),
@@ -165,7 +165,8 @@ describe("live file card over a real SSE stream", () => {
     });
     const live = screen.queryAllByTestId("tool-file-card")[0];
     expect(live).toHaveAttribute("data-state", "running");
-    expect(live.querySelector("button[aria-expanded]")).toHaveAttribute("aria-expanded", "true");
+    // A live card cannot fold, so it exposes no dead disclosure control.
+    expect(live.querySelector("button[aria-expanded]")).toBeNull();
 
     // The result + section land, then the turn ends.
     const display = {

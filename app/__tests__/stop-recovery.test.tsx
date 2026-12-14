@@ -107,6 +107,9 @@ describe("a stop answered with a stale-session refusal", () => {
 
     await user.type(screen.getByRole("textbox"), "hi{Enter}");
     await screen.findByText("hal");
+    // The Stop target ignores taps inside the 400 ms send window (the
+    // double-tap fix); a deliberate stop waits it out.
+    await new Promise((resolve) => setTimeout(resolve, 450));
     await user.click(await screen.findByRole("button", { name: "Stop" }));
 
     // The recovery ran: a second exchange and the reload that follows it.
@@ -177,6 +180,9 @@ describe("a stop answered with a stale conversation id", () => {
 
     await user.type(screen.getByRole("textbox"), "hi{Enter}");
     await screen.findByText("hal");
+    // The Stop target ignores taps inside the 400 ms send window (the
+    // double-tap fix); a deliberate stop waits it out.
+    await new Promise((resolve) => setTimeout(resolve, 450));
     await user.click(await screen.findByRole("button", { name: "Stop" }));
 
     // 8(b): the stale id is forgotten and the thread with it.

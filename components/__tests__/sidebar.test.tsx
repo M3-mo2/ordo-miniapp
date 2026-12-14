@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Sidebar, formatRelativeTime, groupByAge } from "@/components/sidebar";
 import type { Conversation } from "@/lib/types";
@@ -258,5 +258,104 @@ describe("groupByAge", () => {
     expect(screen.getByText("Today")).toBeInTheDocument();
     expect(screen.getByText("Previous 7 days")).toBeInTheDocument();
     expect(screen.getAllByTestId("sidebar-conversation")).toHaveLength(2);
+  });
+});
+
+describe("audit: the sheet behaves like a modal", () => {
+  const rows = [
+    conv("c1", "One", secondsAgoIso(30)),
+    conv("c2", "Two", secondsAgoIso(120)),
+  ];
+
+  it("moves focus in, closes on Escape and restores the opener", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const opener = document.createElement("button");
+    opener.textContent = "Open";
+    document.body.appendChild(opener);
+    opener.focus();
+
+    const { unmount } = render(
+      <Sidebar
+        conversations={rows}
+        currentId={null}
+        onSelect={vi.fn()}
+        onNew={vi.fn()}
+        open
+        onClose={onClose}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Conversations" });
+    expect(dialog).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(opener).toHaveFocus();
+    opener.remove();
+  });
+
+  it("wraps Tab inside the panel", async () => {
+    const user = userEvent.setup();
+    render(
+      <Sidebar
+        conversations={rows}
+        currentId={null}
+        onSelect={vi.fn()}
+        onNew={vi.fn()}
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Conversations" });
+    const focusables = dialog.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    last.focus();
+    await user.tab();
+    expect(first).toHaveFocus();
+
+    first.focus();
+    await user.tab({ shift: true });
+    expect(last).toHaveFocus();
+  });
+
+  it("refreshes the relative times while the sheet stays open", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-14T12:00:00Z"));
+    try {
+      const veryRecent = new Date(
+        Date.parse("2026-12-14T12:00:00Z") - 30_000,
+      ).toISOString();
+      render(
+        <Sidebar
+          conversations={[conv("c1", "One", veryRecent)]}
+          currentId={null}
+          onSelect={vi.fn()}
+          onNew={vi.fn()}
+          open
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.getByTestId("sidebar-conversation")).toHaveTextContent(
+        "just now",
+      );
+
+      // Five minutes pass with the sheet open: the row must not still lie.
+      vi.setSystemTime(new Date("2026-12-14T12:04:00Z"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(screen.getByTestId("sidebar-conversation")).toHaveTextContent(
+        "5m ago",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

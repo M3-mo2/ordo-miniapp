@@ -41,7 +41,7 @@ vi.mock("@/lib/tool-calls", async (importOriginal) => {
 
 // `toast` is a real dependency (sonner); the hook's toasts are asserted via a
 // module mock so no DOM toaster is needed.
-vi.mock("sonner", () => {
+vi.mock("@/lib/toast", () => {
   const toast = Object.assign(vi.fn(), {
     error: vi.fn(),
     success: vi.fn(),
@@ -52,7 +52,7 @@ vi.mock("sonner", () => {
   return { toast };
 });
 
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 
 const CID = "c_1";
 
