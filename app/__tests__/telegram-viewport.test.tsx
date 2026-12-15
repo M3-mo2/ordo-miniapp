@@ -226,8 +226,9 @@ describe("no Telegram SDK", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2500);
     });
+    vi.useRealTimers();
 
-    expect(screen.getByTestId("open-in-telegram")).toBeInTheDocument();
+    expect(await screen.findByTestId("open-in-telegram")).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

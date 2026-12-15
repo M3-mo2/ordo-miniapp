@@ -19,15 +19,12 @@
 // `lib/session.ts`, and must never read a server-only env var.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { AlertCircle } from "lucide-react";
 import type { SendOutcome } from "@/components/composer";
-import { BalanceWall } from "@/components/balance-wall";
 import { ChatThread } from "@/components/chat-thread";
 import { Composer } from "@/components/composer";
-import { GateScreen } from "@/components/gate-screen";
-import { OpenInTelegram } from "@/components/open-in-telegram";
 import { Sidebar } from "@/components/sidebar";
-import { SwitchAccountDialog } from "@/components/switch-account-dialog";
 import { TopBar } from "@/components/top-bar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useChatStream } from "@/hooks/use-chat-stream";
@@ -59,6 +56,39 @@ function BootstrapLoading() {
     </main>
   );
 }
+
+// These screens are mutually exclusive with `ready`: a boot that reaches the
+// chat never renders (or downloads) the gate, balance wall, account switch or
+// "open in Telegram" fallback. Loading them on demand keeps their copy and
+// icons out of the first-load chunk while keeping the branch itself unchanged.
+const BalanceWall = dynamic(
+  () =>
+    import("@/components/balance-wall").then((mod) => ({
+      default: mod.BalanceWall,
+    })),
+  { loading: () => <BootstrapLoading /> },
+);
+const GateScreen = dynamic(
+  () =>
+    import("@/components/gate-screen").then((mod) => ({
+      default: mod.GateScreen,
+    })),
+  { loading: () => <BootstrapLoading /> },
+);
+const OpenInTelegram = dynamic(
+  () =>
+    import("@/components/open-in-telegram").then((mod) => ({
+      default: mod.OpenInTelegram,
+    })),
+  { loading: () => <BootstrapLoading /> },
+);
+const SwitchAccountDialog = dynamic(
+  () =>
+    import("@/components/switch-account-dialog").then((mod) => ({
+      default: mod.SwitchAccountDialog,
+    })),
+  { loading: () => <BootstrapLoading /> },
+);
 
 /**
  * `error` — the copy comes from `bootstrapErrorCopy`, never from a local
