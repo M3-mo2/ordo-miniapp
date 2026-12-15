@@ -107,10 +107,12 @@ const patGid = U("")
 const patTgt = U("S")
 const postfixLookupGroups = U("1")
 const orderSensitiveModifiers = "* ** after backdrop before details-content file first-letter first-line marker placeholder selection"
-export default {
+const cnTables = {
     GROUP_COUNT, customValidatorNames, edgeStart, labelStart, labelText,
     edgeTarget, nodeGroup, nodeVlist, vlistPat, vlistOps, vlistRef, vlistGroup,
     litAnchor, litGroup, litPool, poolOffsets, poolText,
     adjGid, adjStart, adjTgt, patGid, patTgt, postfixLookupGroups,
     orderSensitiveModifiers,
 }
+
+export default cnTables
