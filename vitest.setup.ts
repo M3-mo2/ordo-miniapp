@@ -3,13 +3,15 @@
 // not require Vitest globals to be enabled.
 import "@testing-library/jest-dom/vitest";
 import { beforeAll, beforeEach } from "vitest";
-import { preloadThreadChunks } from "@/components/chat-thread";
 import { resetRequestLimits } from "@/lib/request-limits";
 import { resetToasts } from "@/lib/toast";
 
 // Message cards and the reply body are loaded after the thread shell. Warm that
-// chunk once per test file so the presentational assertions can stay sync.
+// chunk once per test file so the presentational assertions can stay sync. The
+// dynamic import is deliberate: a static one would load ChatThread before the
+// test file's `vi.mock` calls are registered.
 beforeAll(async () => {
+  const { preloadThreadChunks } = await import("@/components/chat-thread");
   await preloadThreadChunks();
 });
 
