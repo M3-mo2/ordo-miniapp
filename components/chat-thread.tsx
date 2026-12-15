@@ -35,7 +35,6 @@ import {
 import {
   Message,
   MessageContent,
-  MessageResponse,
   preloadMarkdownRenderer,
 } from "@/components/ai-elements/message";
 import { MessageActions } from "@/components/message-actions";
