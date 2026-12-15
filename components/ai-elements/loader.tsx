@@ -1,4 +1,4 @@
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import type { HTMLAttributes } from "react";
 
 // components/ai-elements/loader.tsx — vendored from AI Elements

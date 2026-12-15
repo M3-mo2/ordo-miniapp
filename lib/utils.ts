@@ -1,4 +1,4 @@
-export { cn } from "cn"
+export { cn } from "@/lib/cn"
 
 /**
  * Resolves the writing direction of a string from its first strong character.

@@ -2,7 +2,7 @@
 
 import { Menu, Plus, Settings, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 
 /**
  * Formats a cents amount as a USD string, e.g. `250` → `"$2.50"`.

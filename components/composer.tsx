@@ -41,7 +41,7 @@ import {
   PromptInputTextarea,
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { BLOCKED_COPY, isBlockedCode, refusalMessage } from "@/lib/refusal";
 import {
   MAX_UPLOAD_BYTES,

@@ -12,7 +12,7 @@ import { ArrowDown } from "lucide-react";
 import type { ComponentProps } from "react";
 import { useCallback } from "react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 
 export type ConversationProps = ComponentProps<typeof StickToBottom>;

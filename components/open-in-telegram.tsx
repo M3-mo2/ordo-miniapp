@@ -1,5 +1,5 @@
 import { ExternalLink, Send } from "lucide-react";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { httpsUrl } from "@/lib/url";
 import { Button } from "@/components/ui/button";
 

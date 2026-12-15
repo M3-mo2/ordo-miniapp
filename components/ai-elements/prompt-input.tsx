@@ -17,7 +17,7 @@ import type {
 } from "react";
 import { useState } from "react";
 import { CornerDownLeft, Loader2, Square, X } from "lucide-react";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import {
   InputGroup,
   InputGroupAddon,

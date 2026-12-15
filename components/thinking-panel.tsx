@@ -21,7 +21,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 
 type ThinkingPanelProps = {
   /** The accumulated reasoning text ("" hides the panel entirely). */

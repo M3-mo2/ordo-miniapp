@@ -33,7 +33,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { ToolFileCard } from "@/components/tool-file-card";
 import {
   isFileToolCall,
