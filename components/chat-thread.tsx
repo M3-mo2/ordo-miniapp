@@ -40,7 +40,6 @@ import {
 } from "@/components/ai-elements/message";
 import { MessageActions } from "@/components/message-actions";
 import { MessageAttachments } from "@/components/message-attachments";
-import { TypingIndicator } from "@/components/typing-indicator";
 import { createLazyWidget } from "@/components/lazy-widget";
 import { producedFilesFromTools } from "@/lib/attachments";
 import type { LiveTool } from "@/lib/live-tools";
@@ -69,10 +68,15 @@ const thinkingPanel = createLazyWidget(
   () => import("@/components/thinking-panel"),
   (mod) => mod.ThinkingPanel,
 );
+const typingIndicator = createLazyWidget(
+  () => import("@/components/typing-indicator"),
+  (mod) => mod.TypingIndicator,
+);
 
 const AttachmentList = attachmentList.Component;
 const AssistantReply = assistantReply.Component;
 const ThinkingPanel = thinkingPanel.Component;
+const TypingIndicator = typingIndicator.Component;
 
 /** Warm the message-only chunks (tests use this to avoid racing the first load). */
 export function preloadThreadChunks(): Promise<unknown> {
@@ -80,6 +84,7 @@ export function preloadThreadChunks(): Promise<unknown> {
     attachmentList.preload(),
     assistantReply.preload(),
     thinkingPanel.preload(),
+    typingIndicator.preload(),
   ]);
 }
 
