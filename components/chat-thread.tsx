@@ -40,16 +40,13 @@ import {
   MessageResponse,
   preloadMarkdownRenderer,
 } from "@/components/ai-elements/message";
-import { AttachmentList } from "@/components/attachment-list";
-import { activeFileTool, LiveToolCard } from "@/components/live-tool-card";
+import { createLazyWidget } from "@/components/lazy-widget";
 import { MessageActions } from "@/components/message-actions";
 import { MessageAttachments } from "@/components/message-attachments";
-import { SessionTimeline } from "@/components/session-timeline";
-import { ThinkingPanel } from "@/components/thinking-panel";
-import { ToolFileCard } from "@/components/tool-file-card";
 import { TypingIndicator } from "@/components/typing-indicator";
 import { producedFilesFromTools } from "@/lib/attachments";
 import {
+  activeFileTool,
   fileToolAction,
   isFileToolCall,
   liveToolAction,
@@ -60,6 +57,49 @@ import { toTimelineBlocks } from "@/lib/tool-timeline";
 import { STILL_WORKING_COPY } from "@/lib/turn-errors";
 import type { ChatMessage, ToolResult } from "@/lib/types";
 import { detectTextDirection } from "@/lib/utils";
+
+// A replied turn is not on the first paint (the thread starts empty), so the
+// cards that only make sense once there is content are split into their own
+// chunks: the file/live tool cards, the collapsed step timeline, the reasoning
+// panel, and the attachment rows. The thread shell itself (scroll container,
+// message layout, typing indicator) stays synchronous.
+const attachmentList = createLazyWidget(
+  () => import("@/components/attachment-list"),
+  (mod) => mod.AttachmentList,
+);
+const liveToolCard = createLazyWidget(
+  () => import("@/components/live-tool-card"),
+  (mod) => mod.LiveToolCard,
+);
+const sessionTimeline = createLazyWidget(
+  () => import("@/components/session-timeline"),
+  (mod) => mod.SessionTimeline,
+);
+const thinkingPanel = createLazyWidget(
+  () => import("@/components/thinking-panel"),
+  (mod) => mod.ThinkingPanel,
+);
+const toolFileCard = createLazyWidget(
+  () => import("@/components/tool-file-card"),
+  (mod) => mod.ToolFileCard,
+);
+
+const AttachmentList = attachmentList.Component;
+const LiveToolCard = liveToolCard.Component;
+const SessionTimeline = sessionTimeline.Component;
+const ThinkingPanel = thinkingPanel.Component;
+const ToolFileCard = toolFileCard.Component;
+
+/** Warm the message-only chunks (tests use this to avoid racing the first load). */
+export function preloadThreadChunks(): Promise<unknown> {
+  return Promise.all([
+    attachmentList.preload(),
+    liveToolCard.preload(),
+    sessionTimeline.preload(),
+    thinkingPanel.preload(),
+    toolFileCard.preload(),
+  ]);
+}
 
 const LONG_PRESS_MS = 450;
 

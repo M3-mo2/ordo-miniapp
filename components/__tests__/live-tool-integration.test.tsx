@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useChatStream } from "@/hooks/use-chat-stream";
-import { ChatThread } from "@/components/chat-thread";
+import { ChatThread, preloadThreadChunks } from "@/components/chat-thread";
 
 // End-to-end: the real `useChatStream` driving the real `ChatThread` over a
 // hand-driven SSE stream. This pins the behavior the user cares about — the file
@@ -17,6 +17,10 @@ vi.mock("@/lib/toast", () => {
     message: vi.fn(),
   });
   return { toast };
+});
+
+beforeAll(async () => {
+  await preloadThreadChunks();
 });
 
 const CID = "c_1";

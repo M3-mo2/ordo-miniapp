@@ -147,6 +147,19 @@ export function isFileToolCall(tool: LiveTool): boolean {
 }
 
 /**
+ * The file card currently writing — the LAST file call in the list — or `null`.
+ * Kept beside `isFileToolCall` so the thread can ask without importing the
+ * card component (which is loaded lazily, only once a reply has content).
+ */
+export function activeFileTool(tools: readonly LiveTool[]): LiveTool | null {
+  let found: LiveTool | null = null;
+  for (const tool of tools) {
+    if (isFileToolCall(tool)) found = tool;
+  }
+  return found;
+}
+
+/**
  * The card action for a derived `LiveTool`, using its precomputed `action`
  * (always set by `toLiveTools`) and falling back to its name for hand-built
  * fixtures that omit it.
