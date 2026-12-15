@@ -2,9 +2,16 @@
 // The /vitest entry point is the officially supported integration and does
 // not require Vitest globals to be enabled.
 import "@testing-library/jest-dom/vitest";
-import { beforeEach } from "vitest";
+import { beforeAll, beforeEach } from "vitest";
+import { preloadThreadChunks } from "@/components/chat-thread";
 import { resetRequestLimits } from "@/lib/request-limits";
 import { resetToasts } from "@/lib/toast";
+
+// Message cards and the reply body are loaded after the thread shell. Warm that
+// chunk once per test file so the presentational assertions can stay sync.
+beforeAll(async () => {
+  await preloadThreadChunks();
+});
 
 // The per-identity token buckets and upload slots are process-global state
 // (like the proxy semaphore). Every test starts from a clean budget so one
