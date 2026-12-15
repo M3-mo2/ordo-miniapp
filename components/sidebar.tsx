@@ -23,7 +23,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MessageSquarePlus, Plus, X } from "lucide-react";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import type { Conversation } from "@/lib/types";
 /** Above this many days an older timestamp is shown as a date, not "Nd ago". */

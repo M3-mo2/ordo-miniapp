@@ -1,7 +1,7 @@
 "use client";
 
 import { Download, FileText } from "lucide-react";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { sanitizeFileName } from "@/lib/safe-filename";
 import type { ChatAttachment } from "@/lib/types";
 

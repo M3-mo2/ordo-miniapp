@@ -16,7 +16,7 @@ import type {
 } from "react";
 import { createElement, useEffect, useSyncExternalStore } from "react";
 import type { MarkdownRendererProps } from "@/components/ai-elements/markdown-renderer";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 
 /**

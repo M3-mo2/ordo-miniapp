@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
-import { ChatThread } from "@/components/chat-thread";
+import { ChatThread, preloadThreadChunks } from "@/components/chat-thread";
 import type { ChatMessage, ToolDisplay } from "@/lib/types";
 
 // components/chat-thread.tsx + components/ai-elements/message.tsx — assistant
@@ -9,6 +9,10 @@ import type { ChatMessage, ToolDisplay } from "@/lib/types";
 // jsdom cannot measure pixels, so these pin the structure that causes the
 // width: full-width intent on the block and no shrink-to-fit utility on it or
 // on any ancestor up to the thread column.
+
+beforeAll(async () => {
+  await preloadThreadChunks();
+});
 
 const SHRINK_UTILITY = /(^|:)(w-fit|w-auto|inline-flex|inline-block)$/;
 

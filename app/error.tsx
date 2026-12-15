@@ -9,9 +9,8 @@
 // client-side analogue of the server's `errorBody()` rule). `digest` is the
 // only safe identifier, and it is what makes a report traceable in the logs.
 
-import { AlertCircle, RotateCcw, Send } from "lucide-react";
-import { cn } from "cn";
-import { Button } from "@/components/ui/button";
+import { AlertCircle } from "lucide-react";
+import { cn } from "@/lib/cn";
 
 type ErrorLike = {
   digest?: unknown;
@@ -35,6 +34,38 @@ export type ErrorScreenProps = {
   retry?: () => void;
   className?: string;
 };
+
+/**
+ * The two recovery actions, with the same shape as `Button size="lg"` but
+ * without importing the variant table: this file is part of the route's
+ * initial payload (Next mounts the error boundary eagerly), so a local button
+ * keeps `class-variance-authority` out of it.
+ */
+function ErrorAction({
+  variant = "default",
+  onClick,
+  children,
+}: {
+  variant?: "default" | "outline";
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-transparent px-2.5 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 active:translate-y-px [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        variant === "default" &&
+          "bg-primary text-primary-foreground hover:bg-primary/80",
+        variant === "outline" &&
+          "border-border bg-background hover:bg-muted hover:text-foreground",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
 
 /**
  * The shared error UI. Kept in `error.tsx` so `global-error.tsx` can render the
@@ -92,13 +123,8 @@ export function ErrorScreen({
       </div>
 
       <div className="flex w-full max-w-sm flex-col gap-2">
-        <Button
-          type="button"
-          size="lg"
-          className="w-full"
-          onClick={() => retryAction?.()}
-        >
-          <RotateCcw aria-hidden="true" />
+        <ErrorAction onClick={() => retryAction?.()}>
+          <span aria-hidden="true">↻</span>
           <span className="flex flex-col items-center leading-tight">
             <span lang="ar" dir="rtl">إعادة المحاولة</span>
             <span
@@ -108,15 +134,12 @@ export function ErrorScreen({
               Try again
             </span>
           </span>
-        </Button>
-        <Button
-          type="button"
+        </ErrorAction>
+        <ErrorAction
           variant="outline"
-          size="lg"
-          className="w-full"
           onClick={() => window.location.reload()}
         >
-          <Send aria-hidden="true" />
+          <span aria-hidden="true">↗</span>
           <span className="flex flex-col items-center leading-tight">
             <span lang="ar" dir="rtl">إعادة التحميل من تيليجرام</span>
             <span
@@ -126,7 +149,7 @@ export function ErrorScreen({
               Reload from Telegram
             </span>
           </span>
-        </Button>
+        </ErrorAction>
       </div>
 
       {digest ? (

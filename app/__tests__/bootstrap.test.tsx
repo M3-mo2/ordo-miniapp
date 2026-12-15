@@ -76,8 +76,9 @@ describe("bootstrap", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2500);
     });
+    vi.useRealTimers();
 
-    expect(screen.getByTestId("open-in-telegram")).toBeInTheDocument();
+    expect(await screen.findByTestId("open-in-telegram")).toBeInTheDocument();
     expect(screen.getByText(/open this .* telegram/i)).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -111,7 +112,8 @@ describe("bootstrap", () => {
       await vi.advanceTimersByTimeAsync(500);
     });
 
-    expect(screen.getByTestId("gate-screen")).toBeInTheDocument();
+    vi.useRealTimers();
+    expect(await screen.findByTestId("gate-screen")).toBeInTheDocument();
     expect(screen.queryByTestId("open-in-telegram")).not.toBeInTheDocument();
   });
 

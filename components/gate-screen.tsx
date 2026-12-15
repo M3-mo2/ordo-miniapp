@@ -23,7 +23,7 @@
 
 import { useState } from "react";
 import { CheckCircle2, ExternalLink, Loader2, Send } from "lucide-react";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { httpsUrl } from "@/lib/url";
 import { Button } from "@/components/ui/button";
 import {

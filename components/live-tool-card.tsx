@@ -33,7 +33,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { ToolFileCard } from "@/components/tool-file-card";
 import {
   isFileToolCall,
@@ -67,19 +67,6 @@ function fileIconFor(tool: LiveTool): LucideIcon {
 
 function iconFor(name: string): LucideIcon {
   return Object.hasOwn(TOOL_ICON, name) ? TOOL_ICON[name] : Wrench;
-}
-
-/**
- * The file card currently writing — the LAST file call in the list — or `null`.
- * The chat thread uses it to render the single active live card in the exact
- * slot its settled card will occupy (so the handover does not remount/hop).
- */
-export function activeFileTool(tools: readonly LiveTool[]): LiveTool | null {
-  let found: LiveTool | null = null;
-  for (const tool of tools) {
-    if (isFileToolCall(tool)) found = tool;
-  }
-  return found;
 }
 
 type LiveToolCardProps = {

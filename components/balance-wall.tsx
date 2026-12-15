@@ -21,7 +21,7 @@
 import { httpsUrl } from "@/lib/url";
 import { useState } from "react";
 import { ExternalLink, Loader2, RotateCcw, Wallet } from "lucide-react";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import { formatCents } from "@/components/top-bar";
 import {

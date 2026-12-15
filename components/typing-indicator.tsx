@@ -1,4 +1,4 @@
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 
 /**
  * A small "typing…" indicator — three pulsing dots — shown in the chat thread

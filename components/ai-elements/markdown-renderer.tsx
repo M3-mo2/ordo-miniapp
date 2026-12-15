@@ -16,7 +16,7 @@ import {
   type Components,
   type StreamdownProps,
 } from "streamdown";
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 import { hasFencedCodeBlock, loadCodePlugin } from "@/lib/markdown-code";
 import { clampMarkdownNesting } from "@/lib/markdown-nesting";
 import { httpsUrl } from "@/lib/url";

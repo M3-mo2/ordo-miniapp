@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { preloadMarkdownRenderer } from "@/components/ai-elements/message";
-import { ChatThread } from "@/components/chat-thread";
+import { ChatThread, preloadThreadChunks } from "@/components/chat-thread";
 import { LiveToolCard } from "@/components/live-tool-card";
 import { ToolFileCard } from "@/components/tool-file-card";
 import { useChatStream } from "@/hooks/use-chat-stream";
@@ -25,7 +25,7 @@ vi.mock("@/lib/toast", () => {
 });
 
 beforeAll(async () => {
-  await preloadMarkdownRenderer();
+  await Promise.all([preloadMarkdownRenderer(), preloadThreadChunks()]);
 });
 
 afterEach(() => cleanup());
