@@ -24,7 +24,7 @@ import { AlertCircle } from "lucide-react";
 import type { SendOutcome } from "@/components/composer";
 import { ChatThread } from "@/components/chat-thread";
 import { Composer } from "@/components/composer";
-import { Sidebar } from "@/components/sidebar";
+import { createLazyWidget } from "@/components/lazy-widget";
 import { TopBar } from "@/components/top-bar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useChatStream } from "@/hooks/use-chat-stream";
@@ -89,6 +89,14 @@ const SwitchAccountDialog = dynamic(
     })),
   { loading: () => <BootstrapLoading /> },
 );
+
+// The sidebar is closed on first paint; its list and icons are only needed
+// once the user opens it (or the native back button reveals the list).
+const sidebar = createLazyWidget(
+  () => import("@/components/sidebar"),
+  (mod) => mod.Sidebar,
+);
+const Sidebar = sidebar.Component;
 
 /**
  * `error` — the copy comes from `bootstrapErrorCopy`, never from a local
@@ -858,14 +866,16 @@ function ChatShell({ state, refresh }: ChatShellProps) {
         disabled={chat.reconnecting}
       />
 
-      <Sidebar
-        conversations={conversations}
-        currentId={currentId}
-        onSelect={(id) => void selectConversation(id)}
-        onNew={() => void handleNewChat()}
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-      />
+      {sidebarOpen ? (
+        <Sidebar
+          conversations={conversations}
+          currentId={currentId}
+          onSelect={(id) => void selectConversation(id)}
+          onNew={() => void handleNewChat()}
+          open
+          onClose={() => setSidebarOpen(false)}
+        />
+      ) : null}
     </main>
   );
 }
