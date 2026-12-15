@@ -53,6 +53,11 @@ export type BootstrapState = {
    * over 8 KB), and the two need different advice. See `bootstrapErrorCopy`.
    */
   errorStatus?: number | null;
+  /**
+   * The 429 `Retry-After` in seconds when the failed call carried one, so the
+   * bootstrap screen can name the wait for `rate_limited`/`too_many_uploads`.
+   */
+  retryAfterSeconds?: number | null;
 };
 
 export type UseBootstrapResult = BootstrapState & {
@@ -87,10 +92,20 @@ type FetchResult<T> =
        * a 413 may carry no `{ code }` envelope at all.
        */
       status: number | null;
+      /** The 429 `Retry-After` when the refusal named a wait. */
+      retryAfterSeconds?: number;
     };
 
 /** Fallback code for a call that never produced an envelope (network/parse). */
 const GENERIC_ERROR = "error";
+
+/** The 429 `Retry-After` in seconds, when the response carried a usable one. */
+function retryAfterSeconds(res: Response): number | undefined {
+  const raw = res.headers.get("retry-after");
+  if (raw === null) return undefined;
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined;
+}
 
 /**
  * How long to wait for the Telegram webview to expose `initData`, and how often
@@ -134,7 +149,12 @@ async function fetchJson<T>(url: string): Promise<FetchResult<T>> {
   } catch {
     // No JSON envelope — keep the generic code.
   }
-  return { ok: false, code, status: res.status };
+  return {
+    ok: false,
+    code,
+    status: res.status,
+    retryAfterSeconds: retryAfterSeconds(res),
+  };
 }
 
 /**
@@ -177,7 +197,12 @@ async function exchangeSession(
     // Keep the generic code. The status is still real: a 413 whose envelope did
     // not parse is a 413, and the screen must say so.
   }
-  return { ok: false, code, status: res.status };
+  return {
+    ok: false,
+    code,
+    status: res.status,
+    retryAfterSeconds: retryAfterSeconds(res),
+  };
 }
 
 /**
@@ -311,6 +336,7 @@ export function useBootstrap(): UseBootstrapResult {
               status: "error",
               error: session.code,
               errorStatus: session.status,
+              retryAfterSeconds: session.retryAfterSeconds,
             };
           }
           currentUser = session.data.user;
@@ -323,6 +349,7 @@ export function useBootstrap(): UseBootstrapResult {
             status: "error",
             error: failure.code,
             errorStatus: failure.status,
+            retryAfterSeconds: failure.retryAfterSeconds,
           };
         }
 
@@ -376,6 +403,7 @@ export function useBootstrap(): UseBootstrapResult {
         status: "error",
         error: session.code,
         errorStatus: session.status,
+        retryAfterSeconds: session.retryAfterSeconds,
       });
     }
     pendingSwitchRef.current = null;
@@ -418,6 +446,7 @@ export function useBootstrap(): UseBootstrapResult {
         status: "error",
         error: session.code,
         errorStatus: session.status,
+        retryAfterSeconds: session.retryAfterSeconds,
       });
     }
     pendingSwitchRef.current = null;

@@ -173,6 +173,32 @@ describe("useChatStream — silence watchdog", () => {
     hanging.close();
   });
 
+  it("fires both watchdog boundaries at the injected timings", async () => {
+    const hanging = manualSse();
+    setFetch(hanging.response);
+
+    const { result } = renderHook(() =>
+      useChatStream(CID, { stillWorkingMs: 100, watchdogTimeoutMs: 300 }),
+    );
+    await startTurn(result);
+
+    await advance(99);
+    expect(result.current.stillWorking).toBe(false);
+
+    await advance(1);
+    expect(result.current.stillWorking).toBe(true);
+    expect(result.current.streaming).toBe(true);
+
+    await advance(200);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.error).toBe("llm_timeout");
+    expect(result.current.streaming).toBe(false);
+
+    hanging.close();
+  });
+
   it("keeps the turn alive past the old 90 s threshold after a keep-alive at 59 s", async () => {
     const hanging = manualSse();
     setFetch(hanging.response);

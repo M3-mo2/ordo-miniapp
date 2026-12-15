@@ -13,7 +13,7 @@ import { resetToasts } from "@/lib/toast";
 import type { Conversation } from "@/lib/types";
 
 // `next/font/google` is a build-time transform; jsdom also lacks matchMedia
-// (sonner reads it). The toast surface is the point of the last test, so the
+// (the toast host reads it). The toast surface is the point of the last test, so the
 // page is rendered inside the real root layout.
 vi.mock("next/font/google", () => ({
   Geist: () => ({ variable: "--font-geist-sans" }),

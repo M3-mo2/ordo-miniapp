@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { reconnectWindow, useChatStream } from "@/hooks/use-chat-stream";
+import { useChatStream } from "@/hooks/use-chat-stream";
 
 const CID = "c_1";
 
@@ -95,10 +95,11 @@ const CREATE_DISPLAY = {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-describe("useChatStream — resume after a dropped stream", () => {
+describe("useChatStream — resume after a dropped stream", { timeout: 20_000 }, () => {
   it("re-attaches with the turn id and finalizes without posting the message again", async () => {
     const partial = "Partial answer ";
     const fetchMock = setFetch((url) => {
@@ -184,14 +185,10 @@ describe("useChatStream — resume after a dropped stream", () => {
   });
 
   it("shows the honest slow-reconnect line after two failures and still finalizes", async () => {
-    // This test observes the second attempt and the give-up that follows, so it
-    // needs a window wide enough to hold both; the rest of the suite keeps the
-    // 250 ms default.
-    const before = reconnectWindow.ms;
-    reconnectWindow.ms = 5_000;
-    onTestFinished(() => {
-      reconnectWindow.ms = before;
-    });
+    // The reconnect ladder is timer-driven by the hook, so drive it with fake
+    // timers at injected values instead of polling with `waitFor`: under load a
+    // real-timer `waitFor` was the test that timed out.
+    vi.useFakeTimers();
     let attaches = 0;
     setFetch((url) => {
       if (url.includes("/messages")) {
@@ -220,17 +217,25 @@ describe("useChatStream — resume after a dropped stream", () => {
       throw new Error(`unexpected fetch: ${url}`);
     });
 
-    const { result } = renderHook(() => useChatStream(CID));
+    const { result } = renderHook(() =>
+      useChatStream(CID, {
+        reconnectWindowMs: 5_000,
+        reconnectBaseMs: 20,
+        reconnectMaxMs: 4_000,
+      }),
+    );
 
     let sending!: Promise<void>;
     act(() => {
       sending = result.current.send("hi");
     });
 
-    await waitFor(
-      () => expect(result.current.stillWorkingOnServer).toBe(true),
-      { timeout: 3000 },
-    );
+    // t ≈ 30 ms: the first two attaches (at 0 and 20 ms) have failed and the
+    // 40 ms backoff to the third is still pending.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30);
+    });
+    expect(result.current.stillWorkingOnServer).toBe(true);
     // The partial answer is kept while the server is still working.
     expect(result.current.messages.at(-1)).toEqual({
       role: "assistant",
@@ -239,8 +244,9 @@ describe("useChatStream — resume after a dropped stream", () => {
     expect(result.current.reconnecting).toBe(true);
 
     await act(async () => {
-      await sending;
+      await vi.advanceTimersByTimeAsync(1_000);
     });
+    await sending;
 
     expect(result.current.messages).toEqual([
       { role: "user", content: "hi" },

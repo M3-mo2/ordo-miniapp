@@ -12,6 +12,8 @@
 //
 // Client module (Ruling F5): never imports `lib/ordo.ts` or `lib/session.ts`.
 
+import { MAX_UPLOADS_PER_IDENTITY } from "@/lib/limits";
+
 /** The copy for one terminal turn failure, plus whether a retry can help. */
 export type TurnErrorCopy = {
   title: string;
@@ -40,6 +42,19 @@ export const TURN_ERROR_CODES = [
 
 export type TurnErrorCode = (typeof TURN_ERROR_CODES)[number];
 
+/** One row reused by codes that mean the same thing to the user. */
+const MODEL_UNREACHABLE: TurnErrorCopy = {
+  title: "The model is unreachable",
+  body: "The provider did not answer. Try again in a moment.",
+  retryable: true,
+};
+
+const SESSION_EXPIRED: TurnErrorCopy = {
+  title: "Your session expired",
+  body: "We couldn't renew it automatically. Your message is still here \u2014 try again.",
+  retryable: true,
+};
+
 const TURN_ERROR_COPY: Record<TurnErrorCode, TurnErrorCopy> = {
   busy: {
     // §3 `busy`: a transient, expected state — another turn is still running.
@@ -54,21 +69,13 @@ const TURN_ERROR_COPY: Record<TurnErrorCode, TurnErrorCopy> = {
     body: "It stopped before finishing. Your message is still here \u2014 try again.",
     retryable: true,
   },
-  llm_unavailable: {
-    title: "The model is unreachable",
-    body: "The provider did not answer. Try again in a moment.",
-    retryable: true,
-  },
+  llm_unavailable: MODEL_UNREACHABLE,
   llm_rate_limited: {
     title: "Too many requests",
     body: "The provider is throttling right now. Try again in a few seconds.",
     retryable: true,
   },
-  ai_unavailable: {
-    title: "The model is unreachable",
-    body: "The provider did not answer. Try again in a moment.",
-    retryable: true,
-  },
+  ai_unavailable: MODEL_UNREACHABLE,
   context_too_long: {
     title: "This chat is too long",
     body: "Start a new chat to keep going.",
@@ -87,20 +94,12 @@ const TURN_ERROR_COPY: Record<TurnErrorCode, TurnErrorCopy> = {
   rate_limited: {
     // The wait is filled from the 429's `Retry-After`; without one the honest
     // fallback still tells the user this is a cooldown, not a broken turn.
-    title: "بطيء شوية",
-    body: "استنى شوية وجرّب تاني.",
+    title: "Slow down",
+    body: "Too many requests right now. Try again in a few seconds.",
     retryable: true,
   },
-  bad_session: {
-    title: "Your session expired",
-    body: "We couldn't renew it automatically. Your message is still here \u2014 try again.",
-    retryable: true,
-  },
-  invalid_session: {
-    title: "Your session expired",
-    body: "We couldn't renew it automatically. Your message is still here \u2014 try again.",
-    retryable: true,
-  },
+  bad_session: SESSION_EXPIRED,
+  invalid_session: SESSION_EXPIRED,
   error: {
     title: "Something went wrong",
     body: "The reply did not finish. Your message is still here \u2014 try again.",
@@ -122,11 +121,27 @@ export function turnErrorCopy(
       if (retryAfterSeconds != null && Number.isFinite(wait)) {
         return {
           ...TURN_ERROR_COPY.rate_limited,
-          body: `استنى ${wait} ثانية`,
+          body: `Wait ${wait} second${wait === 1 ? "" : "s"} before trying again.`,
         };
       }
     }
     return TURN_ERROR_COPY[code as TurnErrorCode];
   }
   return TURN_ERROR_COPY.error;
+}
+
+/** The one sentence for a stream that is quiet but still running. */
+export const STILL_WORKING_COPY =
+  "Still working on the server. The answer will appear here.";
+
+/**
+ * The one sentence for an upload refused by either upload budget. The count
+ * comes from the shared limit, not a literal in the copy; the wait comes from
+ * the 429's `Retry-After`.
+ */
+export function tooManyUploadsCopy(
+  retryAfterSeconds?: number | null,
+): string {
+  const wait = Math.max(1, Math.ceil(retryAfterSeconds ?? 0));
+  return `Too many uploads at once — only ${MAX_UPLOADS_PER_IDENTITY} can run. Wait ${wait} second${wait === 1 ? "" : "s"} and try again.`;
 }

@@ -86,7 +86,12 @@ export function refusalMessage(code: unknown): string | null {
 export function bootstrapErrorCopy(
   code?: string | null,
   status?: number | null,
+  retryAfterSeconds?: number | null,
 ): ErrorCopy {
+  const wait =
+    retryAfterSeconds != null && Number.isFinite(retryAfterSeconds)
+      ? Math.max(1, Math.ceil(retryAfterSeconds))
+      : null;
   if (status === 413) {
     return {
       title: "That sign-in was too large",
@@ -97,6 +102,28 @@ export function bootstrapErrorCopy(
   // and do not retry, and the status is 403 whether it arrives at the exchange or
   // on a later request.
   if (isBlockedCode(code)) return BLOCKED_COPY;
+  // The three documented local 429/401 codes are not *refusals* (a retry after
+  // the cooldown can succeed), but they still need a boot line: the generic
+  // "something went wrong" would hide the one action the user has.
+  if (code === "invalid_session") {
+    return {
+      title: "Your session expired",
+      body: "Close the Mini App and reopen it from Telegram to start a new session.",
+    };
+  }
+  if (code === "too_many_uploads" || code === "rate_limited") {
+    const body =
+      wait === null
+        ? "Wait a moment and reopen it from Telegram."
+        : `Wait ${wait} second${wait === 1 ? "" : "s"} and reopen it from Telegram.`;
+    return {
+      title:
+        code === "rate_limited"
+          ? "Too many requests"
+          : "Too many uploads at once",
+      body,
+    };
+  }
   if (isRefusalCode(code)) {
     return code === "forbidden"
       ? {

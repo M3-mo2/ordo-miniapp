@@ -16,8 +16,10 @@
 // canonical form of an *accepted* name; callers may use that when they
 // re-serialise a body, and must refuse anything it returns `null` for.
 
-/** ISO-9660 + Windows: 255 bytes is the practical maximum for one path segment. */
-export const MAX_UPLOAD_NAME_BYTES = 255;
+import { MAX_UPLOAD_NAME_BYTES } from "@/lib/limits";
+
+/** Re-exported for the callers that historically imported it from here. */
+export { MAX_UPLOAD_NAME_BYTES };
 
 const encoder = new TextEncoder();
 
@@ -28,8 +30,12 @@ const encoder = new TextEncoder();
  *
  * U+200E/U+200F (LRM/RLM), U+061C (ALM), U+202A–U+202E (embedding/override),
  * U+2066–U+2069 (isolates), U+FEFF (BOM).
+ *
+ * Exported so the display-side stripper (`lib/safe-filename.ts`) removes
+ * exactly the characters this rule refuses — one character class, not two
+ * drifting copies.
  */
-const BIDI_OR_FORMAT = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u;
+export const BIDI_OR_FORMAT = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u;
 
 /** One pass of percent-decoding; invalid escapes are left exactly as they are. */
 function decodePercentEscapesOnce(value: string): string {

@@ -63,25 +63,42 @@ describe("AttachmentList", () => {
   });
 
 
-  it("strips bidi controls from the name and download attribute", () => {
+  it("strips bidi controls from the name, download attribute and aria-label, but keeps Arabic", () => {
     const spoofed: Attachment = {
-      filename: "\u202Egpj.exe",
+      filename: "\u202Egpj.txt",
       size: 10,
       zipped: false,
       count: 1,
     };
-    render(<AttachmentList cid="c1" attachments={[spoofed]} />);
+    const arabic: Attachment = {
+      filename: "تقرير.pdf",
+      size: 10,
+      zipped: false,
+      count: 1,
+    };
+    render(<AttachmentList cid="c1" attachments={[spoofed, arabic]} />);
 
-    const link = screen.getByTestId("attachment-link");
-    expect(link).toHaveTextContent("gpj.exe");
+    const links = screen.getAllByTestId("attachment-link");
+    const link = links[0];
+    expect(link).toHaveTextContent("gpj.txt");
     expect(link.textContent).not.toContain("\u202E");
-    expect(link).toHaveAttribute("download", "gpj.exe");
-    expect(link).toHaveAttribute("title", "gpj.exe");
+    expect(link).toHaveAttribute("download", "gpj.txt");
+    expect(link).toHaveAttribute("title", "gpj.txt");
     // The route still addresses the server's real (encoded) name.
     expect(link.getAttribute("href")).toBe(
-      "/api/conversations/c1/files/%E2%80%AEgpj.exe",
+      "/api/conversations/c1/files/%E2%80%AEgpj.txt",
     );
-    expect(screen.getByRole("button", { name: "Download gpj.exe" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Download gpj.txt" }),
+    ).toBeInTheDocument();
+
+    // A normal right-to-left name survives both the visible text and the
+    // `download` attribute + accessible name.
+    expect(links[1]).toHaveTextContent("تقرير.pdf");
+    expect(links[1]).toHaveAttribute("download", "تقرير.pdf");
+    expect(
+      screen.getByRole("button", { name: "Download تقرير.pdf" }),
+    ).toBeInTheDocument();
   });
 
   it("downloads the tapped file through the proxy with the cid", async () => {

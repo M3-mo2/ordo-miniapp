@@ -233,6 +233,23 @@ describe("Composer document upload", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("strips bidi controls from the pending chip but keeps an Arabic name", async () => {
+    const user = userEvent.setup();
+    const onUploadFile = vi.fn(async (file: File) => ({ filename: file.name }));
+    renderComposer({ onUploadFile });
+
+    await user.upload(fileInput(), makeFile("x", "\u202Egpj.txt"));
+    let chip = await screen.findByTestId("pending-upload");
+    expect(chip).toHaveTextContent("gpj.txt");
+    expect(chip.textContent).not.toContain("\u202E");
+
+    await user.click(screen.getByRole("button", { name: /remove file/i }));
+    await user.upload(fileInput(), makeFile("x", "تقرير.pdf"));
+    chip = await screen.findByTestId("pending-upload");
+    // A legitimate right-to-left name is not mangled by the stripper.
+    expect(chip).toHaveTextContent("تقرير.pdf");
+  });
+
   it("limits the picker to documents (no image/*)", () => {
     renderComposer();
 

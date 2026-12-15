@@ -10,7 +10,7 @@ import RootLayout from "@/app/layout";
 //
 // `next/font/google` is a build-time transform, not something vitest can run;
 // the font variables are irrelevant to what these tests assert.
-// jsdom implements neither `matchMedia` nor `ResizeObserver`; sonner reads the
+// jsdom implements neither `matchMedia` nor `ResizeObserver`; the toast host reads the
 // former to pick a mobile/desktop layout.
 if (!window.matchMedia) {
   window.matchMedia = ((query: string) => ({

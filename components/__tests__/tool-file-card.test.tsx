@@ -42,18 +42,27 @@ describe("ToolFileCard", () => {
   });
 
 
-  it("strips bidi controls from a model-supplied filename", () => {
+  it("strips bidi controls from a model filename but keeps an Arabic one", () => {
     render(
-      <ToolFileCard
-        display={{ ...create, filename: "\u202Egpj.exe" }}
-        code={create.content}
-        language="python"
-      />,
+      <>
+        <ToolFileCard
+          display={{ ...create, filename: "\u202Egpj.txt" }}
+          code={create.content}
+          language="python"
+        />
+        <ToolFileCard
+          display={{ ...create, filename: "تقرير.pdf" }}
+          code={create.content}
+          language="python"
+        />
+      </>,
     );
 
-    const name = screen.getByTestId("tool-file-name");
-    expect(name).toHaveTextContent("gpj.exe");
-    expect(name.textContent).not.toContain("\u202E");
+    const names = screen.getAllByTestId("tool-file-name");
+    expect(names[0]).toHaveTextContent("gpj.txt");
+    expect(names[0].textContent).not.toContain("\u202E");
+    // A normal right-to-left filename is not mangled.
+    expect(names[1]).toHaveTextContent("تقرير.pdf");
   });
 
   it("glows the filename while writing and settles it clear when done", async () => {

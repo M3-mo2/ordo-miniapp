@@ -4,10 +4,13 @@
 // displayed or written into a `download` attribute; the original name is still
 // what the files route addresses, so an existing file keeps working.
 //
-// Ranges covered: the bidi embedding/override controls U+202A–U+202E, the
-// isolates U+2066–U+2069, and the marks U+200E/U+200F.
+// The strip set is the same character class the upload rule refuses
+// (`BIDI_OR_FORMAT` in `lib/filename.ts`), so display and admission cannot
+// drift: if the server denies U+061C/U+FEFF, the UI must not render them.
 
-const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g;
+import { BIDI_OR_FORMAT } from "@/lib/filename";
+
+const BIDI_CONTROLS = new RegExp(BIDI_OR_FORMAT.source, "gu");
 
 export function sanitizeFileName(name: string): string {
   return name.replace(BIDI_CONTROLS, "");

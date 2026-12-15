@@ -62,7 +62,7 @@ afterEach(() => {
   delete window.Telegram;
 });
 
-describe("reloading the app", () => {
+describe("reloading the app", { timeout: 15_000 }, () => {
   it("restores the last open conversation and its history", async () => {
     setTelegram("auth_date=1&hash=abc");
     window.localStorage.setItem(SELECTED_KEY, "c_old");
@@ -81,7 +81,9 @@ describe("reloading the app", () => {
     render(<Home />);
 
     expect(
-      await screen.findByText("morning from the old thread"),
+      await screen.findByText("morning from the old thread", undefined, {
+        timeout: 5_000,
+      }),
     ).toBeInTheDocument();
     expect(screen.getAllByText("good morning").length).toBeGreaterThan(0);
     expect(window.localStorage.getItem(SELECTED_KEY)).toBe("c_old");

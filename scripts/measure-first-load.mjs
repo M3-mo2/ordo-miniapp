@@ -26,11 +26,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const HTML_PATH = join(ROOT, ".next/server/app/index.html");
 
 /**
- * Documented first-load ceiling for `/`, in KB gzipped. The lazy Markdown/Shiki
- * split measured 175.3 KB; 200 KB leaves room for small shell changes and
- * fails if the engine (or another heavy dependency) creeps back into the route.
+ * Documented first-load ceiling for `/`, in KB gzipped, including the vendored
+ * Telegram SDK. The 200 KB app-only ceiling becomes ~219.5 KB once the SDK
+ * (`public/telegram-web-app.js`, 20.4 KB gz, loaded `beforeInteractive` on first
+ * paint) is counted honestly; the owner's approved ceiling is 220 KB. Do not
+ * lower it by excluding bytes the browser really loads.
  */
-const DEFAULT_BUDGET_KB = 200;
+const DEFAULT_BUDGET_KB = 220;
 
 function fail(message) {
   console.error(`measure-first-load: ${message}`);
@@ -54,7 +56,9 @@ function scriptUrls(html) {
   for (const [tag] of html.matchAll(/<script\b[^>]*>/gi)) {
     if (/\bnoModule\b/i.test(tag)) continue;
     const src = /\bsrc="([^"]+)"/i.exec(tag)?.[1];
-    if (src && src.startsWith("/_next/static/chunks/") && src.endsWith(".js")) {
+    // Any local script the initial document loads counts — including the
+    // vendored Telegram SDK under `public/`, not only the Next chunks.
+    if (src && src.startsWith("/") && src.endsWith(".js")) {
       urls.add(src);
     }
   }
@@ -67,7 +71,7 @@ function scriptUrls(html) {
       rel === "preload" &&
       as === "script" &&
       href &&
-      href.startsWith("/_next/static/chunks/") &&
+      href.startsWith("/") &&
       href.endsWith(".js")
     ) {
       urls.add(href);
@@ -78,9 +82,16 @@ function scriptUrls(html) {
 }
 
 function bytesFor(url) {
-  const path = join(ROOT, url.replace(/^\/_next\//, ".next/"));
+  const path = url.startsWith("/_next/")
+    ? join(ROOT, url.replace(/^\/_next\//, ".next/"))
+    : join(ROOT, "public", url.replace(/^\//, ""));
   if (!existsSync(path)) fail(`missing chunk ${url} (expected at ${path})`);
   return readFileSync(path);
+}
+
+/** The one non-Next script on the critical path (served from `public/`). */
+function isTelegramSdk(url) {
+  return url === "/telegram-web-app.js";
 }
 
 const budgetKb = budgetFromArgs(process.argv);
@@ -94,19 +105,38 @@ if (urls.length === 0) fail("no JS chunks found in the built `/` page");
 
 let raw = 0;
 let gzipped = 0;
+let sdkRaw = 0;
+let sdkGzipped = 0;
+let sdkChunks = 0;
 for (const url of urls) {
   const bytes = bytesFor(url);
+  const gz = gzipSync(bytes, { level: 9 }).length;
   raw += bytes.length;
-  gzipped += gzipSync(bytes, { level: 9 }).length;
+  gzipped += gz;
+  if (isTelegramSdk(url)) {
+    sdkRaw += bytes.length;
+    sdkGzipped += gz;
+    sdkChunks += 1;
+  }
 }
 
 const rawKb = raw / 1024;
 const gzipKb = gzipped / 1024;
+const appKb = (gzipped - sdkGzipped) / 1024;
+const appRawKb = (raw - sdkRaw) / 1024;
 const summary =
   `first-load JS: ${gzipKb.toFixed(1)} KB gz ` +
   `(${rawKb.toFixed(1)} KB raw), chunks: ${urls.length}`;
 
 console.log(summary);
+console.log(
+  `  app chunks: ${appKb.toFixed(1)} KB gz ` +
+    `(${appRawKb.toFixed(1)} KB raw), ${urls.length - sdkChunks} chunks`,
+);
+console.log(
+  `  telegram sdk: ${(sdkGzipped / 1024).toFixed(1)} KB gz ` +
+    `(${(sdkRaw / 1024).toFixed(1)} KB raw), ${sdkChunks} chunk${sdkChunks === 1 ? "" : "s"}`,
+);
 console.log(
   `budget: ${budgetKb.toFixed(1)} KB gz — ` +
     (gzipKb <= budgetKb ? "PASS" : "FAIL"),

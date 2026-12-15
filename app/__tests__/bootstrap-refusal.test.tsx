@@ -112,6 +112,50 @@ describe("bootstrap error screen", () => {
     );
   });
 
+  it("explains a boot-time 429 rate_limited with its Retry-After wait", async () => {
+    setTelegram("query_id=1&hash=abc");
+    mockSessionOnly(
+      () =>
+        new Response(JSON.stringify({ code: "rate_limited" }), {
+          status: 429,
+          headers: {
+            "content-type": "application/json",
+            "retry-after": "7",
+          },
+        }),
+    );
+
+    render(<Home />);
+
+    const errorScreen = await screen.findByTestId("bootstrap-error");
+    expect(errorScreen).toHaveTextContent("Too many requests");
+    // The wait from the header, not the generic "reopen from Telegram" line.
+    expect(errorScreen).toHaveTextContent(
+      "Wait 7 seconds and reopen it from Telegram.",
+    );
+    expect(errorScreen).not.toHaveTextContent("The app could not start");
+    expect(screen.getByTestId("bootstrap-error-code")).toHaveTextContent(
+      "rate_limited",
+    );
+  });
+
+  it("explains an invalid_session with the re-open action", async () => {
+    setTelegram("query_id=1&hash=abc");
+    mockSessionOnly(() => jsonResponse({ code: "invalid_session" }, 401));
+
+    render(<Home />);
+
+    const errorScreen = await screen.findByTestId("bootstrap-error");
+    expect(errorScreen).toHaveTextContent("Your session expired");
+    expect(errorScreen).toHaveTextContent(
+      "reopen it from Telegram to start a new session",
+    );
+    expect(errorScreen).not.toHaveTextContent("The app could not start");
+    expect(screen.getByTestId("bootstrap-error-code")).toHaveTextContent(
+      "invalid_session",
+    );
+  });
+
   it("keeps the generic line for a 400 bad_request", async () => {
     setTelegram("query_id=1&hash=abc");
     mockSessionOnly(() => jsonResponse({ code: "bad_request" }, 400));

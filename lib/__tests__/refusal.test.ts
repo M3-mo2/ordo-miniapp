@@ -6,7 +6,13 @@ import {
   isRefusalCode,
   refusalMessage,
 } from "@/lib/refusal";
-import { forbidden, unsupportedMediaType } from "@/lib/route-helpers";
+import {
+  forbidden,
+  invalidSession,
+  rateLimited,
+  tooManyUploads,
+  unsupportedMediaType,
+} from "@/lib/route-helpers";
 import { API_ERROR_CODES, MINI_APP_REFUSAL_CODES } from "@/lib/types";
 
 // docs/miniapp-api.md §3 "Mini-App-local refusals": the two codes this app's own
@@ -26,6 +32,30 @@ describe("Mini App refusal codes", () => {
     ]);
     expect(denied.status).toBe(403);
     expect(wrongType.status).toBe(415);
+  });
+
+  it("answers every local code a route can return with its own boot copy", async () => {
+    const responses = [
+      forbidden(),
+      unsupportedMediaType(),
+      invalidSession(),
+      tooManyUploads(),
+      rateLimited(7),
+    ];
+    const generic = bootstrapErrorCopy("error", 400);
+
+    for (const response of responses) {
+      const body = (await response.clone().json()) as { code: string };
+      const copy = bootstrapErrorCopy(
+        body.code,
+        response.status,
+        Number(response.headers.get("retry-after") ?? 1),
+      );
+      // A route can answer this code, so the boot screen must not fall through
+      // to the generic restart line.
+      expect(copy).not.toEqual(generic);
+      expect(`${copy.title} ${copy.body}`).not.toMatch(/could not start/i);
+    }
   });
 
   it("borrows no code from Ordo's fifteen-code contract", () => {

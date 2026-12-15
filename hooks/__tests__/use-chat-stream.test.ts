@@ -39,7 +39,7 @@ vi.mock("@/lib/tool-calls", async (importOriginal) => {
   };
 });
 
-// `toast` is a real dependency (sonner); the hook's toasts are asserted via a
+// `toast` is a real dependency; the hook's toasts are asserted via a
 // module mock so no DOM toaster is needed.
 vi.mock("@/lib/toast", () => {
   const toast = Object.assign(vi.fn(), {
